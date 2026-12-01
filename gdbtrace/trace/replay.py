@@ -668,7 +668,9 @@ class ReplayManager:
             self.layout, self.error = None, f"ELF illisible pour le rejeu : {exc}"
         if self.session is not session:
             self.session = session
-            session.add_resume_hook(self._on_resume)
+            # avant le hook de la trace : la trace de l'exécution précédente est alors finie
+            # (conversion du journal QEMU, MTB) et la nouvelle pas encore commencée
+            session.add_resume_hook(self._on_resume, first=True)
         self.snapshots.clear()
         self._cache.clear()
 
@@ -692,10 +694,7 @@ class ReplayManager:
         s = self.session
         if not self.enabled or s is None or self.layout is None or self.tm.etm is None:
             return
-        import time
-        end = time.monotonic() + 30
-        while (self.tm.etm_busy or self.tm.etm_pending()) and time.monotonic() < end:
-            time.sleep(0.02)                  # trace de l'exécution précédente encore en route
+        self.tm.wait_etm()                    # trace de l'exécution précédente : toute décodée
         try:
             snap = take_snapshot(s, self.layout, self.tm.etm.appended)
         except Exception as exc:  # noqa: BLE001 - cible illisible : pas d'instantané

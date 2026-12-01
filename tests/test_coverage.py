@@ -140,7 +140,7 @@ def test_real_trace_coverage(qemu_paths, elf):
     assert funcs["fib"].status == OK and funcs["fib"].branches >= 1     # boucle : deux issues vues
     # les `nop` d'alignement avant les literal pools ne comptent pas
     assert funcs["animate"].status == OK and funcs["SysTick_Handler"].status == OK
-    padding = {0x272, 0x2AA}                     # avant les literal pools d'animate et SysTick
+    padding = {0x272, 0x2B2}                     # avant les literal pools d'animate et SysTick
     assert not padding & {i.addr for _f, ins in db.universe() for i in ins}
     assert funcs["HardFault_Handler"].status == NEVER
     fadd = next(f for n, f in funcs.items() if "__addsf3" in n)

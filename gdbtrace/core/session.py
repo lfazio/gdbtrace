@@ -312,11 +312,15 @@ class Session:
         exited (programme natif terminé), threads (thread créé, terminé ou sélectionné)."""
         self._listeners.append(fn)
 
-    def add_resume_hook(self, fn: Callable[[], None]) -> None:
+    def add_resume_hook(self, fn: Callable[[], None], first: bool = False) -> None:
         """fn() est appelée juste AVANT chaque reprise de la cible (go, step, next, finish,
         until), quel que soit l'appelant (GUI, console, script) : ex. démarrer une trace
-        sans perdre les premières instructions."""
-        self._resume_hooks.append(fn)
+        sans perdre les premières instructions. `first` : avant les autres (instantané du
+        retour arrière, pris avant que la trace ne démarre la nouvelle exécution)."""
+        if first:
+            self._resume_hooks.insert(0, fn)
+        else:
+            self._resume_hooks.append(fn)
 
     def set_stop_interceptor(self, fn: Callable[[dict], bool] | None) -> None:
         """fn(raison) est appelée dans le thread lecteur (sans bloquer ni appeler gdb) pour

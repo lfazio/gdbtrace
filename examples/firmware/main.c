@@ -25,7 +25,6 @@ volatile int16_t offset = -3;
 #define SYST_CVR    (*(volatile uint32_t *)0xE000E018)
 #define TIMER0_CTRL (*(volatile uint32_t *)0x40000000)
 #define TIMER0_RELOAD (*(volatile uint32_t *)0x40000008)
-#define TIMER0_VALUE (*(volatile uint32_t *)0x40000004)
 
 void peripherals_init(void);
 void animate(uint32_t tick);
@@ -88,5 +87,5 @@ volatile uint32_t timer_seen;
 void SysTick_Handler(void)
 {
     ticks++;
-    timer_seen = TIMER0_VALUE;
+    timer_seen = *(volatile uint32_t *)0x40000004;   /* TIMER0 VALUE */
 }
