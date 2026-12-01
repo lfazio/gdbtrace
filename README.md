@@ -13,7 +13,8 @@ l'intégration continue.
   compteurs sans trace ; captures enregistrées sur disque et relues à mémoire bornée ; retour
   arrière dans la trace (registres et mémoire rejoués par Unicorn).
 - **Cibles** : QEMU, OpenOCD, ST-LINK_gdbserver ou tout serveur gdb ; tables ROM CoreSight,
-  MPU, CMSIS-Packs, algorithmes de flash (FLM, `.stldr`), TrustZone, plusieurs cœurs ; validé
+  MPU, caches (M7, M55), option bytes STM32, CMSIS-Packs, algorithmes de flash (FLM,
+  `.stldr`), TrustZone, plusieurs cœurs et leur trace par un même funnel ; validé
   sur Nucleo-F746ZG, Nucleo-N657X0-Q (STM32N6), Nucleo-F446RE et Nucleo-F072RB. RISC-V 32 bits
   sous QEMU (`virt`) : CSR, fautes, FreeRTOS, trace simulée.
 
@@ -53,8 +54,9 @@ Les autres commandes (STM32N6, Cortex-M0, ETM par SWO, MTB, programmes de l'hôt
 
 ## État
 
-27 jalons, du run-control à la trace ETMv4, aux CMSIS-Packs, à TrustZone, aux puces à
-plusieurs cœurs, au retour arrière, à l'intégration (DAP, JUnit) et à RISC-V ; le détail et ce qui reste à valider sur carte :
+28 jalons, du run-control à la trace ETMv4, aux CMSIS-Packs, à TrustZone, aux puces à
+plusieurs cœurs, au retour arrière, à l'intégration (DAP, JUnit), à RISC-V, aux caches et aux
+option bytes ; le détail et ce qui reste à valider sur carte :
 [Jalons](https://github.com/lfazio/gdbtrace/wiki/Jalons).
 
 ## Tests

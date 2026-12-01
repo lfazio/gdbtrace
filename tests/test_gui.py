@@ -154,7 +154,9 @@ def test_live_views_while_running(app):
     assert pump(app, lambda: p.tree.set("TIMER0.VALUE", "value") != timer0)
     assert pump(app, lambda: m.text.get("1.0", "1.end") != mem0)
     assert "disabled" in w.tree.item(items["tick"], "tags")
-    assert "changed" in w.tree.item(items["ticks"], "tags")
+    # surligné si la lecture précédente différait : deux lectures (200 ms) dans le même tick de
+    # SysTick (QEMU sous charge) l'éteignent jusqu'à la suivante
+    assert pump(app, lambda: "changed" in w.tree.item(items["ticks"], "tags"))
 
     app.halt()
     assert pump(app, lambda: app.session.state == "stopped")

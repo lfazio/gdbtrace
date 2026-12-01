@@ -171,7 +171,10 @@ def test_freertos_identities(qemu_paths, rtos_elf):
     assert sum(x.net for x in s.values()) == r.total
     assert r.context_switches > 10
     assert s["[PendSV]"].calls > 10 and s["[SysTick]"].calls > 10
-    assert s["vTaskSwitchContext"].calls == s["[PendSV]"].calls    # un par PendSV
+    # un par PendSV ; la trace peut finir dans un PendSV (partiel) qui l'a déjà appelé : le point
+    # de coupure suit l'horloge de l'hôte (SysTick), comme update_sensor / fib en bare-metal
+    pend, switch = s["[PendSV]"], s["vTaskSwitchContext"]
+    assert pend.calls <= switch.calls <= pend.calls + pend.partial, (switch, pend)
     # piles par tâche : la boucle de prvTaskCheckFreeStackSpace, préemptée par SysTick, est
     # reprise avec la pile de sa tâche et compte des appels complets ; ses appels complets
     # durent plus qu'une période d'ordonnancement (le temps des autres tâches est déduit)
