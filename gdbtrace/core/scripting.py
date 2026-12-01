@@ -437,9 +437,10 @@ class ScriptAPI:
         if m is None:
             print("pas de mesure (reprise puis arrêt de la cible : Go, Go.Till, pas)")
             return None
-        hz = self.cpu_hz
+        hz = self._chrono.timebase or self.cpu_hz   # RISC-V : ticks de mtime
         sec, total = m.seconds(hz), self._chrono.total / hz if hz else None
-        cyc = f"{m.cycles} cycles" if m.cycles is not None else "durée inconnue"
+        unit = "ticks" if m.hz else "cycles"
+        cyc = f"{m.cycles} {unit}" if m.cycles is not None else "durée inconnue"
         print(f"{format_duration(sec)} ({cyc}, {m.source}) — cumul {format_duration(total)} en "
               f"{self._chrono.runs} mesure(s)" + (f" — {m.note}" if m.note else ""))
         return {"cycles": m.cycles, "secondes": sec, "source": m.source, "note": m.note,
@@ -474,6 +475,7 @@ class ScriptAPI:
         l'exécution suivante. None sans mesure."""
         c = self._counters
         if not c.enabled:
+            self._need_cortex_m("compteurs du DWT et de la PMU")
             self._need_stopped()
             msg = c.enable(enable)
             if not quiet:
@@ -536,6 +538,11 @@ class ScriptAPI:
     def _need_stopped(self) -> None:
         if self.s.state != "stopped":
             raise RuntimeError("cible en marche : arrêter d'abord (halt)")
+
+    def _need_cortex_m(self, what: str) -> None:
+        """Refus clair d'une fonction propre au Cortex-M sur une autre cible (RISC-V)."""
+        if getattr(self.s, "riscv", False):
+            raise RuntimeError(f"{what} : Cortex-M seulement (cible RISC-V)")
 
     @property
     def config(self) -> dict | None:
@@ -660,6 +667,7 @@ class ScriptAPI:
         """Composants CoreSight de la cible, tables ROM du cœur et des fabricants connus
         (où se trouve une MTB) ; voir aussi `coresight()`."""
         from ..trace.coresight import CORE_ROOTS, ROM_ROOTS, describe, walk
+        self._need_cortex_m("MTB")
         comps = walk(self.s.read_memory, CORE_ROOTS + ROM_ROOTS[1:])
         for line in describe(comps):
             print(f"  {line}")
@@ -764,6 +772,7 @@ class ScriptAPI:
         (`regions`, `enabled`, `summary()`, `region_at(adresse)`). TrustZone : la MPU de l'état
         courant, ou la non sécurisée (`nonsecure`, lue par l'alias depuis l'état sécurisé)."""
         from .mpu import session_mpu
+        self._need_cortex_m("MPU")
         self._need_stopped()
         state = session_mpu(self.s, nonsecure=nonsecure)
         if not quiet:
@@ -858,6 +867,7 @@ class ScriptAPI:
         lisible depuis l'état sécurisé seulement. Rend un `SauState` (`regions`, `enabled`,
         `summary()`, `attribution(adresse)` : « S », « NS », « NSC »)."""
         from .security import session_sau
+        self._need_cortex_m("SAU (TrustZone)")
         self._need_stopped()
         state = session_sau(self.s)
         if not quiet:
@@ -897,6 +907,7 @@ class ScriptAPI:
         ITM, TPIU, ETM (et sa version), CTI, MTB, PMU… Rend la liste (`Component` : `addr`,
         `name`, `kind`, `part`, `designer`, `depth`) ; vide sans table (QEMU)."""
         tm = self.trace
+        self._need_cortex_m("tables ROM CoreSight")
         if refresh or tm is None:
             self._need_stopped()
             from ..trace.coresight import walk

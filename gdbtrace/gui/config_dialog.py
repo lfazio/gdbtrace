@@ -54,7 +54,8 @@ TRACE_FIELDS = {
 }
 #: valeurs par défaut de la ligne de commande (non écrites dans le YAML)
 TRACE_DEFAULTS = {"swo-hz": 2_000_000, "swo-port": 3443, "etm-port": "parallel", "etm-width": 4}
-QEMU_MACHINES = ["mps2-an385", "mps2-an500", "microbit", "mps2-an505", "mps2-an521", "mps3-an547"]
+QEMU_MACHINES = ["mps2-an385", "mps2-an500", "microbit", "mps2-an505", "mps2-an521", "mps3-an547",
+                 "virt"]   # virt : RISC-V (choisie d'office pour un ELF RISC-V)
 
 
 class ConfigEditor(tk.Toplevel):

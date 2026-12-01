@@ -10,6 +10,9 @@ Mesuré par la cible elle-même, sans trace :
   prise) compte. Sans compteur de ticks, la durée n'est connue qu'à une période près.
 - **`DWT_CYCCNT`** (Cortex-M3 et au-delà, sur carte) : compteur de cycles 32 bits, activé à
   la première mesure ; le compte des ticks, s'il existe, rattrape ses tours (2³² cycles).
+- **`mtime`** (RISC-V) : compteur 64 bits du CLINT (0x0200BFF8 sur QEMU `virt` et les puces
+  SiFive), à la fréquence de la base de temps (10 MHz sous QEMU), pas à celle du cœur : la
+  mesure est en ticks de mtime (`Measure.hz`).
 
 Le cœur arrêté par le débogueur, ni SysTick ni CYCCNT n'avancent : les arrêts ne sont pas
 comptés. Les arrêts internes (breakpoints à action, AUTOHALT de la MTB) ne relancent pas la
@@ -31,6 +34,8 @@ DEMCR = 0xE000EDFC
 DWT_CTRL = 0xE0001000
 DWT_CYCCNT = 0xE0001004
 ARMV6M = {0xC20, 0xC60}
+MTIME = 0x0200BFF8                # CLINT (RISC-V) : mtime, 64 bits
+MTIME_HZ = 10_000_000             # base de temps de QEMU virt
 #: compteurs de ticks connus : (variable, variable de ticks en attente ou None)
 TICK_COUNTERS = (("xTickCount", ("xPendedTicks", "uxPendedTicks")), ("uwTick", ()))
 INVALIDATING = {"connected", "programmed", "reset"}
@@ -43,9 +48,12 @@ class Measure:
     cycles: int | None
     source: str
     note: str = ""
+    #: fréquence du compteur quand ce n'est pas celle du cœur (mtime : base de temps)
+    hz: int | None = None
 
     def seconds(self, cpu_hz: int) -> float | None:
-        return self.cycles / cpu_hz if self.cycles is not None and cpu_hz else None
+        hz = self.hz or cpu_hz
+        return self.cycles / hz if self.cycles is not None and hz else None
 
 
 @dataclass
@@ -93,10 +101,20 @@ class Chrono:
         target = getattr(self.s, "target", None)
         if target is not None and getattr(target, "native", False):
             return None                  # programme de l'hôte : ni SysTick ni DWT
+        if getattr(self.s, "riscv", False):
+            return "mtime"
         core = self.core()
         if self.simulated or core is None or core in ARMV6M:
             return "systick"
         return "cyccnt"
+
+    @property
+    def timebase(self) -> int | None:
+        """Fréquence des mesures quand ce n'est pas celle du cœur (RISC-V : mtime), sinon None."""
+        return MTIME_HZ if self.source() == "mtime" else None
+
+    def _mtime(self) -> int:
+        return int.from_bytes(self.s.read_memory(MTIME, 8), "little")
 
     def _tick_addrs(self) -> list[tuple[int, list[int]]]:
         """Adresses du compteur de ticks (et des ticks en attente), lues une fois par gdb."""
@@ -143,6 +161,9 @@ class Chrono:
         if src is None or getattr(self.s, "state", "stopped") != "stopped":
             return
         try:
+            if src == "mtime":
+                self._start = _Start(src, self._mtime(), None, None)
+                return
             if src == "cyccnt":
                 demcr = self.s.read_u32(DEMCR)
                 if not demcr & 1 << 24:
@@ -188,6 +209,9 @@ class Chrono:
         return m
 
     def _measure(self, st: _Start) -> Measure:
+        if st.source == "mtime":
+            label = "mtime (QEMU : temps simulé)" if self.simulated else "mtime"
+            return Measure((self._mtime() - st.counter) & (2 ** 64 - 1), label, hz=MTIME_HZ)
         label = "SysTick (QEMU : temps simulé)" if self.simulated and st.source == "systick" \
             else {"systick": "SysTick", "cyccnt": "DWT_CYCCNT"}[st.source]
         if st.source == "cyccnt":

@@ -204,6 +204,9 @@ class QemuTarget(TargetServer):
     #: autres images chargées par QEMU (`-device loader`, rechargées à chaque reset) : image
     #: non sécurisée d'une démo TrustZone, bootloader…
     loads: list = field(default_factory=list)
+    #: architecture de l'ELF (core/arch.py) : "" = lue dans l'ELF. RISC-V : qemu-system-riscv32,
+    #: machine `virt` et `-bios none` (l'ELF est l'image de démarrage, à 0x80000000)
+    arch: str = ""
 
     #: second port QMP réservé au contrôle de la machine (reset) : le premier sert au canal
     #: live, et un serveur QMP n'accepte qu'un client à la fois
@@ -217,6 +220,18 @@ class QemuTarget(TargetServer):
             self.qmp_port = free_port()
         if not self.ctl_port:
             self.ctl_port = free_port()
+        from .arch import CORTEX_M, elf_arch, is_riscv, qemu_for
+        if not self.arch:
+            try:
+                self.arch = elf_arch(self.elf) if self.elf else CORTEX_M
+            except OSError:                     # ELF absent : QEMU le dira au lancement
+                self.arch = CORTEX_M
+        if is_riscv(self.arch):                 # valeurs par défaut de l'ARM : celles du RISC-V
+            qemu, machine, _extra = qemu_for(self.arch)
+            if self.qemu == "qemu-system-arm":
+                self.qemu = qemu
+            if self.machine == "mps2-an385":
+                self.machine = machine
 
     def start(self, timeout: float = 10.0) -> None:
         self.kernel = self.elf
@@ -241,7 +256,7 @@ class QemuTarget(TargetServer):
         else:
             if session.elf and self.kernel and os.path.abspath(session.elf) != os.path.abspath(self.kernel):
                 session.load()
-        session.reset_from_vectors()
+        session.reset_from_vectors()            # RISC-V : pc à l'entrée de l'ELF
 
     def command_line(self) -> list[str]:
         return [
@@ -250,11 +265,15 @@ class QemuTarget(TargetServer):
             "-gdb", f"tcp:{self.host}:{self.gdb_port}", "-S",
             "-qmp", f"tcp:{self.host}:{self.qmp_port},server=on,wait=off",
             "-qmp", f"tcp:{self.host}:{self.ctl_port},server=on,wait=off",
-        ] + (["-accel", "tcg,one-insn-per-tb=on"] if self.etm_sim or self.mtb_sim is not None else []) + (
+        ] + self._arch_args() + (["-accel", "tcg,one-insn-per-tb=on"] if self.etm_sim or self.mtb_sim is not None else []) + (
             ["-semihosting-config", "enable=on,target=native,chardev=gdbtrace-sh",
              "-chardev", f"socket,id=gdbtrace-sh,host={self.host},port={self.semihosting_port},server=on,wait=off"]
             if self.semihosting_port else []) + [
             a for path in self.loads for a in ("-device", f"loader,file={path}")]
+
+    def _arch_args(self) -> list[str]:
+        from .arch import qemu_for
+        return qemu_for(self.arch)[2] if self.arch else []
 
     def live_memory(self) -> LiveMemory | None:
         return QemuQmp(self.host, self.qmp_port)

@@ -467,9 +467,9 @@ class App:
             self.api.symbols = self.symbols
         self._rtos_layout = None
         clear_source_cache()
-        if self.symbols is not None and not self.native:   # décodage ETM : Cortex-M seulement
+        if self.symbols is not None and not self.native:   # trace : Cortex-M et RISC-V
             self.trace.retarget(elf, self.symbols, cycle_accurate=self.etm_cycle_accurate)
-            if self.session is not None:                   # retour arrière : code et RAM de l'ELF
+            if self.session is not None and not self.riscv:   # retour arrière (Thumb) : code et RAM
                 self.replay.attach(self.session, elf, [p for p, _o in self.session.extra_symbols])
         for v in list(self.views.views):
             if hasattr(v, "on_program_changed"):
@@ -533,7 +533,7 @@ class App:
         if self.session is not None and self.session.state == "stopped" and not self.native:
             self.safe(self.trace.detect_core, self.session)     # ARMv6-M : ni ITM ni ETM
             self.safe(self.trace.discover, self.session)        # tables ROM CoreSight
-            if self.trace.etm is not None:
+            if self.trace.etm is not None and not self.riscv:
                 self.safe(self.trace.detect_etm, self.session)  # ETMv3 (M3/M4) ou ETMv4 (M7)
         if isinstance(target, QemuTarget) and (target.etm_sim or target.mtb_sim is not None) \
                 and self.live is not None:
@@ -707,7 +707,7 @@ class App:
         barre d'état et les vues Registres, Pile, Système), avant le rafraîchissement des vues."""
         from ..core import security
         s = self.session
-        if self.native or s is None:
+        if self.native or self.riscv or s is None:
             self.security = None
             return
         if self._has_security is None:
@@ -780,6 +780,13 @@ class App:
         """La session débogue un programme natif (pas un Cortex-M)."""
         s = self.session
         return s is not None and s.target is not None and s.target.native
+
+    @property
+    def riscv(self) -> bool:
+        """La cible est un cœur RISC-V (ELF RISC-V) : ni ITM, ni SWO, ni ETM, ni CoreSight,
+        ni TrustZone ; CSR, fautes d'après mcause, trace simulée sous QEMU."""
+        s = self.session
+        return s is not None and getattr(s, "riscv", False)
 
     def go(self) -> None:
         if self._need("stopped"):
@@ -1195,8 +1202,9 @@ class App:
         if m is None:
             return
         chrono = self.api._chrono
-        last = format_duration(m.seconds(self.cpu_hz)) if m.cycles is not None else "?"
-        total = format_duration(chrono.total / self.cpu_hz) if self.cpu_hz else "?"
+        hz = chrono.timebase or self.cpu_hz        # RISC-V : ticks de mtime
+        last = format_duration(m.seconds(hz)) if m.cycles is not None else "?"
+        total = format_duration(chrono.total / hz) if hz else "?"
         approx = " ≈" if m.note else ""
         self.chrono_label.configure(text=f"⏱{approx} {last}  (Σ {total}, {m.source})")
 

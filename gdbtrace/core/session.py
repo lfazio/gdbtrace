@@ -1197,8 +1197,35 @@ class Session:
         self.cli("flushregs")
         self._emit("stopped", {"reason": "reset"})
 
+    @property
+    def arch(self) -> str:
+        """Architecture de la cible (core/arch.py) : `natif` pour un programme de l'hôte, sinon
+        celle de l'ELF (`cortex-m`, `riscv32`…), lue une fois par ELF."""
+        from .arch import CORTEX_M, NATIVE, elf_arch
+        if self.target is not None and getattr(self.target, "native", False):
+            return NATIVE
+        elf = self.elf
+        cached = getattr(self, "_arch_cache", None)
+        if cached is None or cached[0] != elf:
+            try:
+                arch = elf_arch(elf) if elf else CORTEX_M
+            except OSError:
+                arch = CORTEX_M
+            self._arch_cache = cached = (elf, arch)
+        return cached[1]
+
+    @property
+    def riscv(self) -> bool:
+        from .arch import is_riscv
+        return is_riscv(self.arch)
+
     def reset_from_vectors(self) -> None:
-        """Reset « logiciel » : SP et PC relus dans la table des vecteurs (Cortex-M)."""
+        """Reset « logiciel » : SP et PC relus dans la table des vecteurs (Cortex-M) ; RISC-V
+        (pas de table) : pc à l'entrée de l'ELF."""
+        if self.riscv:
+            from .arch import elf_entry
+            self.write_register("pc", elf_entry(self.elf))
+            return
         vtor = 0
         try:
             vtor = self.read_u32(0xE000ED08)  # SCB->VTOR

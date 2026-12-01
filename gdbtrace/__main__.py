@@ -1,8 +1,9 @@
 """Point d'entrée : python -m gdbtrace firmware.elf [--qemu | --openocd CFG... | --stlink [SN]
 | --remote HOST:PORT | --native].
 
-Programme natif (`--native`, ou automatiquement pour un ELF qui n'est pas ARM) : exécuté sous
-gdb lui-même, arrêté au début de `main` ; `--args` lui passe ses arguments.
+Programme natif (`--native`, ou automatiquement pour un ELF qui n'est ni ARM ni RISC-V) :
+exécuté sous gdb lui-même, arrêté au début de `main` ; `--args` lui passe ses arguments. Un ELF
+RISC-V va sous QEMU (`qemu-system-riscv32 -M virt -bios none`, core/arch.py).
 
 Programmation : `--program [ELF]` écrit l'ELF dans la cible à la connexion (reset, load,
 vérification, reset) ; avec `--batch` et sans script, gdbtrace programme puis quitte
@@ -24,11 +25,10 @@ from .core.target import (NativeRemoteTarget, NativeTarget, OpenOcdTarget, QemuT
 
 
 def is_native_elf(elf: str) -> bool:
-    """ELF d'une autre architecture qu'ARM (x86-64, AArch64…) : un programme natif."""
+    """ELF d'une autre architecture qu'ARM et RISC-V (x86-64, AArch64…) : un programme natif."""
+    from .core.arch import NATIVE, elf_arch
     try:
-        from elftools.elf.elffile import ELFFile
-        with open(elf, "rb") as fh:
-            return ELFFile(fh)["e_machine"] != "EM_ARM"
+        return elf_arch(elf) == NATIVE
     except Exception:  # noqa: BLE001 - illisible : on garde la cible par défaut
         return False
 
@@ -60,7 +60,13 @@ def build_target(args, elf: str) -> object:
     if args.openocd is not None:
         return OpenOcdTarget(configs=args.openocd or ["board/st_nucleo_f4.cfg"],
                              gdb_port=args.gdb_port or 3333, rtos=args.rtos)
-    return QemuTarget(elf=os.path.abspath(elf), machine=args.machine,
+    from .core.arch import elf_arch, qemu_for
+    try:
+        arch = elf_arch(elf)
+    except Exception:  # noqa: BLE001 - ELF illisible : QEMU le dira
+        arch = "cortex-m"
+    qemu, machine, _extra = qemu_for(arch)
+    return QemuTarget(elf=os.path.abspath(elf), machine=args.machine or machine, qemu=qemu, arch=arch,
                       gdb_port=args.gdb_port or free_port(), etm_sim=args.etm_sim,
                       mtb_sim=mtb_sim_size(args, elf), mtb_autohalt=args.mtb_autohalt,
                       semihosting_port=free_port() if args.semihosting else 0,
@@ -322,15 +328,16 @@ class BatchSession:
         trace.live = live                        # SNOOPer
         self.symbols = symbols = SymbolTable(elf, s.extra_symbols)
         msg = None
-        if not target.native:                    # trace d'instructions : Cortex-M seulement
+        if not target.native:                    # trace d'instructions : Cortex-M et RISC-V
             msg = trace.setup_etm(elf, symbols, cycle_accurate=args.etm_cycle_accurate)
             trace.detect_core(s)                 # ARMv6-M : ni ITM ni ETM, refusés clairement
-            trace.discover(s)                    # tables ROM : ETM présent ou non, sa version
-            warning = chip_core_warning(self.chip, trace)
-            if warning:
-                log(warning)
-            if trace.etm is not None:
-                trace.detect_etm(s)              # ETMv3 (M3/M4) ou ETMv4 (M7)
+            if not s.riscv:                      # RISC-V : ni CoreSight, ni ETM
+                trace.discover(s)                # tables ROM : ETM présent ou non, sa version
+                warning = chip_core_warning(self.chip, trace)
+                if warning:
+                    log(warning)
+                if trace.etm is not None:
+                    trace.detect_etm(s)          # ETMv3 (M3/M4) ou ETMv4 (M7)
         if args.etm_sim or args.mtb_sim is not None:
             if msg:
                 log(msg)
@@ -343,7 +350,7 @@ class BatchSession:
         self.api = api = ScriptAPI(s, live, device)
         from .trace.replay import ReplayManager
         self.replay = ReplayManager(trace)
-        if not target.native:
+        if not target.native and not s.riscv:    # Unicorn : Thumb seulement
             self.replay.attach(s, elf, [p for p, _o in s.extra_symbols])
             api.replay.manager = self.replay
         api.chip = self.chip
@@ -505,7 +512,8 @@ def build_parser() -> argparse.ArgumentParser:
     tm.add_argument("--rtt", nargs="?", const="auto", metavar="ADRESSE",
                     help="RTT : bloc de contrôle « SEGGER RTT » (défaut : le symbole _SEGGER_RTT), lu en "
                          "marche par le canal mémoire, dans la vue Terminal")
-    p.add_argument("--machine", default="mps2-an385", help="machine QEMU")
+    p.add_argument("--machine", help="machine QEMU (défaut : mps2-an385 pour un ELF ARM, virt pour "
+                                     "un ELF RISC-V)")
     p.add_argument("--qemu-load", action="append", default=[], metavar="ELF",
                    help="QEMU : autre image chargée avec l'ELF (-device loader), rechargée à chaque "
                         "reset : image non sécurisée d'une démo TrustZone, bootloader… ; ses symboles "
@@ -632,6 +640,12 @@ def validate(args) -> list[str]:
         errors.append("--mtb-autohalt : avec --mtb (cible) ou --mtb-sim (QEMU)")
     if args.pid and (args.args or args.cwd or args.program is not None):
         errors.append("--pid : le processus est déjà lancé (ni --args, ni --cwd, ni --program)")
+    if args.elf and os.path.isfile(args.elf):
+        from .core.arch import cortex_m_options, elf_is_riscv
+        given = cortex_m_options(args) if elf_is_riscv(args.elf) else []
+        if given:
+            errors.append(f"{', '.join(given)} : Cortex-M seulement (ELF RISC-V : QEMU, trace "
+                          "simulée par --etm-sim)")
     if args.os in ("freertos", "pthread"):
         explicit = args.qemu or args.openocd is not None or args.remote or args.stlink is not None
         native = args.native or bool(args.pid) or (not explicit and bool(args.elf)
@@ -640,7 +654,7 @@ def validate(args) -> list[str]:
         if args.os == "pthread" and not native:
             errors.append("--os pthread : un programme de l'hôte (serveur gdb, --native)")
         if args.os == "freertos" and native:
-            errors.append("--os freertos : une cible Cortex-M, pas un programme de l'hôte")
+            errors.append("--os freertos : une cible Cortex-M ou RISC-V, pas un programme de l'hôte")
     return errors
 
 

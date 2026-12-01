@@ -345,7 +345,10 @@ def _deduce(report: FaultReport, session, level: int | None) -> None:
 
 
 def analyze(session) -> FaultReport:
-    """Analyse de la faute en cours (cible arrêtée)."""
+    """Analyse de la faute en cours (cible arrêtée). RISC-V : core/fault_riscv.py."""
+    if getattr(session, "riscv", False):
+        from . import fault_riscv
+        return fault_riscv.analyze(session)
     cpuid = session.read_u32(CPUID)
     arch = core_arch(cpuid)
     active = session.read_u32(ICSR) & 0x1FF
@@ -456,12 +459,23 @@ def _mpu_cause(report: FaultReport, session) -> None:
 
 
 def in_fault(session) -> bool:
-    """Arrêt dans un gestionnaire de faute ? Une seule lecture (ICSR.VECTACTIVE)."""
+    """Arrêt dans un gestionnaire de faute ? Une seule lecture (ICSR.VECTACTIVE ; RISC-V :
+    mcause, puis la pile si c'est une exception)."""
+    if getattr(session, "riscv", False):
+        from . import fault_riscv
+        return fault_riscv.in_fault(session)
     return (session.read_u32(ICSR) & 0x1FF) in FAULTS
 
 
 class FaultCatch:
-    """Arrêt de la cible à l'entrée de toute faute (`--break-on-fault`)."""
+    """Arrêt de la cible à l'entrée de toute faute (`--break-on-fault`). RISC-V : breakpoint
+    conditionnel sur le gestionnaire de traps (core/fault_riscv.RiscvFaultCatch)."""
+
+    def __new__(cls, session):
+        if cls is FaultCatch and getattr(session, "riscv", False):
+            from .fault_riscv import RiscvFaultCatch
+            return RiscvFaultCatch(session)
+        return super().__new__(cls)
 
     def __init__(self, session):
         self.s = session

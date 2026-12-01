@@ -136,7 +136,8 @@ class SystemView(View):
             self.cs_info.configure(text="pas de session")
             return
         if not comps:
-            self.cs_info.configure(text="pas de table ROM CoreSight lisible (QEMU n'en a pas)")
+            self.cs_info.configure(text="RISC-V : pas de CoreSight" if getattr(self.app, "riscv", False)
+                                   else "pas de table ROM CoreSight lisible (QEMU n'en a pas)")
             return
         tables = sum(1 for c in comps if c.kind == "ROM")
         etm = next((c for c in comps if c.kind == "ETM"), None)
@@ -163,6 +164,9 @@ class SystemView(View):
             return
         if getattr(self.app, "native", False):
             self.mpu_info.configure(text="programme de l'hôte : pas de MPU Cortex-M")
+            return
+        if getattr(self.app, "riscv", False):
+            self.mpu_info.configure(text="RISC-V : pas de MPU Cortex-M (la PMP n'est pas décodée)")
             return
         if not force and self.mpu_stop == self.session.stop_count:
             return
@@ -196,7 +200,8 @@ class SystemView(View):
         if not self.stopped:
             self.sau_info.configure(text="cible en marche : le SAU se relit à l'arrêt")
             return
-        if getattr(self.app, "native", False) or getattr(self.app, "security", None) is None:
+        if getattr(self.app, "native", False) or getattr(self.app, "riscv", False) \
+                or getattr(self.app, "security", None) is None:
             self.sau_tree.delete(*self.sau_tree.get_children())
             self.sau_info.configure(text="pas d'extension de sécurité (TrustZone) sur ce cœur")
             return

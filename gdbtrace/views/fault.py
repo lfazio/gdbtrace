@@ -91,12 +91,15 @@ class FaultView(View):
                 t.insert(where, "end", text="note", values=("", note), tags=("dim",))
         if r.security:                  # TrustZone : monde du cœur arrêté
             t.insert("", "end", text="Cœur", values=("", r.security))
+        riscv = r.arch == "RISC-V"
         if r.registers:
-            regs = t.insert("", "end", text="Registres du SCB", open=True)
+            regs = t.insert("", "end", text="CSR" if riscv else "Registres du SCB", open=True)
             tables = {"CFSR": fault.CFSR_BITS, "CFSR_NS": fault.CFSR_BITS, "HFSR": fault.HFSR_BITS,
                       "SFSR": fault.SFSR_BITS}
+            from .registers import riscv_info
             for name, value in r.registers.items():
-                bits = ", ".join(n for n, _ in fault._bits(value, tables.get(name, [])))
+                bits = riscv_info(name, value) if riscv else \
+                    ", ".join(n for n, _ in fault._bits(value, tables.get(name, [])))
                 t.insert(regs, "end", text=name, values=(f"{value:#010x}", bits),
                          tags=() if value else ("dim",))
         if r.frame is not None:
@@ -106,8 +109,9 @@ class FaultView(View):
             for name in fault.STACKED:
                 t.insert(fr, "end", text=name, values=(f"{f.regs[name]:#010x}", ""))
         if not r.in_fault:
-            t.insert("", "end", text="", values=("", f"{r.arch} ; exception active : "
-                                                 f"{r.exception or 'aucune (mode Thread)'}"), tags=("dim",))
+            where = (f"trap en cours : {r.exception}" if r.exception else "hors du gestionnaire de traps") \
+                if riscv else f"exception active : {r.exception or 'aucune (mode Thread)'}"
+            t.insert("", "end", text="", values=("", f"{r.arch} ; {where}"), tags=("dim",))
 
     # ------------------------------------------------------------------ actions
     def _goto(self) -> None:

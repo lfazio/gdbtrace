@@ -1,5 +1,7 @@
 """Register.view : registres du cœur, valeurs modifiées en rouge, décodage xPSR et CONTROL.
-TrustZone : état du cœur (S / NS) et registres bancaires groupés par monde."""
+TrustZone : état du cœur (S / NS) et registres bancaires groupés par monde. RISC-V : registres
+entiers (noms de l'ABI), puis le groupe CSR du mode machine (mstatus, mcause, misa, mtvec
+décodés ; mepc avec sa fonction)."""
 from __future__ import annotations
 
 from tkinter import simpledialog, ttk
@@ -27,6 +29,26 @@ def decode_control(v: int) -> str:
     parts = ["non privilégié" if v & 1 else "privilégié", "PSP" if v & 2 else "MSP"]
     parts += [n for bit, n in ((2, "FPCA"), (3, "SFPA")) if v >> bit & 1]
     return ", ".join(parts)
+
+
+def riscv_info(name: str, v: int) -> str:
+    """Décodage d'un CSR RISC-V (colonne d'information), ou ""."""
+    from ..core import arch
+    if name == "mstatus":
+        return arch.decode_mstatus(v)
+    if name == "mcause":
+        return arch.cause_name(v)
+    if name == "misa":
+        return arch.decode_misa(v)
+    if name == "mtvec":
+        return f"{arch.decode_mtvec(v)}, gestionnaire à {v & ~3:#x}"
+    if name == "priv":
+        return arch.PRIV.get(v, "?")
+    if name in ("mie", "mip"):
+        bits = [n for b, n in ((3, "MSI"), (7, "MTI"), (11, "MEI"), (1, "SSI"), (5, "STI"), (9, "SEI"))
+                if v >> b & 1]
+        return " ".join(bits)
+    return ""
 
 
 def banked_groups(by_lower: dict[str, str]) -> list[tuple[str, list[str]]]:
@@ -70,10 +92,15 @@ class RegistersView(View):
     def refresh(self) -> None:
         if not self.stopped:
             return
+        from ..core.arch import RISCV_CORE, RISCV_CSR
         regs = self.session.registers()
         by_lower = {n.lower(): n for n, _ in regs}
-        core = [by_lower[c] for c in CORE if c in by_lower]
+        riscv = getattr(self.app, "riscv", False)
+        core = [by_lower[c] for c in (RISCV_CORE if riscv else CORE) if c in by_lower]
         groups = banked_groups(by_lower)
+        if riscv:                        # CSR du mode machine, puis le niveau de privilège
+            csr = [by_lower[c] for c in RISCV_CSR + ["priv"] if c in by_lower]
+            groups = [("CSR", csr)] if csr else []
         banked = {n for _title, names in groups for n in names}
         order = core + ([n for n, _ in regs if n not in core and n not in banked]
                         if self.show_all else [])
@@ -83,7 +110,7 @@ class RegistersView(View):
             self._row("", name, values[name])
         sec = getattr(self.app, "security", None)
         if groups:                       # TrustZone : état, puis registres bancaires par monde
-            if sec is not None:
+            if sec is not None and not riscv:
                 self.tree.insert("", "end", iid="#state", text="état",
                                  values=(sec.label, "", sec.text()))
             for title, names in groups:
@@ -99,7 +126,9 @@ class RegistersView(View):
         info = decode_xpsr(v) if low == "xpsr" else ""
         if low.startswith("control"):
             info = decode_control(v)
-        if name in ("pc", "lr") and self.app.symbols:
+        if getattr(self.app, "riscv", False):
+            info = riscv_info(low, v)
+        if name in ("pc", "lr", "ra", "mepc") and self.app.symbols:
             f = self.app.symbols.function_at(v & ~1)
             info = f"<{f.name}+{(v & ~1) - f.start:#x}>" if f else ""
         tags = ("changed",) if self.prev and self.prev.get(name) != v else ()
