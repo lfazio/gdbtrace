@@ -633,7 +633,7 @@ class ScriptAPI:
             raise RuntimeError("pas de trace ETM (--etm-sim sous QEMU ; --etm-config --etm-port swo, "
                                "--trace/--trace-file sur matériel)")
         self.trace.wait_etm()
-        return self.trace.etm
+        return self.trace.shown_etm             # cœur choisi par core() s'il a sa trace
 
     def mtb(self, n: int = 20):
         """Paquets bruts de la MTB lus au dernier arrêt (les `n` derniers), symbolisés :
@@ -937,12 +937,16 @@ class ScriptAPI:
     def core(self, name) -> list:
         """Choisit le cœur `name` (ou son rang, 0 : celui de la session) : registres, pile,
         variables, pas à pas, breakpoints, Go et Break portent désormais sur lui. Cœurs d'un
-        même serveur : Go les relance tous, et un arrêt les arrête tous. La trace, le chrono et
-        les compteurs restent ceux du cœur de la session. Rend la pile du cœur."""
+        même serveur : Go les relance tous, et un arrêt les arrête tous. Sa trace d'instructions
+        (même funnel : son ID de trace ; sous QEMU, son CPU) devient celle de trace_list,
+        coverage, timing… ; le chrono et les compteurs restent ceux du cœur de la session. Rend
+        la pile du cœur."""
         if self.core_set is None:
             raise RuntimeError("un seul cœur : --core (ou cible.coeurs) en déclare d'autres")
         c = self.core_set.select(str(name))
         self.s = c.session
+        if self.trace is not None:
+            self.trace.show_core(None if c is self.core_set.cores[0] else c.name)
         print(f"cœur {c.name} ({c.source}) : {c.state()}")
         if self.s.state == "stopped":
             self.bt()

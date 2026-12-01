@@ -124,6 +124,9 @@ def swo_core_limit_hz(swo_hz: float, version: int = 3) -> float:
 class EtmConfig:
     port_width: int = 4          # bits du port de trace parallèle : 1, 2 ou 4
     trace_id: int = 2            # ID de flux dans les trames TPIU (ITM : 1)
+    #: programmer aussi le TPIU (et le DBGMCU d'une STM32) ; False : l'ETM seul, d'un autre cœur
+    #: derrière le même funnel et le même TPIU (déjà programmés par le premier)
+    tpiu: bool = True
     stall: bool = False          # bloquer le cœur plutôt que perdre de la trace
     fifofull_level: int = 24     # ETMv3 + stall : cœur retenu sous ce nombre d'octets libres
     cycle_accurate: bool = False # cycles par instruction (analyse temporelle) ; ~8× plus de trace
@@ -177,6 +180,8 @@ class EtmConfig:
         if not swo and self.port_width not in (1, 2, 4):
             raise ValueError("largeur de port : 1, 2 ou 4 bits")
         writes = [RegWrite("DEMCR.TRCENA", DEMCR, 1 << 24, mask=1 << 24)]
+        if not self.tpiu:               # ETM d'un autre cœur : TPIU et broches déjà prêts
+            return writes + (self._etm4_writes() if self.version == 4 else self._etm3_only())
         if self.stm32:      # TRACE_IOEN + TRACE_MODE (00 : SWO ; 01 : 1 bit, 10 : 2, 11 : 4)
             mode = 0 if swo else {1: 1, 2: 2, 4: 3}[self.port_width]
             writes.append(RegWrite("DBGMCU_CR.TRACE", DBGMCU_CR, 1 << 5 | mode << 6, mask=0xE0))
@@ -195,8 +200,12 @@ class EtmConfig:
         writes.append(RegWrite("TPIU_FFCR", TPIU_FFCR, 0x102))  # formateur actif (EnFCont)
         if self.version == 4:
             return writes + self._etm4_writes()
+        return writes + self._etm3_only()
+
+    def _etm3_only(self) -> list[RegWrite]:
+        """Registres de l'ETMv3 (et comparateurs du DWT de son filtre), sans le TPIU."""
         dwt, teevr, tecr1, tesseicr = self._etm3_filter()
-        writes += dwt
+        writes = list(dwt)
         writes += [
             RegWrite("ETMLAR", ETMLAR, UNLOCK),
             RegWrite("ETMCR.prog", ETMCR, ETMCR_PROGRAMMING),  # sous tension, en programmation

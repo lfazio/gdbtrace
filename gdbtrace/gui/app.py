@@ -818,6 +818,8 @@ class App:
         self.core_set = core_set
         if self.api is not None:
             self.api.core_set = core_set
+        from ..__main__ import add_core_traces
+        add_core_traces(core_set, self.trace, lambda line: self.write_console(line + "\n", "gdb"))
         for c in core_set.cores:
             if c.own_session:
                 c.session.on_event(lambda kind, data, s=c.session:
@@ -877,6 +879,7 @@ class App:
                 self.api.s = core.session
             self.security = self._has_security = None
             self.current_frame = None
+        self.trace.show_core(None if core is cs.cores[0] else core.name)   # sa trace, s'il en a une
         if self.session.state == "stopped":
             self.refresh_all()
         else:

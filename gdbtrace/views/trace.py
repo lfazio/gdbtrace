@@ -105,7 +105,7 @@ class TraceView(View):
     # ------------------------------------------------------------------ données
     @property
     def etm(self):
-        return self.app.trace.etm
+        return self.app.trace.shown_etm
 
     def _on_new_trace(self) -> None:
         # trace qui change encore (marche, décodage en retard) : la liste changerait sans cesse ;

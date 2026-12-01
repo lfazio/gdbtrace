@@ -265,7 +265,8 @@ class QemuTarget(TargetServer):
             "-gdb", f"tcp:{self.host}:{self.gdb_port}", "-S",
             "-qmp", f"tcp:{self.host}:{self.qmp_port},server=on,wait=off",
             "-qmp", f"tcp:{self.host}:{self.ctl_port},server=on,wait=off",
-        ] + self._arch_args() + (["-accel", "tcg,one-insn-per-tb=on"] if self.etm_sim or self.mtb_sim is not None else []) + (
+        ] + self._arch_args() + (["-accel", "tcg,one-insn-per-tb=on,thread=single"]   # journal de plusieurs
+                                  if self.etm_sim or self.mtb_sim is not None else []) + (           # CPU non entremêlé
             ["-semihosting-config", "enable=on,target=native,chardev=gdbtrace-sh",
              "-chardev", f"socket,id=gdbtrace-sh,host={self.host},port={self.semihosting_port},server=on,wait=off"]
             if self.semihosting_port else []) + [

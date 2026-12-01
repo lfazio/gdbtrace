@@ -53,6 +53,68 @@ def _quietly(fn) -> None:
         pass
 
 
+class _CoreStream:
+    """Flux ETM d'un autre cœur sur une capture TPIU : décodé dans son propre fil, comme celui
+    de la session (le fil SWO ne décode que l'ITM, qui reste en direct). `stop()` : fin d'une
+    exécution, le dernier élément est validé une fois la file décodée."""
+
+    def __init__(self, trace, on_change, on_error):
+        self.trace, self.on_change, self.on_error = trace, on_change, on_error
+        self.queue: collections.deque[bytes] = collections.deque()
+        self.cv = threading.Condition()
+        self.busy = self.flush_pending = False
+        self.thread: threading.Thread | None = None
+
+    def feed(self, data: bytes) -> None:
+        with self.cv:
+            self.queue.append(bytes(data))
+            if self.thread is None or not self.thread.is_alive():
+                self.thread = threading.Thread(target=self._loop, name="etm-core", daemon=True)
+                self.thread.start()
+            self.cv.notify()
+
+    def stop(self) -> None:
+        with self.cv:
+            if self.queue or self.busy:
+                self.flush_pending = True
+                return
+        self._flush()
+
+    def pending(self) -> bool:
+        with self.cv:
+            return bool(self.queue) or self.busy
+
+    def _flush(self) -> None:
+        try:
+            if self.trace.flush():
+                self.on_change()
+        except Exception as exc:  # noqa: BLE001
+            self.on_error(f"décodage ETM : {type(exc).__name__}: {exc}")
+
+    def _loop(self) -> None:
+        while True:
+            with self.cv:
+                while not self.queue:
+                    self.cv.wait()
+                data = b"".join(self.queue)
+                self.queue.clear()
+                self.busy = True
+            try:
+                for i in range(0, len(data), ETM_CHUNK):
+                    self.trace.feed(data[i:i + ETM_CHUNK])
+                self.on_change()
+            except Exception as exc:  # noqa: BLE001 - le fil de décodage ne doit pas mourir
+                self.on_error(f"décodage ETM : {type(exc).__name__}: {exc}")
+            finally:
+                with self.cv:
+                    self.busy = False
+                    flush = self.flush_pending and not self.queue
+                    if flush:
+                        self.flush_pending = False
+                if flush:
+                    self._flush()
+
+
 class TraceManager:
     def __init__(self, post: Callable[..., None] | None = None,
                  on_error: Callable[[str], None] | None = None):
@@ -76,6 +138,12 @@ class TraceManager:
         self._profile_sink = None
         # trace d'instructions ETM (flux TPIU id 2, ou simulée sous QEMU)
         self.etm = None                     # EtmTrace
+        #: autres cœurs (--core) derrière le même funnel : nom → EtmTrace, nom → ID de trace
+        #: (3, 4… ; 2 : le cœur de la session) ; le cœur montré par les vues et l'API
+        self.core_traces: dict[str, object] = {}
+        self.core_ids: dict[str, int] = {}
+        self.core_streams: dict[str, _CoreStream] = {}   # leur décodage (capture TPIU)
+        self.shown_core: str | None = None
         self.etm_sim = None                 # QemuEtmSim
         #: trace sur disque (trace/record.py) : fichier demandé (--trace-record), enregistreur
         #: ouvert, capture relue (--trace-file d'un enregistrement : pages de Trace.List)
@@ -394,6 +462,56 @@ class TraceManager:
             self.etm_sim.etm = self.etm
         self._etm_changed()
 
+    # ------------------------------------------------------------------ plusieurs cœurs
+    @property
+    def shown_etm(self):
+        """Trace d'instructions du cœur montré (vues, API) : celle d'un autre cœur choisi, sinon
+        celle de la session."""
+        return self.core_traces.get(self.shown_core, self.etm) if self.shown_core else self.etm
+
+    def show_core(self, name: str | None) -> bool:
+        """Les vues et l'API montrent la trace du cœur `name` (None, ou un cœur sans trace à
+        lui : celle de la session). Rend vrai si ce cœur a sa trace."""
+        self.shown_core = name if name in self.core_traces else None
+        self._etm_changed()
+        return self.shown_core is not None
+
+    def add_core_trace(self, name: str, elf: str, symbols, trace_id: int, cpu: int | None = None):
+        """Trace d'un autre cœur, flux `trace_id` du même funnel : décodeur sur son ELF ; sous
+        QEMU (`cpu` : indice du CPU), son journal est encodé et routé avec celui du CPU 0 ; sur
+        une capture TPIU, son flux part vers lui."""
+        from .etm.image import CodeImage
+        from .etm.trace import EtmTrace
+        version = self.etm.version if self.etm is not None else 3
+        simulated = self.etm_sim is not None
+        et = EtmTrace(CodeImage(elf, getattr(symbols, "extra", ())), symbols,
+                      cycle_accurate=simulated or (self.etm is not None and self.etm.cycle_accurate),
+                      version=version)
+        et.simulated = simulated
+        self.core_traces[name] = et
+        self.core_ids[name] = trace_id
+        self.core_streams[name] = _CoreStream(et, self._etm_changed, self.on_error)
+        if simulated and cpu is not None:
+            self.etm_sim.extra[cpu] = (trace_id, et.image, et)
+        if self.session is not None:
+            self.session.add_etm_stream(trace_id, self.core_streams[name].feed)
+        return et
+
+    def configure_core_etm(self, name: str, session, cfg=None) -> list[str]:
+        """Programme l'ETM d'un autre cœur (par sa session, cible arrêtée) : son ID de trace,
+        sans toucher au TPIU (déjà programmé avec le premier cœur)."""
+        import copy
+
+        from .etm.config import EtmConfig
+        if name not in self.core_ids:
+            raise RuntimeError(f"cœur {name} : pas de trace déclarée (add_core_trace)")
+        c = copy.copy(cfg or self.etm_cfg or EtmConfig())
+        c.trace_id = self.core_ids[name]
+        c.tpiu = False
+        c.version = self.core_traces[name].version
+        c.filter = None
+        return [f"{name} : {reg} = {val:#010x}" for reg, val in c.apply(session)]
+
     def enable_qemu_sim(self, qmp) -> None:
         from .etm.qemu_sim import QemuEtmSim
         from .etm.trace import EtmTrace
@@ -585,9 +703,11 @@ class TraceManager:
                     self._etm_changed()
 
     def etm_pending(self) -> bool:
-        """Trace ETM reçue pas encore décodée."""
+        """Trace ETM reçue pas encore décodée (cœur de la session ou autres cœurs)."""
         with self._etm_cv:
-            return bool(self._etm_q) or self._etm_decoding
+            if self._etm_q or self._etm_decoding:
+                return True
+        return any(c.pending() for c in self.core_streams.values())
 
     def _etm_changed(self) -> None:
         """Prévient les vues que la trace a changé. Pendant une capture continue, la trace
@@ -668,6 +788,8 @@ class TraceManager:
         jobs = [s for s in self._sims() if s.path is not None]
         mtb, tmc = self.mtb, self.tmc
         if not jobs and mtb is None and tmc is None:
+            for stream in self.core_streams.values():   # autres cœurs (capture TPIU)
+                stream.stop()
             if self.etm is not None:
                 with self._etm_cv:          # trace encore en file : validé après son décodage
                     if self._etm_q or self._etm_decoding:
@@ -1147,6 +1269,8 @@ class TraceManager:
         sink = (None if etm_sink is False else etm_sink or
                 (self._etm_feed if self.etm is not None else None))
         self.session = TraceSession(formatter=formatter, etm_sink=sink, on_gap=self._swo_gap)
+        for name, sid in self.core_ids.items():         # autres cœurs : leurs flux du funnel
+            self.session.add_etm_stream(sid, self.core_streams[name].feed)
         if not isinstance(source, RecordingSource):
             rec = self._open_recorder("tpiu" if formatter else "swo", formatter)
             if rec is not None:

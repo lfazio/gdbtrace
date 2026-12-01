@@ -156,12 +156,12 @@ class TimingView(View):
             self.analyze()
 
     def refresh(self) -> None:
-        etm = self.app.trace.etm
+        etm = self.app.trace.shown_etm
         if etm is not None and etm.generation != self._generation and not self.trace_settling:
             self.analyze()
 
     def analyze(self) -> None:
-        etm = self.app.trace.etm
+        etm = self.app.trace.shown_etm
         if etm is None:
             self.info.configure(text="trace d'instructions indisponible (--etm-sim / --mtb-sim sous QEMU, "
                                      "--mtb ou capture ETM sur cible)")

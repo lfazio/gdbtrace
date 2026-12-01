@@ -153,3 +153,49 @@ def frame_bytes(stream: int, data: bytes) -> bytes:
         frame[15] = aux
         out += frame
     return bytes(out)
+
+
+def frame_streams(chunks) -> bytes:
+    """Emballe plusieurs flux dans les mêmes trames TPIU, comme un funnel CoreSight :
+    `chunks` = [(id, octets), …] dans l'ordre d'arrivée. Un changement d'ID se place sur un
+    octet pair, immédiat (l'octet impair qui suit est du nouveau flux) ou retardé (bit
+    auxiliaire : l'octet impair est le dernier de l'ancien flux) ; les trames ne sont pas
+    réalignées sur les changements de flux. Fin : flux null (ID 0)."""
+    items = [(sid, b) for sid, data in chunks for b in data if data]
+    out = bytearray(FULL_SYNC)
+    cur, k = 0, 0
+    while k < len(items):
+        frame = bytearray(FRAME)
+        aux = 0
+        for slot in range(8):
+            odd = slot < 7
+            if k >= len(items):                       # plus rien : flux null
+                frame[2 * slot] = 0x01
+                cur = 0
+                continue
+            sid, b = items[k]
+            if sid != cur:                            # changement d'ID immédiat
+                frame[2 * slot] = (sid << 1) | 1
+                cur = sid
+                if odd:
+                    frame[2 * slot + 1] = b
+                    k += 1
+                continue
+            last = k + 1 >= len(items) or items[k + 1][0] != cur
+            if odd and last:                          # dernier octet du flux en position impaire :
+                nxt = items[k + 1][0] if k + 1 < len(items) else 0
+                frame[2 * slot] = (nxt << 1) | 1      # changement retardé vers le suivant
+                aux |= 1 << slot
+                frame[2 * slot + 1] = b
+                cur = nxt
+                k += 1
+                continue
+            frame[2 * slot] = b & 0xFE                # donnée paire : bit 0 dans l'octet auxiliaire
+            aux |= (b & 1) << slot
+            k += 1
+            if odd:
+                frame[2 * slot + 1] = items[k][1]
+                k += 1
+        frame[15] = aux
+        out += frame
+    return bytes(out)

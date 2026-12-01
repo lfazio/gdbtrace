@@ -35,6 +35,8 @@ class TraceSession:
         self.itm_stream = itm_stream
         self.etm_stream = etm_stream
         self.etm_sink = etm_sink
+        #: flux ETM d'autres cœurs (même funnel, autres ID) : ID → sink
+        self.core_sinks: dict[int, Callable[[bytes], object]] = {}
         self.etm_bytes = 0
         self.decoder = ItmDecoder()
         self.sinks: list[PacketSink] = []
@@ -56,6 +58,13 @@ class TraceSession:
         dec = ItmDecoder()
         dec.feed(itm)
         return dec.errors
+
+    def add_etm_stream(self, sid: int, sink: Callable[[bytes], object]) -> None:
+        """Flux ETM d'un autre cœur (ID `sid` des trames TPIU) → `sink(octets)`."""
+        with self._lock:
+            self.core_sinks[sid] = sink
+            if self.deformatter is not None and self.deformatter.ids is not None:
+                self.deformatter.ids.add(sid)
 
     def add_sink(self, sink: PacketSink) -> None:
         self.sinks.append(sink)
@@ -98,6 +107,11 @@ class TraceSession:
                     self.etm_bytes += len(etm)
                     if self.etm_sink is not None:
                         self.etm_sink(etm)
+                for sid, sink in self.core_sinks.items():
+                    core = b"".join(c for i, c in chunks if i == sid)
+                    if core:
+                        self.etm_bytes += len(core)
+                        sink(core)
             pkts = self.decoder.feed(data)
             self.overflows += sum(isinstance(p, Overflow) for p in pkts)
         if pkts and not self.closed:

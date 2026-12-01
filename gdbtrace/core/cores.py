@@ -15,8 +15,11 @@ Deux sources de cœurs :
   et Go / Break visent le cœur choisi ou tous (`go_all`, `halt_all`).
 
 Le premier cœur est celui de la session (`--core NOM` sans source le nomme ; défaut
-« cœur 0 »). La trace (ITM, ETM, MTB), le chrono et les compteurs restent ceux du cœur
-principal. `ELF` après une virgule : les symboles du cœur (défaut : l'ELF de la session).
+« cœur 0 »). L'ITM, la MTB, le chrono et les compteurs restent ceux du cœur principal ; la
+trace d'instructions de chaque autre cœur est le flux 3, 4… du même funnel (TraceManager.
+add_core_trace : sous QEMU, son CPU ; sur matériel, son ETM programmé par sa session, sans
+le TPIU), montrée quand le cœur est choisi. `ELF` après une virgule : les symboles du cœur
+(défaut : l'ELF de la session).
 """
 from __future__ import annotations
 
@@ -103,6 +106,8 @@ class Core:
     source: str = "session"
     elf: str = ""
     own_session: bool = False            # session à lui (autre serveur gdb)
+    #: processus N du même serveur (QEMU : CPU d'indice N - 1, sa trace simulée)
+    process: int | None = None
 
     def state(self) -> str:
         s = self.session
@@ -146,7 +151,8 @@ class CoreSet:
         elf = os.path.abspath(sp.elf) if sp.elf else session.elf
         if sp.process is not None:
             thread = session.add_process(sp.process, elf)
-            return Core(sp.name, session, thread, f"processus {sp.process} du même serveur", elf)
+            return Core(sp.name, session, thread, f"processus {sp.process} du même serveur", elf,
+                        process=sp.process)
         from .session import Session
         from .target import RemoteTarget
         host, _, port = sp.remote.rpartition(":")

@@ -83,18 +83,46 @@ def make_snapshot_etm4(directory: str, image, framed_trace: bytes, trace_id: int
                  + "".join(f"{k}=0x{v:08X}\n" for k, v in regs.items()))
 
 
+def make_snapshot_cores(directory: str, image, framed_trace: bytes, trace_ids) -> None:
+    """Plusieurs cœurs, chacun son ETMv3.5 (ID de trace propre), sur un même tampon formaté :
+    le funnel. Une seule image (la mémoire du snapshot est commune aux cœurs)."""
+    make_snapshot(directory, image, framed_trace, trace_ids[0])
+    with open(os.path.join(directory, "cpu_0.ini")) as fh:
+        cpu = fh.read()
+    with open(os.path.join(directory, "etm_0.ini")) as fh:
+        etm = fh.read()
+    devices, sources, cores = [], [], []
+    for k, tid in enumerate(trace_ids):
+        with open(os.path.join(directory, f"cpu_{k}.ini"), "w") as fh:
+            fh.write(cpu.replace("name=cpu_0", f"name=cpu_{k}"))
+        with open(os.path.join(directory, f"etm_{k}.ini"), "w") as fh:
+            fh.write(etm.replace("name=ETM_0", f"name=ETM_{k}").replace(
+                f"ETMTRACEIDR(0x080)=0x{trace_ids[0]:08X}", f"ETMTRACEIDR(0x080)=0x{tid:08X}"))
+        devices += [f"device{2 * k}=cpu_{k}.ini", f"device{2 * k + 1}=etm_{k}.ini"]
+        sources.append(f"ETM_{k}=ETB_0")
+        cores.append(f"cpu_{k}=ETM_{k}")
+    with open(os.path.join(directory, "snapshot.ini"), "w") as fh:
+        fh.write("[snapshot]\nversion=1.0\n\n[device_list]\n" + "\n".join(devices)
+                 + "\n\n[trace]\nmetadata=trace.ini\n")
+    with open(os.path.join(directory, "trace.ini"), "w") as fh:
+        fh.write("[trace_buffers]\nbuffers=buffer0\n\n[buffer0]\nname=ETB_0\nfile=cstrace.bin\n"
+                 "format=coresight\n\n[source_buffers]\n" + "\n".join(sources)
+                 + "\n\n[core_trace_sources]\n" + "\n".join(cores) + "\n")
+
+
 _RANGE = re.compile(r"INSTR_RANGE\(exec range=0x([0-9a-f]+):\[0x([0-9a-f]+)\] num_i\((\d+)\)")
 _CC = re.compile(r"\[CC=(\d+)\]")
 _EXC = re.compile(r"OCSD_GEN_TRC_ELEM_EXCEPTION\(.*excep num \(0x([0-9a-f]+)\)")
 
 
 def decode(directory: str, image, with_cycles: bool = False,
-           etm4: bool = False) -> tuple[list, list[str]]:
+           etm4: bool = False, trace_id: int | None = None) -> tuple[list, list[str]]:
     """Décode avec OpenCSD. Retourne (événements, lignes d'erreur). Événements :
     ("step", adresse) par instruction (plages développées avec l'image), ("exc", numéro),
     ("ret",). `with_cycles` : chaque événement reçoit en plus ses cycles ; les cycles sans
     instruction (éléments CYCLE_COUNT) s'ajoutent à l'événement suivant, comme dans gdbtrace.
-    `etm4` : OpenCSD donne le champ TYPE brut des exceptions ETMv4, converti en numéro."""
+    `etm4` : OpenCSD donne le champ TYPE brut des exceptions ETMv4, converti en numéro.
+    `trace_id` : seules les lignes de ce flux (« ID:n; », plusieurs sources sur un tampon)."""
     from gdbtrace.trace.etm.etm4 import exception_number
     exe, libdir = lister()
     env = dict(os.environ)
@@ -111,7 +139,10 @@ def decode(directory: str, image, with_cycles: bool = False,
         c, pending = pending + (int(m.group(1)) if m else 0), 0
         return (c,) if with_cycles else ()
 
+    tag = None if trace_id is None else f"ID:{trace_id:x};"
     for line in out.splitlines():
+        if tag and tag not in line:
+            continue
         m = _RANGE.search(line)
         if m:
             addr, end = int(m.group(1), 16), int(m.group(2), 16)

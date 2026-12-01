@@ -123,7 +123,7 @@ class SourceView(View):
                 t.delete(f"{line}.1")
                 t.insert(f"{line}.1", " ", "gutter")
         self._cov_marked: list[int] = []
-        etm = self.app.trace.etm
+        etm = self.app.trace.shown_etm
         if not getattr(self.app, "coverage_in_source", False) or etm is None or not self.current_file:
             return
         key = (self.current_file, id(etm.cov), etm.cov.generation)
@@ -326,7 +326,7 @@ class DisasmView(View):
             t.delete(ranges[i], ranges[i + 1])
         for tag in COV_TAG.values():
             t.tag_remove(tag, "1.0", "end")
-        etm = self.app.trace.etm
+        etm = self.app.trace.shown_etm
         if not getattr(self.app, "coverage_in_source", False) or etm is None:
             return
         cov = etm.cov

@@ -73,6 +73,34 @@ def build_target(args, elf: str) -> object:
                       loads=[os.path.abspath(f) for f in args.qemu_load])
 
 
+def add_core_traces(core_set, trace, log=print) -> None:
+    """Trace d'instructions de chaque autre cœur (--core), flux 3, 4… du même funnel : sous
+    QEMU, le CPU d'un processus du même serveur (indice N - 1) ; sur matériel, l'ETM d'un cœur
+    d'un autre serveur gdb, programmé sans toucher au TPIU. Commun au batch et au GUI."""
+    if core_set is None or trace.etm is None:
+        return
+    from .core.symbols import SymbolTable
+    for k, core in enumerate(core_set.cores[1:], start=1):
+        if core.name in trace.core_traces:
+            continue
+        sid = 2 + k
+        cpu = core.process - 1 if core.process is not None else None
+        if trace.etm_sim is not None and cpu is None:
+            log(f"cœur {core.name} : pas de trace simulée (autre serveur gdb, son propre QEMU)")
+            continue
+        if trace.etm_sim is None and trace.session is None and trace.etm_cfg is None:
+            continue                             # pas de capture de trace d'instructions
+        trace.add_core_trace(core.name, core.elf, SymbolTable(core.elf), sid, cpu)
+        log(f"cœur {core.name} : trace d'instructions, ID {sid}"
+            + (f" (CPU {cpu} de QEMU)" if cpu is not None else ""))
+        if trace.etm_cfg is not None and core.own_session and core.session.state == "stopped":
+            try:
+                for line in trace.configure_core_etm(core.name, core.session):
+                    log(line)
+            except Exception as exc:  # noqa: BLE001 - ETM absent ou refusé : dit
+                log(f"cœur {core.name} : ETM non programmé : {exc}")
+
+
 def mtb_sim_size(args, elf: str) -> int | None:
     """Taille du tampon de la MTB simulée : `--mtb-sim N` (0 : illimité), sinon celle du
     tampon réservé par le firmware (symbole `__mtb_buffer__`...), sinon 1 Ko ; None sans
@@ -366,6 +394,7 @@ class BatchSession:
         """Captures de trace demandées par les options, couvertures à fusionner, arrêt sur
         faute, terminal (semihosting, RTT)."""
         setup_trace(self.args, self.trace, self.s, self.target, self.log)
+        add_core_traces(self.cores, self.trace, self.log)      # autres cœurs : leur trace
         if self.args.semihosting or self.args.rtt:
             setup_terminal(self.args, self.api.term, self.s, self.target, self.live, self.symbols, self.log)
         if self.args.break_on_fault and not self.target.native:

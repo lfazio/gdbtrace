@@ -34,6 +34,10 @@ class QemuEtmSim:
         self.filter = None
         #: modèle de cycles du cœur simulé (TraceManager le choisit d'après le CPUID)
         self.model = CORTEX_M3
+        #: autres CPU de la machine (mps2-an521) : indice QEMU → (ID de trace, image, EtmTrace).
+        #: Leurs flux et celui du CPU 0 (ID 2) passent en trames TPIU, comme par le funnel d'une
+        #: puce à plusieurs cœurs, puis par le déformateur : le routage par ID est éprouvé
+        self.extra: dict[int, tuple[int, object, object]] = {}
 
     def start_run(self) -> None:
         self.runs += 1
@@ -44,6 +48,15 @@ class QemuEtmSim:
     def end_run(self, end_pc: int | None = None) -> int:
         """Arrête la journalisation, encode puis décode la trace de l'exécution.
         Retourne le nombre d'octets de trace produits. `end_pc` : PC à l'arrêt (MTB)."""
+        if self.extra:
+            path = self._close_log()
+            if path is None:
+                return 0
+            lines = self._read_lines(path)
+            events = {0: list(parse(lines, cpu=0))}
+            events.update({cpu: list(parse(lines, cpu=cpu)) for cpu in self.extra})
+            self.last_events = len(events[0])
+            return self._convert_cores(events)
         events = self._take_log()
         if events is None:
             return 0
@@ -66,6 +79,10 @@ class QemuEtmSim:
 
     def _read_log(self, path: str) -> list:
         """Événements d'un journal (supprimé après lecture)."""
+        return self._parse(self._read_lines(path))
+
+    def _read_lines(self, path: str) -> list[str]:
+        """Lignes d'un journal (supprimé après lecture)."""
         if not os.path.exists(path):            # relancé mais jamais exécuté (arrêt aussitôt)
             return []
         try:
@@ -78,7 +95,7 @@ class QemuEtmSim:
                 text = fh.read().decode("latin-1")
         finally:
             os.remove(path)
-        return self._parse(text.splitlines())
+        return text.splitlines()
 
     def _parse(self, lines: list[str]) -> list:
         """Événements des lignes du journal (Cortex-M ; RISC-V : trace/riscv_trace.py)."""
@@ -99,6 +116,39 @@ class QemuEtmSim:
         self.etm.feed(data)
         self.etm.flush()                             # la dernière instruction, retenue
         return len(data)
+
+    def _encode(self, events: list, image, etm, filt=None) -> bytes:
+        events = annotate(events, image, self.model)
+        if filt is not None:                         # filtre de l'ETM du cœur de la session
+            events = filt.apply(events)
+        if getattr(etm, "version", 3) == 4:
+            from .encoder4 import Etm4Encoder
+            return Etm4Encoder(image).encode(events)
+        return Etm3Encoder(image, cycle_accurate=True).encode(events)
+
+    def _convert_cores(self, events: dict[int, list]) -> int:
+        """Un flux ETM par CPU, entrelacés par morceaux en trames TPIU (ID 2 : CPU 0), puis
+        séparés par le déformateur vers la trace de chaque cœur."""
+        from ..swo import TraceSession
+        from ..tpiu import frame_streams
+        streams = {2: self._encode(events[0], self.image, self.etm, self.filter)}
+        sinks = {}
+        for cpu, (sid, image, etm) in self.extra.items():
+            streams[sid] = self._encode(events.get(cpu, []), image, etm)
+            sinks[sid] = etm
+        chunks, pos, step = [], {sid: 0 for sid in streams}, 64
+        while any(pos[sid] < len(data) for sid, data in streams.items()):
+            for sid, data in streams.items():
+                if pos[sid] < len(data):
+                    chunks.append((sid, data[pos[sid]:pos[sid] + step]))
+                    pos[sid] += step
+        session = TraceSession(formatter=True, etm_sink=self.etm.feed)
+        for sid, etm in sinks.items():
+            session.add_etm_stream(sid, etm.feed)
+        session.feed(frame_streams(chunks))
+        for etm in [self.etm, *sinks.values()]:
+            etm.flush()
+        return sum(len(d) for d in streams.values())
 
     def close(self) -> None:
         try:

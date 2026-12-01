@@ -207,8 +207,19 @@ mais avec son firmware de test.
   même serveur = inférieur du même gdb (`Session.add_process`, `schedule-multiple`,
   `scheduler-locking step`) ; autre serveur = sa `Session` (pas de non-stop chez QEMU ni
   OpenOCD). `App.select_core` remplace `app.session` (et `api.s`) par celle du cœur ;
-  `App._session_event` ne livre aux vues que les événements de la session affichée. Trace :
-  cœur de la session ; `qemu_log.parse(cpu=0)` ne garde que les lignes « Trace 0: ».
+  `App._session_event` ne livre aux vues que les événements de la session affichée.
+  Trace de plusieurs cœurs (jalon 28) : un ID de trace par cœur derrière le même funnel (2 :
+  la session ; 3, 4… dans l'ordre de `--core`), `add_core_traces` (`__main__.py`, batch et
+  `App.set_cores`) → `TraceManager.add_core_trace` (une `EtmTrace` par cœur, `core_traces`,
+  `core_ids`) ; `TraceSession.add_etm_stream` route chaque ID vers le décodeur de son cœur
+  (son fil, `_CoreStream`, validé à l'arrêt) ; ETM d'un autre cœur par sa session, sans le
+  TPIU (`EtmConfig.tpiu=False`, `configure_core_etm`). Les vues et l'API montrent
+  `TraceManager.shown_etm` (`show_core`, posé par `App.select_core` et `ScriptAPI.core`).
+  Sous QEMU (`-accel tcg,…,thread=single` : journal non entremêlé), `qemu_log.parse(cpu=N)` par
+  CPU, chaque chemin encodé puis entrelacé en trames TPIU (`tpiu.frame_streams`) et séparé
+  par le même déformateur (`QemuEtmSim._convert_cores`) ; OpenCSD à deux sources sur un
+  tampon redonne les deux chemins (`tests/test_funnel.py`). ITM, MTB, retour arrière et trace
+  sur disque : cœur de la session seulement.
 - Retour arrière (`trace/replay.py`, jalon 25) : `ReplayManager` prend un instantané
   (registres, sections inscriptibles de l'ELF, pile jusqu'au sommet de la table des vecteurs)
   à chaque reprise une fois activé (`--replay`, `gdbtrace.replay.enable()`), après la fin du
@@ -550,7 +561,7 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   de l'ARMv8-M. Validé sur Nucleo-F072RB (`tests/test_board_m0.py -k f072`, DEV_ID 0x448,
   `STM32F0x2.svd`) : run-control, `DWT_PCSR` du Cortex-M0, RTOS en marche. Prêt, pas encore
   passé : Nucleo-G070RB (`-k g070`, DEV_ID 0x460, `STM32G070.svd` à confirmer). Jalon 23 :
-  TrustZone et plusieurs cœurs validés sous QEMU seulement (an505, an521) ; CTI pas passé. Validé sur Nucleo-F446RE (`tests/test_board_f446.py`) :
+  TrustZone et plusieurs cœurs validés sous QEMU seulement (an505, an521) ; CTI pas passé ; trace de deux cœurs par le funnel (jalon 28) : QEMU et OpenCSD, pas sur carte (STM32H7). Validé sur Nucleo-F446RE (`tests/test_board_f446.py`) :
   ETMv3 par SWO (décodage = OpenCSD sur une vraie capture), filtres plage et start/stop,
   ETMFFLR. Un ETMv3 par SWO sans filtre prend toute la broche : l'ITM n'y passe plus et un
   firmware qui attend sa FIFO se fige (dit par `EtmConfig.summary()`). Validés sur carte

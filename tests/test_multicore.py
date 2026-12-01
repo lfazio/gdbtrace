@@ -193,13 +193,20 @@ def test_batch_and_mcp_core_tool(mc_elf, tmp_path):
         "funcs = {sym.function_at(e.addr).name for e in gdbtrace.trace_list(200)\n"
         "         if hasattr(e, 'addr') and sym.function_at(e.addr)}\n"
         "print('fonctions tracées', sorted(funcs))\n"
-        "assert 'core0_step' in funcs and 'core1_step' not in funcs\n")
+        "assert 'core0_step' in funcs and 'core1_step' not in funcs\n"
+        "gdbtrace.core('cpu1')\n"                       # sa trace : flux 3 du même funnel
+        "funcs1 = {sym.function_at(e.addr).name for e in gdbtrace.trace_list(200)\n"
+        "          if hasattr(e, 'addr') and sym.function_at(e.addr)}\n"
+        "print('fonctions tracées cpu1', sorted(funcs1))\n"
+        "assert 'core1_step' in funcs1 and 'core0_step' not in funcs1\n"
+        "assert gdbtrace.trace.core_ids == {'cpu1': 3}\n")
     out = subprocess.run([sys.executable, "-m", "gdbtrace", MC_ELF, "--machine", "mps2-an521", "--core", "cpu0",
                           "--core", "cpu1=2", "--etm-sim", "--batch", "--script", str(script)],
                          cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stdout + out.stderr
     assert "* cpu1         arrêté     processus 2 du même serveur" in out.stdout
     assert "cœur cpu0 (session) : arrêté" in out.stdout and "core0_" in out.stdout
+    assert "cœur cpu1 : trace d'instructions, ID 3 (CPU 1 de QEMU)" in out.stdout
 
     from test_mcp import Client
     c = Client()
@@ -227,8 +234,9 @@ def test_gui_core_selector(mc_elf, other_qemu, tmp_path):
     app = App(layout_file=str(tmp_path / "layout.json"))
     try:
         s = Session()
-        s.connect(mc_elf, QemuTarget(elf=mc_elf, machine="mps2-an521", gdb_port=free_port()))
+        s.connect(mc_elf, QemuTarget(elf=mc_elf, machine="mps2-an521", gdb_port=free_port(), etm_sim=True))
         app.attach(s)
+        assert app.trace.etm_sim is not None
         app.setup_cores([parse_core("cpu0"), parse_core("cpu1=2"),
                          parse_core(f"m3=127.0.0.1:{other_qemu.gdb_port},{DEMO}")], "gdb-multiarch",
                         lambda _l: None)
@@ -239,7 +247,17 @@ def test_gui_core_selector(mc_elf, other_qemu, tmp_path):
         assert pump(app, lambda: s.state == "stopped" and app.current_frame is not None
                     and app.current_frame.func == "core1_step")
         assert app.core_var.get().startswith("cpu1")            # le cœur arrêté
+        # trace d'instructions : un flux par CPU de QEMU ; m3 (son propre QEMU) n'en a pas
+        assert set(app.trace.core_traces) == {"cpu1"} and app.trace.core_ids == {"cpu1": 3}
+        assert app.trace.wait_etm(30)
+        app.select_core("cpu1")
+        sym = app.trace.shown_etm.symbols
+        assert app.trace.shown_etm is app.trace.core_traces["cpu1"]
+        funcs = {f.name for e in app.trace.shown_etm.last(200) if hasattr(e, "addr")
+                 for f in [sym.function_at(e.addr)] if f}
+        assert "core1_step" in funcs and "core0_step" not in funcs, funcs
         app.select_core("m3")
+        assert app.trace.shown_etm is app.trace.etm
         assert pump(app, lambda: app.current_frame is not None and app.current_frame.func == "Reset_Handler")
         assert app.session is app.core_set.cores[2].session and app.api.s is app.session
         rv = app.views.show(RegistersView)

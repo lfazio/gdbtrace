@@ -84,7 +84,7 @@ class CoverageView(View):
     # ------------------------------------------------------------------ données
     @property
     def db(self):
-        etm = self.app.trace.etm
+        etm = self.app.trace.shown_etm
         return etm.cov if etm is not None else None
 
     def _on_new_trace(self) -> None:
@@ -126,7 +126,7 @@ class CoverageView(View):
         """Tant que rien n'est décodé, l'état de la capture est suivi (connexion, octets)."""
         if not self.winfo_exists():
             return
-        if self.db is not None and not self.app.trace.etm.stats["instructions"]:
+        if self.db is not None and not self.app.trace.shown_etm.stats["instructions"]:
             self._update_info()
         self.after(1000, self._tick)
 
