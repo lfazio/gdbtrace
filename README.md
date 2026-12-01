@@ -9,8 +9,9 @@ l'intégration continue.
   Step.Till, variables, mémoire, registres, périphériques (SVD), fautes décodées, FreeRTOS,
   programmes de l'hôte et leurs threads.
 - **Trace et mesures** : ITM/SWO, profil, trace de données du DWT, ETM (v3 et v4), MTB, timing
-  par fonction et par chemin d'appel, couverture de code, chrono et compteurs sans trace ;
-  captures enregistrées sur disque et relues à mémoire bornée.
+  par fonction et par chemin d'appel, distribution des durées, couverture de code, chrono et
+  compteurs sans trace ; captures enregistrées sur disque et relues à mémoire bornée ; retour
+  arrière dans la trace (registres et mémoire rejoués par Unicorn).
 - **Cibles** : QEMU, OpenOCD, ST-LINK_gdbserver ou tout serveur gdb ; tables ROM CoreSight,
   MPU, CMSIS-Packs, algorithmes de flash (FLM, `.stldr`), TrustZone, plusieurs cœurs ; validé
   sur Nucleo-F746ZG, Nucleo-N657X0-Q (STM32N6), Nucleo-F446RE et Nucleo-F072RB.

@@ -262,14 +262,39 @@ class ReplayAPI:
         call = snap.start + stack[-1][1] - 1
         return self._goto_pos(call, quiet)
 
-    def back_to_break(self, quiet: bool = False) -> dict:
-        """« Go arrière » : jusqu'au passage précédent sur un breakpoint (adresse)."""
+    def finish(self, quiet: bool = False) -> dict:
+        """En avant jusqu'à la sortie de la fonction courante (Go.Return dans la trace) ; à
+        défaut, l'état réel."""
+        from ..trace.replay import return_position
+        mgr = self._mgr()
+        pos = self._current()
+        snap, events = mgr.segment(pos)
+        if snap is None:
+            raise RuntimeError("pas d'instantané avant cette position")
+        k = return_position(events, pos - snap.start, mgr.tm.etm.image, self._api._symbols())
+        return self._goto_pos(mgr.bounds()[1] if k is None else snap.start + k, quiet)
+
+    def forward_to_break(self, quiet: bool = False) -> dict:
+        """En avant jusqu'au passage suivant sur un breakpoint ; à défaut, l'état réel."""
+        addrs = self._break_addresses()
+        hist, (first, last) = self._hist(), self._mgr().bounds()
+        for p in self._steps(self._current(), +1):
+            if hist[p - first].addr in addrs:
+                return self._goto_pos(p, quiet)
+        return self._goto_pos(last, quiet)
+
+    def _break_addresses(self) -> set:
         addrs = set()
         for b in self._api.s.breakpoints():
             try:
                 addrs.add(int(b.addr, 16) & ~1)
             except (TypeError, ValueError):
                 continue
+        return addrs
+
+    def back_to_break(self, quiet: bool = False) -> dict:
+        """« Go arrière » : jusqu'au passage précédent sur un breakpoint (adresse)."""
+        addrs = self._break_addresses()
         hist, (first, _last) = self._hist(), self._mgr().bounds()
         for p in self._steps(self._current(), -1):
             if hist[p - first].addr in addrs:
@@ -1474,6 +1499,15 @@ class ScriptAPI:
 
     @property
     def running(self) -> bool: return self.s.state == "running"
+
+    def step_back(self, n: int = 1, line: bool = True) -> dict:
+        """Step.Back : une ligne (ou une instruction, `line=False`) en arrière dans la trace
+        (retour arrière, `gdbtrace.replay`) ; la cible ne bouge pas."""
+        return self.replay.back(n, line=line)
+
+    def reverse_continue(self) -> dict:
+        """Go arrière : jusqu'au passage précédent sur un breakpoint, dans la trace."""
+        return self.replay.back_to_break()
 
     def go_till(self, cond: str) -> None:
         """Go.Till : Go jusqu'à ce que l'expression C `cond` devienne vraie (watchpoint matériel

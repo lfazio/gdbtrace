@@ -62,6 +62,7 @@ class Snapshot:
     start: int                        # numéro absolu du premier événement de l'exécution
     stop_count: int = 0
     note: str = ""
+    epoch: tuple = ()                 # trace d'ancrage (une remise à zéro rend l'instantané caduc)
 
     @property
     def size(self) -> int:
@@ -574,13 +575,16 @@ class Replayer:
 
 
 # ====================================================================== position sans registres
-def call_stack(events: list, k: int, image, symbols) -> list[tuple[str, int | None]]:
-    """Pile d'appels à la position k, reconstituée par le flot de la trace (BL/BLX : appel ;
-    l'adresse de retour atteinte : retour ; exceptions empilées) : [(fonction, index de son
-    entrée)] de la plus ancienne à la courante ; les cadres ouverts avant le début ont None."""
+def walk_stack(events: list, image, symbols):
+    """Pile d'appels après chaque événement, reconstituée par le flot de la trace (BL/BLX :
+    appel ; l'adresse de retour atteinte : retour ; exceptions empilées) : pour chaque
+    événement, la liste [(fonction, index de son entrée)] de la plus ancienne à la courante ;
+    les cadres ouverts avant le début ont None. La liste rendue est la même, modifiée en place :
+    la copier pour la garder."""
+    from .itm import exception_name
     stack: list[list] = []
     prev = None
-    for i, e in enumerate(events[:k]):
+    for i, e in enumerate(events):
         if isinstance(e, Step):
             ins = image.instr(e.addr) if image is not None else None
             returned = False
@@ -600,7 +604,6 @@ def call_stack(events: list, k: int, image, symbols) -> list[tuple[str, int | No
                 stack.append([f.name if f else f"{e.addr:#x}", None, None])
             prev = ins
         elif isinstance(e, ExcEntry):
-            from .itm import exception_name
             stack.append([f"[{exception_name(e.number)}]", i, "exc"])
             prev = None
         elif isinstance(e, ExcReturn):
@@ -611,7 +614,28 @@ def call_stack(events: list, k: int, image, symbols) -> list[tuple[str, int | No
             prev = None
         elif isinstance(e, TraceGap):
             stack, prev = [], None
+        yield stack
+
+
+def call_stack(events: list, k: int, image, symbols) -> list[tuple[str, int | None]]:
+    """Pile d'appels après les k premiers événements : [(fonction, index de son entrée)], de
+    la plus ancienne à la courante."""
+    stack: list = []
+    for n, st in enumerate(walk_stack(events[:k], image, symbols)):
+        stack = st
     return [(name, idx) for name, idx, _r in stack]
+
+
+def return_position(events: list, k: int, image, symbols) -> int | None:
+    """Premier k' > k où la fonction de la position k est sortie (pile moins profonde), ou
+    None si elle ne sort pas avant la fin."""
+    depth = None
+    for i, st in enumerate(walk_stack(events, image, symbols)):
+        if i == k:
+            depth = len(st)
+        elif depth is not None and i > k and len(st) < depth:
+            return i
+    return None
 
 
 # ====================================================================== gestionnaire
@@ -673,9 +697,16 @@ class ReplayManager:
         while (self.tm.etm_busy or self.tm.etm_pending()) and time.monotonic() < end:
             time.sleep(0.02)                  # trace de l'exécution précédente encore en route
         try:
-            self.snapshots.append(take_snapshot(s, self.layout, self.tm.etm.appended))
+            snap = take_snapshot(s, self.layout, self.tm.etm.appended)
         except Exception as exc:  # noqa: BLE001 - cible illisible : pas d'instantané
             self.error = f"instantané impossible : {exc}"
+            return
+        snap.epoch = self._epoch()
+        self.snapshots.append(snap)
+
+    def _epoch(self) -> tuple:
+        etm = self.tm.etm
+        return (id(etm), getattr(etm, "resets", 0))
 
     # ------------------------------------------------------------------ positions
     def bounds(self) -> tuple[int, int]:
@@ -695,11 +726,12 @@ class ReplayManager:
     def segment(self, pos: int):
         """(instantané, événements de son exécution) qui contient la position, ou (None, None)."""
         first, last = self.bounds()
-        snaps = [sp for sp in self.snapshots if first <= sp.start <= pos]
+        epoch = self._epoch()
+        snaps = [sp for sp in self.snapshots if sp.epoch == epoch and first <= sp.start <= pos]
         if not snaps:
             return None, None
         snap = max(snaps, key=lambda sp: sp.start)
-        later = [sp.start for sp in self.snapshots if sp.start > snap.start]
+        later = [sp.start for sp in self.snapshots if sp.epoch == epoch and sp.start > snap.start]
         stop = min(later) if later else last
         hist = self.tm.etm.last(self.tm.etm.history.maxlen or len(self.tm.etm.history))
         events = hist[snap.start - first: stop - first]
@@ -714,8 +746,9 @@ class ReplayManager:
             if not self.enabled:
                 return None, "retour arrière non activé (gdbtrace.replay.enable(), --replay)"
             return None, "pas d'instantané avant cette position (exécution antérieure à l'activation, ou hors de la trace gardée)"
-        cached = self._cache.get(snap.start)
+        key = (snap.epoch, snap.start)
+        cached = self._cache.get(key)
         if cached is None or cached[0] != len(events):
             cached = (len(events), Replayer(snap, events, self.layout, self.core))
-            self._cache[snap.start] = cached
+            self._cache[key] = cached
         return cached[1], pos - snap.start

@@ -210,13 +210,50 @@ def test_session_on_qemu(elf, tmp_path):
         c.ok("pause", threadId=tid)
         assert c.event("stopped")["reason"] == "pause"
 
-        if caps.get("supportsStepBack"):
-            c.ok("stepBack", threadId=tid)
-            assert c.event("stopped")["reason"] == "step"
-        else:
-            assert not c.request("stepBack", threadId=tid)["success"]
+        assert caps.get("supportsStepBack")                  # retour arrière (jalon 25)
+        r = c.request("stepBack", threadId=tid)              # sans trace d'instructions : refusé, dit
+        assert not r["success"] and "retour arrière" in r["message"], r
         c.ok("disconnect", terminateDebuggee=True)
         assert c.p.wait(timeout=20) == 0
+    finally:
+        c.close()
+
+
+@needs_qemu
+def test_step_back_by_the_trace(elf, tmp_path):
+    """--etm-sim --replay : stepBack et reverseContinue reculent dans la trace (pile et
+    registres rejoués), next avance dans la trace, continue rejoint l'état réel."""
+    c = Client(tmp_path)
+    try:
+        caps = c.ok("initialize", adapterID="gdbtrace", linesStartAt1=True)
+        assert caps["supportsStepBack"]
+        c.ok("launch", program=os.path.relpath(elf, ROOT), args="--etm-sim --replay")
+        c.event("initialized")
+        fb = c.ok("setFunctionBreakpoints", breakpoints=[{"name": "update_sensor"}])
+        assert fb["breakpoints"][0]["verified"]
+        c.ok("configurationDone")
+        tid = c.event("stopped")["threadId"]
+        c.ok("continue", threadId=tid)                       # deuxième passage : une exécution tracée
+        c.event("stopped")
+        real = c.ok("stackTrace", threadId=tid)["stackFrames"][0]
+        c.ok("stepBack", threadId=tid)
+        assert c.event("stopped")["reason"] == "step"
+        frames = c.ok("stackTrace", threadId=tid)["stackFrames"]
+        assert frames[0]["line"] != real["line"] or frames[0]["name"] != real["name"], frames[0]
+        scopes = c.ok("scopes", frameId=frames[0]["id"])["scopes"]
+        assert scopes[0]["name"] == "Registres (retour arrière)"
+        regs = {v["name"]: v["value"] for v in c.ok("variables", variablesReference=scopes[0]["variablesReference"])["variables"]}
+        assert regs["sp"] != "?" and int(regs["pc"], 16) == int(frames[0]["instructionPointerReference"], 16)
+        c.ok("next", threadId=tid)                           # en avant dans la trace
+        assert c.event("stopped")["reason"] == "step"
+        c.ok("reverseContinue", threadId=tid)                # breakpoint précédent : update_sensor
+        c.event("stopped")
+        assert c.ok("stackTrace", threadId=tid)["stackFrames"][0]["name"] == "update_sensor"
+        c.ok("continue", threadId=tid)                       # en avant jusqu'à l'état réel
+        c.event("stopped")
+        back = c.ok("stackTrace", threadId=tid)["stackFrames"][0]
+        assert (back["name"], back["line"]) == (real["name"], real["line"])
+        c.ok("disconnect", terminateDebuggee=True)
     finally:
         c.close()
 

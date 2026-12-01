@@ -16,7 +16,7 @@ Le développement avance par jalons (page `Documentations/Jalons.md` du wiki). M
 ## Commandes
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'   # dev = pytest + capstone (ETM)
+python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'   # dev = pytest + capstone (ETM) + unicorn (retour arrière)
 make -C examples/firmware        # demo.elf (Cortex-M3, QEMU mps2-an385)
 make -C examples/freertos        # freertos.elf
 make -C examples/m0plus          # demo.elf Cortex-M0+ (QEMU -M microbit), tampon MTB réservé ; freertos.elf (port ARM_CM0)
@@ -103,8 +103,11 @@ mais avec son firmware de test.
   `_while_stopped` (arrêt et reprise silencieux, `_silent` ; l'arrêt d'un breakpoint à message
   est le nôtre, un autre arrêt est rapporté). Threads : ceux de gdb, `CORE_BASE + k` (autres
   cœurs), `TASK_BASE + k` (tâches FreeRTOS, pile par `freertos.task_context`, pas refusés).
-  `stepBack` / `reverseContinue` appellent `ScriptAPI.step_back` / `reverse_continue` s'ils
-  existent (retour arrière du jalon 25 : garder ces noms), sinon `supportsStepBack` est faux.
+  `stepBack` / `reverseContinue` reculent dans la trace (`gdbtrace.replay` : ligne ou
+  instruction, breakpoint précédent ; `ScriptAPI.step_back` / `reverse_continue` gardent ces
+  noms) ; tant qu'une position de retour est en cours (`_replaying`), `next` / `stepIn` /
+  `stepOut` / `continue` avancent dans la trace jusqu'à l'état réel, et la pile et les
+  registres sont ceux du rejeu (clé de cadre `("retour", 0)`). Sans trace : refus dit.
 - `BatchSession` (`__main__.py`) : session sans GUI (connexion, programmation, trace,
   `ScriptAPI`), commune à `--batch` et au serveur MCP ; `check_args` contrôle les options
   pour les deux. Serveur MCP : JSON-RPC sur stdio, une ligne par message, une session à la
@@ -204,6 +207,19 @@ mais avec son firmware de test.
   OpenOCD). `App.select_core` remplace `app.session` (et `api.s`) par celle du cœur ;
   `App._session_event` ne livre aux vues que les événements de la session affichée. Trace :
   cœur de la session ; `qemu_log.parse(cpu=0)` ne garde que les lignes « Trace 0: ».
+- Retour arrière (`trace/replay.py`, jalon 25) : `ReplayManager` prend un instantané
+  (registres, sections inscriptibles de l'ELF, pile jusqu'au sommet de la table des vecteurs)
+  à chaque reprise une fois activé (`--replay`, `gdbtrace.replay.enable()`), après la fin du
+  décodage de l'exécution précédente, ancré sur `EtmTrace.appended` (= `events_total`) ;
+  `resets` d'`EtmTrace` rend les instantanés d'avant une remise à zéro caducs. Position = index
+  de Trace.List (0 : l'état réel). `Replayer` : Unicorn (Thumb, classe M) exécute chaque Step ;
+  entrées / retours d'exception faits à la main (pas de NVIC : `bx lr` vers EXC_RETURN lève
+  UC_ERR_EXCEPTION avec pc = EXC_RETURN) ; une instruction IT emporte tout son bloc (Step du
+  bloc sautées, registres du bloc inconnus au milieu) ; noms de capstone `ip`/`fp`/`sb`/`sl`
+  ramenés à r12/r11/r9/r10 ; inconnu propagé depuis les lectures de périphérique ou hors
+  instantané ; une désynchronisation (Unicorn ailleurs que la trace sans inconnu en cause)
+  rend les registres inconnus. Vue `replay` (Retour arrière), « Retour ici » de la vue Trace,
+  outils MCP `replay_*`. Validé contre QEMU pas à pas (`tests/test_replay.py`).
 - Puces (jalon 22) :
   - Tables ROM CoreSight (`trace/coresight.py`, `TraceManager.discover` à la connexion, chemins
     GUI et batch) : composants nommés par DEVARCH, pièce ARM (JEP106 0x23B) ou DEVTYPE ;

@@ -540,12 +540,32 @@ class GdbTraceDap:
         return {"breakpoints": []}
 
     # ------------------------------------------------------------------ run-control
+    def _replaying(self) -> bool:
+        """Position de retour arrière en cours (après stepBack) : les pas et Continue avancent
+        dans la trace jusqu'à l'état réel, sans faire repartir la cible."""
+        replay = getattr(self.api, "replay", None) if self.batch is not None else None
+        return replay is not None and replay.pos is not None
+
+    def _in_replay(self, fn, args: dict) -> None:
+        self._stopped()
+        self._invalidate()
+        with contextlib.redirect_stdout(io.StringIO()):
+            fn(self.api.replay)
+        self.event("stopped", {"reason": "step", "threadId": args.get("threadId", 1),
+                               "allThreadsStopped": True})
+
     def req_continue(self, args: dict) -> dict:
+        if self._replaying():                   # en avant dans la trace : breakpoint suivant
+            self._in_replay(lambda r: r.forward_to_break(quiet=True), args)
+            return {"allThreadsContinued": True}
         self._resume(self.s.go, args.get("threadId"))
         return {"allThreadsContinued": True}
 
     def _step(self, args: dict, source, instruction) -> None:
         asm = args.get("granularity") == "instruction"
+        if self._replaying():
+            self._in_replay(lambda r: r.step(line=not asm, quiet=True), args)
+            return
         self._resume(instruction if asm else source, args.get("threadId"))
 
     def req_next(self, args: dict) -> None:
@@ -557,6 +577,9 @@ class GdbTraceDap:
         self._step(args, s.step, s.step_asm)
 
     def req_stepOut(self, args: dict) -> None:
+        if self._replaying():
+            self._in_replay(lambda r: r.finish(quiet=True), args)
+            return
         s = self.s
         self._step(args, s.step_out, s.step_out)
 
@@ -577,9 +600,16 @@ class GdbTraceDap:
                                "allThreadsStopped": True})
 
     def req_stepBack(self, args: dict) -> None:
+        if getattr(self.api, "replay", None) is not None:
+            line = args.get("granularity") != "instruction"
+            self._in_replay(lambda r: r.back(line=line, quiet=True), args)
+            return
         self._reverse("step_back", args)
 
     def req_reverseContinue(self, args: dict) -> None:
+        if getattr(self.api, "replay", None) is not None:
+            self._in_replay(lambda r: r.back_to_break(quiet=True), args)
+            return
         self._reverse("reverse_continue", args)
 
     # ------------------------------------------------------------------ threads et piles
@@ -647,8 +677,16 @@ class GdbTraceDap:
         return {"stackFrames": out, "totalFrames": len(frames)}
 
     def _backtrace(self, thread: int):
-        """(frames, clé du fil) ; clé : identifiant de gdb, ("tâche", n) ou ("cœur", k)."""
+        """(frames, clé du fil) ; clé : identifiant de gdb, ("tâche", n) ou ("cœur", k), ou
+        ("retour", 0) : la position de retour arrière (pile reconstituée par la trace)."""
         from .core.session import Frame
+        if thread < TASK_BASE and self._replaying():
+            st = self.api.replay.state()
+            top = Frame(pc=st["pc"] or 0, func=st["fonction"], file=st["fichier"],
+                        fullname=st["fichier"], line=st["ligne"])
+            callers = [Frame(pc=0, func=name, file=None, fullname=None, line=None)
+                       for name in reversed(st["pile"][:-1])]
+            return [top] + callers, ("retour", 0)
         if thread >= CORE_BASE:
             c = self.api.core_set.cores[thread - CORE_BASE]
             if c.session.state != "stopped":
@@ -673,6 +711,10 @@ class GdbTraceDap:
         self._stopped()
         key, level, _f = self._frame(args.get("frameId"))
         scopes = []
+        if key == ("retour", 0):                # retour arrière : registres rejoués
+            scopes.append({"name": "Registres (retour arrière)", "presentationHint": "registers",
+                           "expensive": False, "variablesReference": self._handle(self._replay_registers)})
+            return {"scopes": scopes}
         if isinstance(key, str):                # thread de gdb : locales et registres de la frame
             scopes.append({"name": "Locales", "presentationHint": "locals", "expensive": False,
                            "variablesReference": self._handle(lambda: self._locals(key, level))})
@@ -744,6 +786,11 @@ class GdbTraceDap:
                 out.append({"name": name, "value": r.get("value", ""), "variablesReference": 0,
                             "evaluateName": f"${name}"})
         return out
+
+    def _replay_registers(self) -> list:
+        regs = self.api.replay.regs()
+        return [{"name": n, "value": "?" if v is None else f"{v:#010x}", "variablesReference": 0}
+                for n, v in regs.items()]
 
     def _peripherals(self) -> list:
         return [{"name": p.name, "value": f"{p.base:#010x}", "type": p.description or "",
