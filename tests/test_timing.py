@@ -153,7 +153,8 @@ def test_bare_metal_identities(qemu_paths, elf):
     # brut = net + brut des appelés
     assert s["update_sensor"].gross == s["update_sensor"].net + s["fib"].gross
     assert s["[SysTick]"].gross == s["[SysTick]"].net + s["SysTick_Handler"].gross
-    assert s["fib"].calls == s["update_sensor"].calls
+    # update_sensor ouvert à la fin de la trace (partiel) a pu appeler fib : un appel de plus
+    assert s["update_sensor"].calls <= s["fib"].calls <= s["update_sensor"].calls + s["update_sensor"].partial
     # seuls les cadres sans fin (Reset_Handler, main) ou encore ouverts à la fin de la trace sont
     # partiels ; le point de coupure varie d'un enregistrement à l'autre (SysTick suit l'horloge
     # de l'hôte) : la trace peut finir dans delay, animate, fib, la soft-float...

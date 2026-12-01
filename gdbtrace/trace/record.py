@@ -285,7 +285,9 @@ class RecordedTrace:
         # Avec des points, la taille des morceaux suit la densité de la trace : un point ne se
         # pose qu'entre deux morceaux, et 4 Ko d'ETMv4 sur une boucle font plus de 100 000
         # événements. Départ petit, taille doublée tant qu'un morceau donne moins d'un huitième
-        # de l'écart voulu, divisée par deux au-delà d'un quart.
+        # de l'écart voulu, divisée par deux au-delà d'un quart, et jamais plus que ce qu'il reste
+        # jusqu'au prochain point à la densité du dernier morceau : le point ne dépasse que de ce
+        # que la densité a changé d'un morceau au suivant.
         size = min(chunk, SMALL_CHUNK) if out is not None else chunk
         try:
             with open(self.path, "rb") as fh:
@@ -305,17 +307,20 @@ class RecordedTrace:
                     else:
                         session.feed(data)
                     offset += len(data)
+                    if out is not None and etm.events_total - last >= POINT_EVENTS:
+                        state = save_state(session.deformatter if session is not None else None,
+                                           etm.packets, etm.flow, self.image, self.symbols)
+                        out.write(json.dumps({"o": offset, "n": etm.events_total, "s": state}) + "\n")
+                        last = etm.events_total
                     if out is not None:
                         produced = etm.events_total - before
                         if produced < POINT_EVENTS // 8 and size < chunk:
                             size = min(chunk, size * 2)
                         elif produced > POINT_EVENTS // 4 and size > MIN_CHUNK:
                             size = max(MIN_CHUNK, size // 2)
-                    if out is not None and etm.events_total - last >= POINT_EVENTS:
-                        state = save_state(session.deformatter if session is not None else None,
-                                           etm.packets, etm.flow, self.image, self.symbols)
-                        out.write(json.dumps({"o": offset, "n": etm.events_total, "s": state}) + "\n")
-                        last = etm.events_total
+                        if produced:             # pas au-delà du prochain point
+                            left = POINT_EVENTS - (etm.events_total - last)
+                            size = max(MIN_CHUNK, min(size, left * len(data) // produced + 1))
                     if progress is not None:
                         progress(offset, self.size)
                     if pause is not None:

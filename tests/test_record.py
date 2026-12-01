@@ -216,6 +216,8 @@ def test_points_follow_the_trace_density(qemu_paths, tmp_path, monkeypatch):
     ns = [0] + [n for _o, n, _s in r.points()]
     gaps = [b - a for a, b in zip(ns, ns[1:])]
     assert len(gaps) >= total // 20_000, (len(gaps), total)
+    # morceaux bornés par la distance au point suivant : un point ne dépasse que de ce que la
+    # densité change d'un morceau à l'autre
     assert max(gaps) <= 15_000, gaps                     # ≤ 1,5 × POINT_EVENTS
     rows = r.rows(total // 2, 20)                        # une page reprise d'un point
     ref = _in_memory(img, sym, data, 4)[1]
