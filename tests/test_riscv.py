@@ -74,6 +74,9 @@ def test_arch_target_and_refused_options(rv_elf):
     assert arch.cause_name(0x80000007) == "minuterie M" and arch.cause_name(2) == "instruction illégale"
     assert arch.decode_misa(0x40101105) == "RV32 ACIMU"
     assert arch.decode_mstatus(0x1888) == "MIE MPIE MPP=M"
+    from gdbtrace.mcp import environment_report            # bilan (outil check) : outils RISC-V
+    text = "\n".join(environment_report()[0])
+    assert "qemu-system-riscv32" in text and "riscv64-unknown-elf-gcc" in text
 
 
 def test_image_classification_and_log_parsing(rv_elf):

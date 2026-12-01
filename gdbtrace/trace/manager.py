@@ -294,8 +294,8 @@ class TraceManager:
         None."""
         if self.riscv:
             return ("RISC-V : ni ITM, ni SWO, ni ETM ; trace d'instructions simulée sous QEMU "
-                    "(--etm-sim, ou Trace › Trace simulée) ; entre deux arrêts : chrono de la "
-                    "barre d'état (mtime)")
+                    "(--etm-sim) ; temps par tâche : journal gdbtrace_task_log en RAM ; entre "
+                    "deux arrêts : chrono de la barre d'état (mtime)")
         if self.core not in ARMV6M:
             return None
         mtb = (" ; trace d'instructions par la MTB si la puce en a une (--mtb-probe, --mtb)"

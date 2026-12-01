@@ -1,6 +1,6 @@
 # GdbTrace
 
-Débogueur pour Cortex-M avec trace, construit sur **gdb** (GDB/MI) et des briques open source
+Débogueur pour Cortex-M (et RISC-V sous QEMU) avec trace, construit sur **gdb** (GDB/MI) et des briques open source
 (OpenOCD, QEMU, pyelftools, capstone). Interface en **tkinter** ; pilotage en Python, par un
 agent (serveur MCP) et par VS Code, nvim-dap ou Emacs (adaptateur DAP) ; rapports JUnit pour
 l'intégration continue.
@@ -14,7 +14,8 @@ l'intégration continue.
   arrière dans la trace (registres et mémoire rejoués par Unicorn).
 - **Cibles** : QEMU, OpenOCD, ST-LINK_gdbserver ou tout serveur gdb ; tables ROM CoreSight,
   MPU, CMSIS-Packs, algorithmes de flash (FLM, `.stldr`), TrustZone, plusieurs cœurs ; validé
-  sur Nucleo-F746ZG, Nucleo-N657X0-Q (STM32N6), Nucleo-F446RE et Nucleo-F072RB.
+  sur Nucleo-F746ZG, Nucleo-N657X0-Q (STM32N6), Nucleo-F446RE et Nucleo-F072RB. RISC-V 32 bits
+  sous QEMU (`virt`) : CSR, fautes, FreeRTOS, trace simulée.
 
 ## Documentation
 
@@ -31,6 +32,7 @@ les pages modifiées.
 ```bash
 sudo apt install python3-tk gdb-multiarch openocd qemu-system-arm gcc-arm-none-eabi
 python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'     # dev inclut capstone (trace ETM)
+sudo apt install qemu-system-misc gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf   # RISC-V
 ```
 
 ## Démarrage rapide
@@ -39,6 +41,7 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'     # dev inclut caps
 make -C examples/firmware                                        # firmware de démo Cortex-M3
 .venv/bin/python -m gdbtrace examples/firmware/demo.elf          # QEMU mps2-an385, sans matériel
 .venv/bin/python -m gdbtrace examples/firmware/demo.elf --etm-sim   # + trace ETM simulée
+make -C examples/riscv && .venv/bin/python -m gdbtrace examples/riscv/demo.elf --etm-sim   # RISC-V
 .venv/bin/python -m gdbtrace fw.elf --openocd configs/nucleo-f746zg.cfg   # sonde, OpenOCD
 .venv/bin/python -m gdbtrace --config configs/nucleo-f446re.yaml # session décrite en YAML
 .venv/bin/python -m gdbtrace fw.elf --batch --script s.py        # sans interface
@@ -50,8 +53,8 @@ Les autres commandes (STM32N6, Cortex-M0, ETM par SWO, MTB, programmes de l'hôt
 
 ## État
 
-23 jalons, du run-control à la trace ETMv4, aux CMSIS-Packs, à TrustZone et aux puces à
-plusieurs cœurs ; le détail et ce qui reste à valider sur carte :
+27 jalons, du run-control à la trace ETMv4, aux CMSIS-Packs, à TrustZone, aux puces à
+plusieurs cœurs, au retour arrière, à l'intégration (DAP, JUnit) et à RISC-V ; le détail et ce qui reste à valider sur carte :
 [Jalons](https://github.com/lfazio/gdbtrace/wiki/Jalons).
 
 ## Tests

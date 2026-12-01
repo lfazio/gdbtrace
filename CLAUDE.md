@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Projet
 
-GdbTrace (paquet `gdbtrace`) : débogueur Cortex-M avec trace, construit sur gdb (GDB/MI), GUI tkinter. Tout
+GdbTrace (paquet `gdbtrace`) : débogueur Cortex-M (et RISC-V sous QEMU) avec trace, construit sur gdb (GDB/MI), GUI tkinter. Tout
 le projet est **en français** : docstrings, commentaires, libellés d'interface, messages
 d'erreur, README, wiki et messages de commit. Les commentaires citent souvent le nom de commande
 GdbTrace (Data.dump, Var.view, PER.view, Trace.List…) : garder ce vocabulaire. Le produit
@@ -27,6 +27,7 @@ make -C examples/nucleo-f446     # firmware de test STM32F446RE (M4F, flash, ETM
 make -C examples/flashalgo       # algorithmes de flash de test (FLM, .stldr) et pack GdbTrace.QEMU_DFP
 make -C examples/tz-an505        # TrustZone (QEMU mps2-an505) : secure.elf + nonsecure.elf (--qemu-load)
 make -C examples/multicore-an521 # deux Cortex-M33 (QEMU mps2-an521, --core cpu1=2)
+make -C examples/riscv           # RISC-V rv32imac (QEMU virt) : demo.elf (fautes, CLINT), freertos.elf
 .venv/bin/python -m gdbtrace examples/firmware/demo.elf               # GUI sur QEMU
 .venv/bin/python -m gdbtrace examples/firmware/demo.elf --etm-sim     # + trace ETM simulée
 .venv/bin/python -m gdbtrace fw.elf --batch --script s.py             # sans GUI
@@ -47,7 +48,8 @@ tools/publish_wiki.sh "message"  # pages modifiées : commit et push du wiki, po
 tools/publish_wiki.sh --pull     # pages modifiées sur GitHub : sous-module mis à jour
 ```
 
-Outils externes : `qemu-system-arm`, `gdb-multiarch`, `arm-none-eabi-gcc`, `xvfb-run`. Les
+Outils externes : `qemu-system-arm`, `gdb-multiarch`, `arm-none-eabi-gcc`, `xvfb-run` ; RISC-V :
+`qemu-system-riscv32` (apt `qemu-system-misc`), `riscv64-unknown-elf-gcc` et picolibc. Les
 tests qui en ont besoin sont **ignorés** (skip) s'ils manquent, comme les tests GUI sans
 `DISPLAY` et le test OpenCSD sans `.cache/opencsd` : un « passed » peut donc masquer des
 tests non exécutés, vérifier les skips. Les fixtures `elf` / `rtos_elf` de
@@ -220,6 +222,24 @@ mais avec son firmware de test.
   instantané ; une désynchronisation (Unicorn ailleurs que la trace sans inconnu en cause)
   rend les registres inconnus. Vue `replay` (Retour arrière), « Retour ici » de la vue Trace,
   outils MCP `replay_*`. Validé contre QEMU pas à pas (`tests/test_replay.py`).
+- RISC-V (`core/arch.py`, jalon 27, QEMU seulement) : architecture lue dans l'ELF
+  (`Session.arch` / `riscv`, `App.riscv`, `TraceManager.arch`) ; un ELF RISC-V n'est pas un
+  programme natif ; `QemuTarget` : `qemu-system-riscv32 -M virt -bios none` (ROM de reset à
+  0x1000, ELF à 0x80000000) ; reset : pc à l'entrée de l'ELF. Rien du Cortex-M n'est lu (CPUID,
+  tables ROM, ICSR, TrustZone, MPU) ; `validate()` refuse les options du Cortex-M
+  (`CORTEX_M_ONLY`), `ScriptAPI._need_cortex_m` les fonctions (MPU, SAU, CoreSight, compteurs).
+  Registres : noms de l'ABI, groupe CSR décodé. Fautes (`core/fault_riscv.py`, aiguillé par
+  `core/fault.py`) : mcause (exception hors ebreak/ecall) dans le gestionnaire de `mtvec`,
+  mepc → ligne (`info line`, le mode source de `-data-disassemble` ne donne que les lignes qui
+  commencent dans l'intervalle), mtval ; arrêt sur faute = breakpoint conditionné par
+  `$mcause` sur le gestionnaire (évalué à chaque trap). Chrono : `mtime` du CLINT (10 MHz,
+  `Chrono.timebase`). Trace simulée (`trace/riscv_trace.py`) : journal de QEMU →
+  `Step`/`ExcEntry`/`ExcReturn` versés par `feed_events` (pas d'encodeur), `RiscvImage`
+  (capstone RV32C, immédiats relatifs), traps numérotés `RISCV_EXC_BASE + mcause`
+  (`itm.exception_name`), modèle de cycles simple ; le code hors de l'ELF (ROM de reset) est
+  tracé, sans instruction connue. FreeRTOS : port « RISCV » (cadre de portContext.h, 31 mots),
+  ra initial à 0 (frame factice retirée par `drop_exit_frames`), journal des tâches horodaté
+  par mtime (`TraceManager.task_clock_hz`) ; `examples/freertos/main.c` partagé (`__riscv`).
 - Puces (jalon 22) :
   - Tables ROM CoreSight (`trace/coresight.py`, `TraceManager.discover` à la connexion, chemins
     GUI et batch) : composants nommés par DEVARCH, pièce ARM (JEP106 0x23B) ou DEVTYPE ;
@@ -479,6 +499,11 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   firmware, ou son groupe par les alias en ARMv8-M) ; QEMU 11.1 l'applique (toutes les régions) :
   `tests/test_mpu.py` et `tests/test_trustzone.py` acceptent les deux (`_rnr_ignored`). `mps3-an547` : Cortex-M55 en sécurisé, ITCM 0x10000000, DTCM 0x30000000. Démos : `Reset_Handler` remet la `.bss` à zéro,
   une variable de commande (`fault_kind`, `semihosting_on`) s'écrit après l'arrivée dans `main`.
+- QEMU RISC-V (`virt`, 8.2) : un chargement mal aligné est émulé (pas de faute : la démo
+  prend une AMO, rapportée en cause 4) ; `mtvec` ignore une adresse non alignée sur 4 octets
+  (bits de mode réservés : gestionnaire `aligned(4)`) ; une lecture sans mémoire (0x80000) est
+  une faute d'accès, 0x1000 est la ROM de reset. Pas de trace matérielle, ni PMP décodée, ni
+  plusieurs harts (`--core` refusé), ni retour arrière (Unicorn en Thumb seulement).
 - QEMU et TrustZone (`mps2-an505`) : DSCSR lu à 0 ; accès du débogueur dans le monde courant
   (depuis le non sécurisé : mémoire sécurisée refusée, SAU et SHCSR lus à 0) ; il faut
   NSCCFG.CODENSC (0x50080014) en plus du SAU pour une zone NSC. Plusieurs CPU : un processus

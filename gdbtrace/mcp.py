@@ -337,6 +337,9 @@ _PROGRAMS = (
     ("qemu-system-arm", "cible QEMU (démos, tests, trace simulée)"),
     ("arm-none-eabi-gcc", "construction des démos (make -C examples/firmware)"),
     ("openocd", "sondes ST-LINK, CMSIS-DAP, J-Link (--openocd)"),
+    ("qemu-system-riscv32", "cible RISC-V (QEMU virt ; apt qemu-system-misc)"),
+    ("riscv64-unknown-elf-gcc", "construction de la démo RISC-V (make -C examples/riscv ; apt "
+                                "gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf)"),
 )
 _MODULES = (
     ("capstone", "trace ETM et MTB (désassemblage du code tracé)"),
@@ -347,6 +350,7 @@ _MODULES = (
 _DEMOS = (
     ("examples/firmware/demo.elf", "make -C examples/firmware"),
     ("examples/freertos/freertos.elf", "make -C examples/freertos"),
+    ("examples/riscv/demo.elf", "make -C examples/riscv"),
 )
 
 
