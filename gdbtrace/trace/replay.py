@@ -152,7 +152,7 @@ class ReplayState:
 
 class _Checkpoint:
     __slots__ = ("k", "regs", "memory", "taint", "mem_taint", "written", "pending", "desyncs", "fp",
-                 "consumed", "doubtful", "block")
+                 "consumed", "doubtful", "block", "it_stack")
 
     def __init__(self, **kw):
         for k, v in kw.items():
@@ -225,6 +225,10 @@ class Replayer:
         self.k = 0
         self.desyncs = 0
         self.notes = [self.snapshot.note] if self.snapshot.note else []
+        #: blocs IT interrompus par une exception, un par niveau d'exception : (Step du bloc
+        #: restantes, registres qu'il écrit). Unicorn a déjà fini le bloc ; au retour, ses
+        #: instructions restantes ne sont pas rejouées.
+        self._it_stack: list[tuple[list[int], set[str]]] = []
         self.checkpoints = [self._save()]
         self._src_tainted = False
         self._read_tainted = False
@@ -297,7 +301,8 @@ class Replayer:
                            pending=self.pending_exc, desyncs=self.desyncs, fp=self.fp,
                            consumed=list(getattr(self, "_consumed", None) or []),
                            doubtful=getattr(self, "_doubtful", False),
-                           block=set(getattr(self, "_block_writes", ())))
+                           block=set(getattr(self, "_block_writes", ())),
+                           it_stack=[(list(c), set(w)) for c, w in getattr(self, "_it_stack", ())])
 
     def _restore(self, cp: _Checkpoint) -> None:
         uc = self.uc
@@ -315,6 +320,7 @@ class Replayer:
         self.taint, self.mem_taint, self.written = set(cp.taint), set(cp.mem_taint), set(cp.written)
         self.pending_exc, self.desyncs, self.fp, self.k = cp.pending, cp.desyncs, cp.fp, cp.k
         self._consumed, self._doubtful, self._block_writes = list(cp.consumed), cp.doubtful, set(cp.block)
+        self._it_stack = [(list(c), set(w)) for c, w in cp.it_stack]
 
     # ------------------------------------------------------------------ déplacement
     def goto(self, k: int) -> ReplayState:
@@ -346,12 +352,17 @@ class Replayer:
             regs[n] = None if n in self.taint else v
         if pc is not None:
             regs["pc"] = pc
+        ahead = set()                            # registres en avance : bloc IT déjà fini
         if getattr(self, "_consumed", None):     # dans un bloc IT exécuté d'un tenant
-            for n in getattr(self, "_block_writes", ()):
-                if n == "flags":
-                    regs["xpsr"] = None
-                elif n in regs:
-                    regs[n] = None
+            ahead |= set(getattr(self, "_block_writes", ()))
+        for consumed, writes in getattr(self, "_it_stack", ()):
+            if consumed:                         # bloc interrompu par l'exception en cours
+                ahead |= writes
+        for n in ahead:
+            if n == "flags":
+                regs["xpsr"] = None
+            elif n in regs:
+                regs[n] = None
         if "flags" in self.taint and regs.get("xpsr") is not None:
             regs["xpsr"] = None                  # drapeaux inconnus
         return ReplayState(self.k, pc, regs, self.desyncs, list(self.notes))
@@ -475,6 +486,10 @@ class Replayer:
     def _exc_entry(self, e: ExcEntry) -> None:
         uc = self.uc
         R = self._reg_id
+        # un bloc IT en cours : Unicorn l'a déjà fini (le cadre empilé porte l'état d'après le
+        # bloc, et l'adresse qui le suit) ; ses Step restantes viendront après le retour
+        it_block = (list(getattr(self, "_consumed", None) or []), set(getattr(self, "_block_writes", ())))
+        self._consumed = []
         if e.tailchain and self.pending_exc is not None:
             exc = self.pending_exc                 # le cadre reste : nouveau gestionnaire
             xpsr = uc.reg_read(R("xpsr"))
@@ -482,12 +497,15 @@ class Replayer:
             uc.reg_write(R("lr"), exc)
             uc.reg_write(R("pc"), e.handler | 1)
             self.pending_exc = None
-            self._doubtful = True
+            self._doubtful = False                 # le gestionnaire vient de la trace
             return
         ret = uc.reg_read(R("pc"))
         if self.pending_exc is not None:           # retour suivi d'une entrée : rare, sans tail-chaining
             self._exc_return()
+            it_block = (list(self._consumed), set(getattr(self, "_block_writes", ())))
+            self._consumed = []
             ret = uc.reg_read(R("pc"))
+        self._it_stack.append(it_block)
         xpsr = uc.reg_read(R("xpsr"))
         control = uc.reg_read(R("control"))
         handler_mode = bool(xpsr & 0x1FF)
@@ -527,13 +545,17 @@ class Replayer:
         uc.reg_write(R("lr"), exc)
         self.taint.discard("lr")
         uc.reg_write(R("pc"), e.handler | 1)
-        self._doubtful = True
+        self._doubtful = False                     # le gestionnaire vient de la trace
 
     def _exc_return(self) -> None:
         uc = self.uc
         R = self._reg_id
         exc = self.pending_exc
         self.pending_exc = None
+        if self._it_stack:                         # bloc IT interrompu : ses Step restantes
+            self._consumed, self._block_writes = self._it_stack.pop()   # sont déjà faites
+        else:
+            self._consumed = []
         if exc is None:
             lr = uc.reg_read(R("lr"))
             exc = lr if lr >= 0xFFFFFFE0 else None
@@ -571,7 +593,9 @@ class Replayer:
         uc.reg_write(R(bank), new_sp)
         uc.reg_write(R(other), other_val)
         uc.reg_write(R("pc"), frame[6] | 1)
-        self._doubtful = True
+        # adresse de retour lue sur la pile : un écart avec la trace n'est excusable que si
+        # elle est inconnue
+        self._doubtful = not all(self._known_byte(b) for b in range(sp + 24, sp + 28))
 
 
 # ====================================================================== position sans registres

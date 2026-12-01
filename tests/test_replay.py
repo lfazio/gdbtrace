@@ -127,12 +127,94 @@ def test_replay_through_systick_and_timer_read(traced):
     for name in GPRS:
         if st.regs[name] is not None:
             assert st.regs[name] == actual[name], name
-    for var in ("counter", "ticks"):
+    for var in ("counter", "ticks", "temperature"):   # temperature : soft-float de __addsf3
         addr = s.address_of(var)
         got = r.read(addr, 4)
         assert None not in got, var
-        assert int.from_bytes(bytes(got), "little") == int(s.evaluate(var)), var
+        assert bytes(got) == s.read_memory(addr, 4), var
     assert r.read(s.address_of("timer_seen"), 4) == [None] * 4   # lu dans TIMER0 : inconnu
+
+
+def _unicorn_path(layout, regs: dict, start: int, stop, ram=()):
+    """Chemin d'exécution (adresses, comme les lignes « Trace » de QEMU) et état final, par un
+    Unicorn à part, une instruction à la fois ; les instructions d'un bloc IT (exécuté d'un
+    tenant par Unicorn) sont toutes dans le chemin, condition vraie ou fausse."""
+    import unicorn
+    from capstone import CS_ARCH_ARM, CS_MODE_MCLASS, CS_MODE_THUMB, Cs
+    from unicorn import arm_const as A
+    uc = unicorn.Uc(unicorn.UC_ARCH_ARM, unicorn.UC_MODE_THUMB | unicorn.UC_MODE_MCLASS)
+    uc.ctl_set_cpu_model(A.UC_CPU_ARM_CORTEX_M3)
+    pages = set()
+    for addr, data in list(layout.segments) + [(a, bytes(n)) for a, n in ram]:
+        for page in range(addr & ~0xFFF, (addr + len(data) + 0xFFF) & ~0xFFF, 0x1000):
+            if page not in pages:
+                uc.mem_map(page, 0x1000)
+                pages.add(page)
+        uc.mem_write(addr, data)
+    for name, v in regs.items():
+        uc.reg_write(getattr(A, f"UC_ARM_REG_{name.upper()}"), v)
+    md = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
+    pc, path = start, []
+    while not stop(pc) and len(path) < 5000:
+        path.append(pc)
+        ins = next(md.disasm(bytes(uc.mem_read(pc, 4)), pc, 1))
+        if ins.mnemonic.startswith("it"):
+            a = pc + ins.size
+            for _ in range(len(ins.mnemonic) - 1):
+                sub = next(md.disasm(bytes(uc.mem_read(a, 4)), a, 1))
+                path.append(a)
+                a += sub.size
+        try:
+            uc.emu_start(pc | 1, 0xFFFFFFFF, count=1)
+        except unicorn.UcError:
+            break                                 # retour d'exception (EXC_RETURN dans pc)
+        pc = uc.reg_read(A.UC_ARM_REG_PC)
+    return path, uc
+
+
+@needs_unicorn
+def test_interrupt_taken_inside_an_it_block(elf):
+    """SysTick pris au milieu d'un bloc IT (`itttt gt` de `__addsf3`, appelé par animate) :
+    Unicorn a déjà exécuté tout le bloc. Le rejeu ne doit ni rejouer la fin du bloc après le
+    retour d'exception (le bloc échange les opérandes : r12 et le résultat seraient faux), ni
+    taire l'écart. Chemin et vérité terrain par un Unicorn à part, sans QEMU."""
+    from capstone import CS_ARCH_ARM, CS_MODE_MCLASS, CS_MODE_THUMB, Cs
+    from unicorn import arm_const as A
+
+    from gdbtrace.core.symbols import SymbolTable
+    from gdbtrace.trace.etm.qemu_log import ExcReturn
+    sym = SymbolTable(elf)
+    lay = rp.ElfLayout.read(elf)
+    add, handler, back = (sym.function(n).start for n in ("__addsf3", "SysTick_Handler", "main"))
+    sp = 0x20004000
+    ram = [(0x20000000, 0x5000), (0x40000000, 0x1000)]              # RAM, TIMER0 lu par SysTick
+    regs = {"r0": 0x3FC00000, "r1": 0x41A00000, "sp": sp, "msp": sp, "lr": back | 1,
+            "xpsr": 0x01000000}                                       # 1,5 f + 20,0 f
+    path, ref = _unicorn_path(lay, regs, add, lambda pc: pc == back, ram)
+    want = {n: ref.reg_read(getattr(A, f"UC_ARM_REG_{n.upper()}")) for n in ("r0", "r12")}
+    assert want == {"r0": 0x41AC0000, "r12": 0xC0000}                # 21,5 f
+    md = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
+    code = dict(lay.segments)
+    base = next(a for a in code if a <= add < a + len(code[a]))
+
+    def mnemonic(addr):
+        return next(md.disasm(code[base][addr - base:addr - base + 4], addr, 1)).mnemonic
+    its = [i for i, a in enumerate(path) if mnemonic(a).startswith("it")]
+    assert len(its) >= 2, "pas de bloc IT sur le chemin de __addsf3"
+    hpath, _ = _unicorn_path(lay, {"sp": sp - 0x20, "msp": sp - 0x20, "lr": 0xFFFFFFF9,
+                                   "xpsr": 0x0100000F}, handler, lambda pc: pc >= 0xFFFFFFF0, ram)
+    snap = rp.Snapshot({**regs, "pc": add, "control": 0}, [(0x20000000, bytes(0x5000))], 0)
+    cases = [j for i in its for j in range(i, i + len(mnemonic(path[i])) - 1)]
+    for j in cases:                              # après l'IT, puis après chaque instruction du bloc
+        events = ([Step(a) for a in path[:j + 1]] + [ExcEntry(15, handler)]
+                  + [Step(a) for a in hpath] + [ExcReturn()] + [Step(a) for a in path[j + 1:]])
+        r = rp.Replayer(snap, events, lay, core="M3")
+        st = r.goto(len(events))
+        where = f"SysTick après {path[j]:#x}"
+        assert r.desyncs == 0, (where, r.notes)
+        assert {n: st.regs[n] for n in want} == want, (where, {n: hex(st.regs[n] or 0) for n in want})
+        st = r.goto(j + 2)                       # dans le gestionnaire : le bloc n'est pas fini
+        assert st.pc == handler
 
 
 def test_without_unicorn_position_only(elf):

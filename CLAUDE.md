@@ -217,7 +217,10 @@ mais avec son firmware de test.
   de Trace.List (0 : l'état réel). `Replayer` : Unicorn (Thumb, classe M) exécute chaque Step ;
   entrées / retours d'exception faits à la main (pas de NVIC : `bx lr` vers EXC_RETURN lève
   UC_ERR_EXCEPTION avec pc = EXC_RETURN) ; une instruction IT emporte tout son bloc (Step du
-  bloc sautées, registres du bloc inconnus au milieu) ; noms de capstone `ip`/`fp`/`sb`/`sl`
+  bloc sautées, registres du bloc inconnus au milieu) ; une exception prise dans le bloc le
+  range (`_it_stack`, par niveau) : ses Step restantes sont sautées après le retour, jamais
+  rejouées (soft-float `__addsf3`) ; un pc de retour connu qui ne suit pas la trace compte comme
+  désynchronisation ; noms de capstone `ip`/`fp`/`sb`/`sl`
   ramenés à r12/r11/r9/r10 ; inconnu propagé depuis les lectures de périphérique ou hors
   instantané ; une désynchronisation (Unicorn ailleurs que la trace sans inconnu en cause)
   rend les registres inconnus. Vue `replay` (Retour arrière), « Retour ici » de la vue Trace,
