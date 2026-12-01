@@ -35,6 +35,8 @@ PERIPHERALS = ((0x40000000, 0x60000000), (0xE0000000, 0x1_0000_0000))
 CORE_REGS = [f"r{i}" for i in range(13)] + ["sp", "lr", "pc", "xpsr"]
 SYSTEM_REGS = ["msp", "psp", "control", "primask", "basepri", "faultmask"]
 CHECKPOINT = 2000
+#: noms de capstone → noms des registres de gdb
+_CS_NAMES = {"sb": "r9", "sl": "r10", "fp": "r11", "ip": "r12", "r13": "sp", "r14": "lr", "r15": "pc"}
 PAGE = 0x1000
 SNAPSHOT_LIMIT = 1 << 20             # octets relevés au plus par instantané
 
@@ -148,7 +150,8 @@ class ReplayState:
 
 
 class _Checkpoint:
-    __slots__ = ("k", "regs", "memory", "taint", "mem_taint", "written", "pending", "desyncs", "fp")
+    __slots__ = ("k", "regs", "memory", "taint", "mem_taint", "written", "pending", "desyncs", "fp",
+                 "consumed", "doubtful", "block")
 
     def __init__(self, **kw):
         for k, v in kw.items():
@@ -290,7 +293,10 @@ class Replayer:
         mem = {p: bytes(uc.mem_read(p, PAGE)) for p, kind in self.mapped.items() if kind == "ram"}
         return _Checkpoint(k=self.k, regs=regs, memory=mem, taint=set(self.taint),
                            mem_taint=set(self.mem_taint), written=set(self.written),
-                           pending=self.pending_exc, desyncs=self.desyncs, fp=self.fp)
+                           pending=self.pending_exc, desyncs=self.desyncs, fp=self.fp,
+                           consumed=list(getattr(self, "_consumed", None) or []),
+                           doubtful=getattr(self, "_doubtful", False),
+                           block=set(getattr(self, "_block_writes", ())))
 
     def _restore(self, cp: _Checkpoint) -> None:
         uc = self.uc
@@ -307,6 +313,7 @@ class Replayer:
         uc.reg_write(R("pc"), cp.regs["pc"] | 1)
         self.taint, self.mem_taint, self.written = set(cp.taint), set(cp.mem_taint), set(cp.written)
         self.pending_exc, self.desyncs, self.fp, self.k = cp.pending, cp.desyncs, cp.fp, cp.k
+        self._consumed, self._doubtful, self._block_writes = list(cp.consumed), cp.doubtful, set(cp.block)
 
     # ------------------------------------------------------------------ déplacement
     def goto(self, k: int) -> ReplayState:
@@ -330,12 +337,20 @@ class Replayer:
             return ReplayState(self.k, pc, {}, 0, ["Unicorn absent : position seulement "
                                                    "(pip install unicorn pour les registres)"])
         uc = self.uc
+        if pc is None:                           # après la dernière : là où l'émulation en est
+            pc = uc.reg_read(self._reg_id("pc")) & ~1
         regs: dict[str, int | None] = {}
         for n in CORE_REGS + SYSTEM_REGS:
             v = uc.reg_read(self._reg_id(n))
             regs[n] = None if n in self.taint else v
         if pc is not None:
             regs["pc"] = pc
+        if getattr(self, "_consumed", None):     # dans un bloc IT exécuté d'un tenant
+            for n in getattr(self, "_block_writes", ()):
+                if n == "flags":
+                    regs["xpsr"] = None
+                elif n in regs:
+                    regs[n] = None
         if "flags" in self.taint and regs.get("xpsr") is not None:
             regs["xpsr"] = None                  # drapeaux inconnus
         return ReplayState(self.k, pc, regs, self.desyncs, list(self.notes))
@@ -379,9 +394,33 @@ class Replayer:
             self.taint.add("sp")
         self.notes_once(why)
 
+    def _decode(self, addr: int):
+        """(instruction capstone ou None, registres lus, registres écrits, conditionnelle,
+        drapeaux écrits)."""
+        try:
+            code = bytes(self.uc.mem_read(addr, 4))
+        except Exception:  # noqa: BLE001
+            code = b""
+        ins = next(self.md.disasm(code, addr, 1), None)
+        if ins is None:
+            return None, [], [], False, False
+        try:
+            r, w = ins.regs_access()
+            rd = [_CS_NAMES.get(n, n) for n in (ins.reg_name(x) for x in r)]
+            wr = [_CS_NAMES.get(n, n) for n in (ins.reg_name(x) for x in w)]
+        except Exception:  # noqa: BLE001 - instruction sans détail
+            rd, wr = [], []
+        return ins, rd, wr, ins.cc not in (0, 15), bool(ins.update_flags)
+
     def _step(self, e: Step) -> None:
         uc = self.uc
         R = self._reg_id
+        consumed = getattr(self, "_consumed", None)
+        if consumed:
+            if consumed[0] == e.addr:              # déjà exécutée avec son instruction IT
+                consumed.pop(0)
+                return
+            self._consumed = []
         cur = uc.reg_read(R("pc"))
         if cur != e.addr:
             if getattr(self, "_doubtful", False):
@@ -391,20 +430,24 @@ class Replayer:
                 self._unknown_all("désynchronisation : l'émulation allait ailleurs que la trace "
                                   "(valeur modifiée hors de la trace ?)", keep_sp=True)
             uc.reg_write(R("pc"), e.addr | 1)
-        try:
-            code = bytes(uc.mem_read(e.addr, 4))
-        except Exception:  # noqa: BLE001
-            code = b""
-        ins = next(self.md.disasm(code, e.addr, 1), None)
-        rd, wr, cond, flags = [], [], False, False
-        if ins is not None:
-            try:
-                r, w = ins.regs_access()
-                rd, wr = [ins.reg_name(x) for x in r], [ins.reg_name(x) for x in w]
-            except Exception:  # noqa: BLE001 - instruction sans détail
-                rd, wr = [], []
-            cond = ins.cc not in (0, 15)
-            flags = bool(ins.update_flags)
+        ins, rd, wr, cond, flags = self._decode(e.addr)
+        if ins is not None and ins.mnemonic.startswith("it"):
+            # Unicorn exécute l'instruction IT avec tout son bloc : les Step suivantes du bloc
+            # sont déjà faites ; leurs registres comptent ici, sous condition (drapeaux lus)
+            block, addr = [], e.addr + ins.size
+            for _ in range(len(ins.mnemonic) - 1):
+                sub, srd, swr, _c, sflags = self._decode(addr)
+                if sub is None:
+                    break
+                block.append(addr)
+                rd, wr, flags = rd + srd, wr + swr, flags or sflags
+                addr += sub.size
+                ins = sub                          # la dernière décide du branchement
+            self._consumed = block
+            # au milieu du bloc, ces registres seraient en avance (le bloc est déjà fait) :
+            # inconnus tant que la position est dans le bloc (`state`)
+            self._block_writes = {r for r in wr if r not in ("pc", "itstate", "apsr")} | ({"flags"} if flags else set())
+            cond = True
         self._src_tainted = any(r in self.taint for r in rd if r != "pc") or (cond and "flags" in self.taint)
         self._read_tainted = False
         self.pending_exc = None
@@ -419,7 +462,7 @@ class Replayer:
         for r in wr:
             if r in ("pc", "itstate", "apsr"):
                 continue
-            (self.taint.add if bad else self.taint.discard)("sp" if r in ("sp", "r13") else r)
+            (self.taint.add if bad else self.taint.discard)(r)
         if flags:
             (self.taint.add if bad else self.taint.discard)("flags")
         branch = ins is not None and ("pc" in wr or ins.mnemonic.startswith(("b", "cb")))
@@ -540,10 +583,15 @@ def call_stack(events: list, k: int, image, symbols) -> list[tuple[str, int | No
     for i, e in enumerate(events[:k]):
         if isinstance(e, Step):
             ins = image.instr(e.addr) if image is not None else None
+            returned = False
             for j in range(len(stack) - 1, -1, -1):
                 if stack[j][2] == e.addr:
                     del stack[j:]
+                    returned = True
                     break
+            if (not returned and prev is not None and prev.ret and stack and stack[-1][2] is None
+                    and e.addr != prev.addr + prev.size):
+                stack.pop()                   # retour d'un cadre ouvert avant l'instantané
             if prev is not None and prev.call and e.addr != prev.addr + prev.size:
                 f = symbols.function_at(e.addr) if symbols else None
                 stack.append([f.name if f else f"{e.addr:#x}", i, prev.addr + prev.size])
@@ -564,3 +612,110 @@ def call_stack(events: list, k: int, image, symbols) -> list[tuple[str, int | No
         elif isinstance(e, TraceGap):
             stack, prev = [], None
     return [(name, idx) for name, idx, _r in stack]
+
+
+# ====================================================================== gestionnaire
+PARTNO_CORE = {0xC20: "M0", 0xC60: "M0+", 0xC23: "M3", 0xC24: "M4", 0xC27: "M7", 0xD21: "M33",
+               0xD22: "M55", 0xD20: "M0"}
+
+
+class ReplayManager:
+    """Instantanés à chaque reprise (une fois activé) et rejeux par exécution. Une position
+    est un numéro absolu d'événement de la trace (`EtmTrace.appended` du prochain) ; l'index
+    de Trace.List i (-1 : le dernier) est la position `appended + i`."""
+
+    MAX_SNAPSHOTS = 16
+
+    def __init__(self, trace_manager):
+        from collections import deque
+        self.tm = trace_manager
+        self.enabled = False
+        self.snapshots: deque[Snapshot] = deque(maxlen=self.MAX_SNAPSHOTS)
+        self.layout: ElfLayout | None = None
+        self.session = None
+        self.error: str | None = None
+        self._cache: dict[int, tuple[int, Replayer]] = {}   # début → (nombre d'événements, rejeu)
+
+    def attach(self, session, elf: str, extra=()) -> None:
+        """Branche le gestionnaire sur la session (resume hook, une fois) et l'ELF."""
+        try:
+            self.layout = ElfLayout.read(elf, list(extra))
+        except Exception as exc:  # noqa: BLE001 - ELF illisible : pas de rejeu
+            self.layout, self.error = None, f"ELF illisible pour le rejeu : {exc}"
+        if self.session is not session:
+            self.session = session
+            session.add_resume_hook(self._on_resume)
+        self.snapshots.clear()
+        self._cache.clear()
+
+    def enable(self, on: bool = True) -> str:
+        self.enabled = on
+        if not on:
+            self.snapshots.clear()
+            self._cache.clear()
+            return "retour arrière coupé"
+        if self.tm.etm is None:
+            return ("retour arrière : pas de trace d'instructions (--etm-sim ou --mtb-sim sous "
+                    "QEMU, ETM ou MTB sur carte) ; instantanés pris quand même")
+        return ("retour arrière activé : instantané à chaque reprise"
+                + ("" if HAVE_UNICORN else " ; Unicorn absent : position seulement (pip install unicorn)"))
+
+    @property
+    def core(self) -> str:
+        return PARTNO_CORE.get(getattr(self.tm, "core", None) or 0, "M4")
+
+    def _on_resume(self) -> None:
+        s = self.session
+        if not self.enabled or s is None or self.layout is None or self.tm.etm is None:
+            return
+        import time
+        end = time.monotonic() + 30
+        while (self.tm.etm_busy or self.tm.etm_pending()) and time.monotonic() < end:
+            time.sleep(0.02)                  # trace de l'exécution précédente encore en route
+        try:
+            self.snapshots.append(take_snapshot(s, self.layout, self.tm.etm.appended))
+        except Exception as exc:  # noqa: BLE001 - cible illisible : pas d'instantané
+            self.error = f"instantané impossible : {exc}"
+
+    # ------------------------------------------------------------------ positions
+    def bounds(self) -> tuple[int, int]:
+        """(première, dernière) positions de la trace gardée ; la dernière = l'état réel."""
+        etm = self.tm.etm
+        if etm is None:
+            return 0, 0
+        return etm.appended - len(etm.history), etm.appended
+
+    def position_of(self, index: int) -> int:
+        """Position d'un index de Trace.List (-1 : le dernier événement ; 0 : l'état réel)."""
+        return self.bounds()[1] + index
+
+    def index_of(self, pos: int) -> int:
+        return pos - self.bounds()[1]
+
+    def segment(self, pos: int):
+        """(instantané, événements de son exécution) qui contient la position, ou (None, None)."""
+        first, last = self.bounds()
+        snaps = [sp for sp in self.snapshots if first <= sp.start <= pos]
+        if not snaps:
+            return None, None
+        snap = max(snaps, key=lambda sp: sp.start)
+        later = [sp.start for sp in self.snapshots if sp.start > snap.start]
+        stop = min(later) if later else last
+        hist = self.tm.etm.last(self.tm.etm.history.maxlen or len(self.tm.etm.history))
+        events = hist[snap.start - first: stop - first]
+        return snap, events
+
+    def replayer(self, pos: int):
+        """(Rejeu, k) pour la position ; (None, raison) sans instantané qui la couvre."""
+        if self.tm.etm is None:
+            return None, "pas de trace d'instructions"
+        snap, events = self.segment(pos)
+        if snap is None:
+            if not self.enabled:
+                return None, "retour arrière non activé (gdbtrace.replay.enable(), --replay)"
+            return None, "pas d'instantané avant cette position (exécution antérieure à l'activation, ou hors de la trace gardée)"
+        cached = self._cache.get(snap.start)
+        if cached is None or cached[0] != len(events):
+            cached = (len(events), Replayer(snap, events, self.layout, self.core))
+            self._cache[snap.start] = cached
+        return cached[1], pos - snap.start

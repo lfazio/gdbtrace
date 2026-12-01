@@ -43,7 +43,9 @@ def view_classes() -> dict[str, type[View]]:
     from ..views.terminal import TerminalView
     from ..views.counters import CountersView
     from ..views.system import SystemView
-    classes = [FilesView, SymbolsView, SourceView, DisasmView, TraceView, TimingView, CoverageView, RegistersView, WatchView,
+    from ..views.replay import ReplayView
+    classes = [FilesView, SymbolsView, SourceView, DisasmView, TraceView, TimingView, ReplayView, CoverageView,
+               RegistersView, WatchView,
                PeripheralsView, SystemView, RtosView, ThreadsView, StackView, BreakpointsView, FaultView, MemoryView,
                ConsoleView, TerminalView, ItmView, ProfileView, VarTraceView, TaskTimeView, CountersView]
     return {c.kind: c for c in classes}
@@ -60,6 +62,7 @@ DEFAULT_LAYOUT = [
     {"kind": "disasm", "where": "code"},
     {"kind": "trace", "where": "code"},
     {"kind": "timing", "where": "code"},
+    {"kind": "replay", "where": "code"},
     {"kind": "coverage", "where": "code"},
     {"kind": "registers", "where": "data"},
     {"kind": "watch", "where": "data"},
@@ -119,6 +122,8 @@ class App:
         self._rtos_layout = None               # disposition FreeRTOS (calculée à l'arrêt)
         # trace SWO/ITM (capture, texte ITM, exceptions) et fréquence du cœur pour la configurer
         self.trace = TraceManager(post=self.pump.post, on_error=self.report_error)
+        from ..trace.replay import ReplayManager
+        self.replay = ReplayManager(self.trace)      # retour arrière (instantanés à la reprise)
         self.trace.gui_busy = lambda: self.pump.busy
         self.cpu_hz = 25_000_000
         self.coverage_in_source = False        # couverture ETM affichée dans la vue Source
@@ -307,6 +312,7 @@ class App:
         self.api.device = self.device
         self.api.chip = self.chip
         self.api.trace = self.trace
+        self.api.replay.manager = self.replay
         self.api.on_program = lambda elf: self.pump.post(self._program_changed, elf)
         self.api.on_var_watch = lambda expr, fmt: self.pump.post(self.add_watch, expr, fmt)
         self._rtos_layout = None
@@ -463,6 +469,8 @@ class App:
         clear_source_cache()
         if self.symbols is not None and not self.native:   # décodage ETM : Cortex-M seulement
             self.trace.retarget(elf, self.symbols, cycle_accurate=self.etm_cycle_accurate)
+            if self.session is not None:                   # retour arrière : code et RAM de l'ELF
+                self.replay.attach(self.session, elf, [p for p, _o in self.session.extra_symbols])
         for v in list(self.views.views):
             if hasattr(v, "on_program_changed"):
                 self.safe(v.on_program_changed)

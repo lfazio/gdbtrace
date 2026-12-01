@@ -341,6 +341,11 @@ class BatchSession:
                 trace.enable_qemu_sim(live)
                 trace.attach_session(s)
         self.api = api = ScriptAPI(s, live, device)
+        from .trace.replay import ReplayManager
+        self.replay = ReplayManager(trace)
+        if not target.native:
+            self.replay.attach(s, elf, [p for p, _o in s.extra_symbols])
+            api.replay.manager = self.replay
         api.chip = self.chip
         api.trace = trace
         api.symbols = symbols
@@ -357,6 +362,8 @@ class BatchSession:
             setup_terminal(self.args, self.api.term, self.s, self.target, self.live, self.symbols, self.log)
         if self.args.break_on_fault and not self.target.native:
             self.log(self.api.break_on_fault())
+        if self.args.replay and self.api.replay.manager is not None:
+            self.log(self.replay.enable())
         for path in self.args.coverage_merge:
             self.api.cov.load(path)
 
@@ -483,6 +490,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="avec --mtb ou --mtb-sim : la MTB arrête le cœur à chaque tampon plein, "
                         "GdbTrace le vide et relance (arrêts invisibles) : trace complète, cible "
                         "ralentie ; préférer un tampon de 4 à 8 Ko")
+    m.add_argument("--replay", action="store_true",
+                   help="retour arrière : instantané (registres, .data, .bss, pile) à chaque reprise, "
+                        "puis registres et mémoire à toute position de la trace d'instructions, "
+                        "rejoués par Unicorn (pip install unicorn ; sans lui, la position seulement)")
     m.add_argument("--mtb-probe", action="store_true",
                    help="lister les composants CoreSight de la cible (MTB, ETM, TPIU...) à la connexion")
     t.add_argument("--snoop", action="append", default=[], metavar="EXPR[@MS]",
@@ -577,6 +588,10 @@ def validate(args) -> list[str]:
             or ((args.swo or args.swo_file) and args.swo_formatter)):
         errors.append("--etm-filter / --etm-start / --etm-stop : avec une trace ETM (--etm-sim sous "
                       "QEMU ; --etm-config sur matériel, ou une capture --trace / --trace-file)")
+    if args.replay and not (args.etm_sim or args.mtb_sim is not None or args.etm_config or args.mtb
+                            or args.trace or args.trace_file):
+        errors.append("--replay : avec une trace d'instructions (--etm-sim ou --mtb-sim sous QEMU ; "
+                      "--etm-config, --mtb, --trace ou --trace-file sur matériel)")
     if args.var_trace and not (args.swo or args.swo_file or args.swo_config or args.trace
                                or args.trace_file or (args.etm_config and args.etm_port == "swo")):
         errors.append("--var-trace : avec une capture SWO ou de trace (--swo-config, --swo, "
@@ -819,6 +834,8 @@ def start_gui_session(app, args) -> None:
         if args.break_on_fault and not app.native:
             app.fault_catch_var.set(True)
             app.toggle_fault_catch()
+        if args.replay and not app.native:
+            log(app.replay.enable())
         for spec in args.add_symbols:
             app.add_symbols(spec)
         if args.core:                            # autres cœurs (processus du serveur, autre serveur)

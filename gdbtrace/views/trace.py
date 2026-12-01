@@ -52,6 +52,7 @@ class TraceView(View):
         ttk.Button(find, text="◀", width=3, command=lambda: self.find_next(-1)).pack(side="left")
         ttk.Button(find, text="▶", width=3, command=lambda: self.find_next(1)).pack(side="left")
         ttk.Button(find, text="Tout trouver", command=self.find_all).pack(side="left", padx=2)
+        ttk.Button(find, text="Retour ici", command=self._replay_here).pack(side="left", padx=(8, 2))
         self.find_info = ttk.Label(find, text="adresse, fonction, « exception SysTick », texte")
         self.find_info.pack(side="left", padx=6)
 
@@ -204,6 +205,17 @@ class TraceView(View):
             self.end_button.pack(side="left", padx=2, after=self.info)
         elif not self.offset and self.end_button.winfo_ismapped():
             self.end_button.pack_forget()
+
+    def _replay_here(self) -> None:
+        """Retour arrière à la ligne choisie du listing (vue Retour arrière)."""
+        sel = self.listing.focus()
+        if not sel:
+            self.app.status.set("choisir une ligne du listing")
+            return
+        from .replay import ReplayView
+        view = self.app.views.show(ReplayView, "code")
+        if view is not None:
+            view.goto_index(int(self.listing.item(sel, "text")))
 
     def _to_end(self) -> None:
         self.offset = 0

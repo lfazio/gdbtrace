@@ -25,6 +25,7 @@ volatile int16_t offset = -3;
 #define SYST_CVR    (*(volatile uint32_t *)0xE000E018)
 #define TIMER0_CTRL (*(volatile uint32_t *)0x40000000)
 #define TIMER0_RELOAD (*(volatile uint32_t *)0x40000008)
+#define TIMER0_VALUE (*(volatile uint32_t *)0x40000004)
 
 void peripherals_init(void);
 void animate(uint32_t tick);
@@ -80,7 +81,12 @@ void animate(uint32_t tick)
     offset = (int16_t)(-(int32_t)(tick % 7));
 }
 
+/* Dernière valeur du compteur de TIMER0 lue par SysTick : une lecture de périphérique (le
+   retour arrière la dit inconnue). Après le reste : rien ne se décale. */
+volatile uint32_t timer_seen;
+
 void SysTick_Handler(void)
 {
     ticks++;
+    timer_seen = TIMER0_VALUE;
 }

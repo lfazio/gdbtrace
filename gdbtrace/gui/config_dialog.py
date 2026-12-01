@@ -47,6 +47,7 @@ TRACE_FIELDS = {
                           ("mtb", "MTB de la cible (vide = non, auto, ou adresse)", "opt"),
                           ("mtb-buffer", "Tampon de la MTB (ADRESSE:TAILLE)", "str"),
                           ("mtb-autohalt", "AUTOHALT (trace complète)", "bool"),
+                          ("replay", "Retour arrière (instantané à chaque reprise)", "bool"),
                           ("mtb-probe", "Lister les composants CoreSight", "bool")],
     "Terminal": [("semihosting", "Semihosting servi par QEMU ou OpenOCD", "bool"),
                  ("rtt", "RTT (vide = non, auto = symbole _SEGGER_RTT, ou adresse)", "opt")],

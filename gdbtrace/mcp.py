@@ -254,6 +254,18 @@ TOOLS = [
           "(celui de `trace_list`). `bins` classes (défaut 20), `unit` « us » ou « cycles », "
           "`log` : classes logarithmiques (défaut : selon l'étalement).",
           {"name": _S, "bins": _I, "unit": _S, "log": _B}, read_only=True),
+    _tool("replay_state", "Retour arrière : état", "Retour arrière par la trace : état à la "
+          "position courante (index de Trace.List, instruction, fonction, ligne, registres rejoués "
+          "par Unicorn — « ? » : inconnu —, pile reconstituée, désynchronisations). `enable` : "
+          "activer ou couper les instantanés pris à chaque reprise (ou --replay à `connect`) ; "
+          "le retour porte sur les exécutions qui suivent.", {"enable": _B}),
+    _tool("replay_goto", "Retour arrière : aller à", "Va à l'index `index` de Trace.List (-1 : "
+          "la dernière instruction ; 0 : l'état réel) et donne l'état à cette position.",
+          {"index": _I}, required=["index"], read_only=True),
+    _tool("replay_step", "Retour arrière : pas", "Pas dans la trace depuis la position courante : "
+          "`back` (en arrière), `line` (par ligne), `count` pas ; `out` : à l'appel de la fonction "
+          "courante ; `to_break` : au passage précédent sur un breakpoint.",
+          {"count": _I, "back": _B, "line": _B, "out": _B, "to_break": _B}, read_only=True),
     _tool("call_tree", "Arbre d'appels", "Arbre d'appels d'après la trace (brut et net par "
           "chemin d'appel ; une exception est la racine de son arbre) : `depth` niveaux (défaut "
           "4), nœuds d'au moins `min_pct` % du temps (défaut 1).",
@@ -330,6 +342,7 @@ _MODULES = (
     ("capstone", "trace ETM et MTB (désassemblage du code tracé)"),
     ("elftools", "pyelftools : symboles, profil, trace"),
     ("yaml", "configurations --config"),
+    ("unicorn", "retour arrière : registres et mémoire rejoués (sans lui : la position seulement)"),
 )
 _DEMOS = (
     ("examples/firmware/demo.elf", "make -C examples/firmware"),
@@ -1026,6 +1039,36 @@ class GdbTraceMcp:
         except (KeyError, ValueError, RuntimeError) as exc:
             raise ToolError(str(exc).strip("'\"")) from None
         return ""
+
+    def _replay(self, fn) -> str:
+        try:
+            fn(self.api.replay)
+        except (RuntimeError, ValueError) as exc:
+            raise ToolError(str(exc)) from None
+        return ""
+
+    def tool_replay_state(self, enable: bool | None = None) -> str:
+        self._stopped()
+        if enable is not None:
+            self.api.replay.enable(enable)
+            if enable:
+                return ""
+        return self._replay(lambda r: r.where())
+
+    def tool_replay_goto(self, index: int) -> str:
+        self._stopped()
+        if index == 0:
+            return self._replay(lambda r: (r.end(), r.where()))
+        return self._replay(lambda r: r.goto(index))
+
+    def tool_replay_step(self, count: int = 1, back: bool = False, line: bool = False,
+                         out: bool = False, to_break: bool = False) -> str:
+        self._stopped()
+        if out:
+            return self._replay(lambda r: r.out())
+        if to_break:
+            return self._replay(lambda r: r.back_to_break())
+        return self._replay(lambda r: (r.back if back else r.step)(count, line))
 
     def tool_call_tree(self, depth: int = 4, min_pct: float = 1.0) -> str:
         self.api.call_tree(depth, min_pct)

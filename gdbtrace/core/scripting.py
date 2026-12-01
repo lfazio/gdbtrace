@@ -129,6 +129,223 @@ class CoverageAPI:
         return fmt
 
 
+class ReplayAPI:
+    """`gdbtrace.replay` : retour arrière par la trace. Une position est un index de
+    Trace.List (-1 : le dernier événement ; `end()` : l'état réel). Les registres et la mémoire
+    viennent du rejeu de la trace depuis l'instantané pris à la reprise (Unicorn) ; une valeur
+    inconnue vaut None, jamais une valeur inventée."""
+
+    def __init__(self, api: "ScriptAPI"):
+        self._api = api
+        #: trace/replay.ReplayManager (posé par l'interface ou le mode batch), ou None
+        self.manager = None
+        self.pos: int | None = None              # position absolue ; None : l'état réel
+
+    def _mgr(self):
+        if self.manager is None:
+            raise RuntimeError("retour arrière indisponible : il faut une trace d'instructions "
+                               "(--etm-sim, --mtb-sim sous QEMU ; ETM ou MTB sur carte)")
+        tm = self.manager.tm
+        if tm is not None:
+            tm.wait_etm()
+        return self.manager
+
+    def enable(self, on: bool = True) -> None:
+        """Instantané à chaque reprise (registres, .data, .bss, pile) : le retour arrière
+        porte sur les exécutions qui suivent."""
+        print(self._mgr().enable(on))
+
+    # ------------------------------------------------------------------ positions
+    def _hist(self):
+        etm = self._mgr().tm.etm
+        return etm.last(etm.history.maxlen or len(etm.history)) if etm is not None else []
+
+    def _event(self, pos: int):
+        first, last = self._mgr().bounds()
+        if not first <= pos < last:
+            return None
+        return self._hist()[pos - first]
+
+    def _current(self) -> int:
+        return self._mgr().bounds()[1] if self.pos is None else self.pos
+
+    def _line(self, pos: int):
+        from ..trace.etm.qemu_log import Step
+        e = self._event(pos)
+        sym = self._api._symbols()
+        if not isinstance(e, Step) or sym is None:
+            return None
+        le = sym.line_at(e.addr)
+        return (le.file, le.line) if le else None
+
+    def _steps(self, start: int, direction: int):
+        """Positions des instructions (Step) à partir de `start` exclu, dans un sens."""
+        from ..trace.etm.qemu_log import Step
+        first, last = self._mgr().bounds()
+        hist = self._hist()
+        p = start + direction
+        while first <= p < last:
+            if isinstance(hist[p - first], Step):
+                yield p
+            p += direction
+
+    def goto(self, index: int, quiet: bool = False) -> dict:
+        """Va à l'index de Trace.List `index` (avant l'exécution de cette instruction ; 0 :
+        l'état réel) ; rend l'état (`state()`)."""
+        return self._goto_pos(self._mgr().position_of(index), quiet, index)
+
+    def _goto_pos(self, pos: int, quiet: bool = False, index: int | None = None) -> dict:
+        mgr = self._mgr()
+        if index is None:
+            index = mgr.index_of(pos)
+        first, last = mgr.bounds()
+        if not first <= pos <= last:
+            raise ValueError(f"index {index} hors de la trace gardée ({first - last} … -1)")
+        r, k = mgr.replayer(pos)
+        if r is None:
+            raise RuntimeError(k)
+        self.pos = None if pos == last else pos
+        st = self.state()
+        if not quiet:
+            self._print(st)
+        return st
+
+    def end(self) -> None:
+        """Retour à l'état réel (la cible arrêtée)."""
+        self.pos = None
+
+    def step(self, n: int = 1, line: bool = False, quiet: bool = False) -> dict:
+        """En avant de `n` instructions (ou lignes)."""
+        return self._move(n, line, +1, quiet)
+
+    def back(self, n: int = 1, line: bool = False, quiet: bool = False) -> dict:
+        """En arrière de `n` instructions (ou lignes) : Step.Back."""
+        return self._move(n, line, -1, quiet)
+
+    step_back = back
+
+    def _move(self, n: int, line: bool, direction: int, quiet: bool) -> dict:
+        pos = self._current()
+        for _ in range(max(1, n)):
+            if not line:
+                pos = next(self._steps(pos, direction), pos if direction < 0 else self._mgr().bounds()[1])
+                continue
+            here = self._line(pos)
+            nxt = pos
+            for p in self._steps(pos, direction):
+                ln = self._line(p)
+                if ln is not None and ln != here:
+                    nxt = p
+                    break
+            else:
+                nxt = pos if direction < 0 else self._mgr().bounds()[1]
+            if direction < 0 and nxt != pos:      # au début de cette ligne
+                target = self._line(nxt)
+                for p in self._steps(nxt, -1):
+                    if self._line(p) != target:
+                        break
+                    nxt = p
+            pos = nxt
+        return self._goto_pos(pos, quiet)
+
+    def out(self, quiet: bool = False) -> dict:
+        """Retour à l'appelant, en arrière : l'instruction qui a appelé la fonction courante."""
+        from ..trace.replay import call_stack
+        mgr = self._mgr()
+        pos = self._current()
+        snap, events = mgr.segment(pos)
+        if snap is None:
+            raise RuntimeError("pas d'instantané avant cette position")
+        stack = call_stack(events, pos - snap.start + 1, mgr.tm.etm.image, self._api._symbols())
+        if not stack or stack[-1][1] is None:
+            raise RuntimeError("appel de la fonction courante antérieur à l'instantané")
+        call = snap.start + stack[-1][1] - 1
+        return self._goto_pos(call, quiet)
+
+    def back_to_break(self, quiet: bool = False) -> dict:
+        """« Go arrière » : jusqu'au passage précédent sur un breakpoint (adresse)."""
+        addrs = set()
+        for b in self._api.s.breakpoints():
+            try:
+                addrs.add(int(b.addr, 16) & ~1)
+            except (TypeError, ValueError):
+                continue
+        hist, (first, _last) = self._hist(), self._mgr().bounds()
+        for p in self._steps(self._current(), -1):
+            if hist[p - first].addr in addrs:
+                return self._goto_pos(p, quiet)
+        raise RuntimeError("aucun breakpoint atteint plus tôt dans la trace gardée")
+
+    # ------------------------------------------------------------------ état
+    def state(self) -> dict:
+        """Position, instruction, fonction, ligne, registres (None : inconnu), pile d'appels
+        reconstituée, désynchronisations et notes du rejeu."""
+        from ..trace.replay import call_stack
+        mgr = self._mgr()
+        pos = self._current()
+        r, k = mgr.replayer(pos)
+        if r is None:
+            raise RuntimeError(k)
+        st = r.goto(k)
+        sym = self._api._symbols()
+        f = sym.function_at(st.pc) if sym and st.pc is not None else None
+        le = sym.line_at(st.pc) if sym and st.pc is not None else None
+        snap, events = mgr.segment(pos)
+        stack = call_stack(events, k + 1, mgr.tm.etm.image, sym)
+        return {"index": mgr.index_of(pos), "réel": self.pos is None, "pc": st.pc,
+                "fonction": f.name if f else None, "fichier": le.file if le else None,
+                "ligne": le.line if le else None, "registres": st.regs,
+                "pile": [name for name, _i in stack], "émulé": r.emulated,
+                "désynchronisations": st.desyncs, "notes": st.notes}
+
+    def where(self) -> dict:
+        st = self.state()
+        self._print(st)
+        return st
+
+    def _print(self, st: dict) -> None:
+        loc = f"{os.path.basename(st['fichier'])}:{st['ligne']}" if st["fichier"] else ""
+        pc = f"{st['pc']:08x}" if st["pc"] is not None else "?"
+        print(f"index {st['index']}{' (état réel)' if st['réel'] else ''} : {pc} "
+              f"{st['fonction'] or '??'} {loc}")
+        if st["pile"]:
+            print("  pile : " + " ← ".join(reversed(st["pile"])))
+        if st["émulé"]:
+            regs = st["registres"]
+            names = [f"r{i}" for i in range(13)] + ["sp", "lr", "pc", "xpsr"]
+            print("  " + "  ".join(f"{n} {'?' if regs.get(n) is None else f'{regs[n]:08x}'}" for n in names))
+        for n in st["notes"]:
+            print(f"  note : {n}")
+
+    def regs(self) -> dict:
+        return self.state()["registres"]
+
+    def read(self, addr: int, n: int) -> list:
+        """Octets à la position (None : inconnu)."""
+        mgr = self._mgr()
+        pos = self._current()
+        r, k = mgr.replayer(pos)
+        if r is None:
+            raise RuntimeError(k)
+        r.goto(k)
+        return r.read(addr, n)
+
+    def var(self, name: str, size: int | None = None):
+        """Valeur d'une variable globale à la position (entier non signé, petit-boutiste),
+        None si un de ses octets est inconnu."""
+        s = self._api.s
+        addr = s.address_of(name)                # adresse et taille demandées à gdb (arrêté)
+        if size is None:
+            try:
+                size = int(s.sizeof(name))
+            except Exception:  # noqa: BLE001 - taille inconnue : un mot
+                size = 4
+        data = self.read(addr, size)
+        if None in data:
+            return None
+        return int.from_bytes(bytes(data), "little")
+
+
 def _record_action(fn):
     """Une action de script reçoit l'arrêt en StopRecord."""
     if fn is None:
@@ -159,6 +376,8 @@ class ScriptAPI:
         self.on_var_watch: Callable[[str, str], None] | None = None
         #: COVerage : couverture de code depuis la trace ETM
         self.cov = CoverageAPI(self)
+        #: retour arrière par la trace (Step.Back, positions de Trace.List)
+        self.replay = ReplayAPI(self)
         self._until: str | None = None      # breakpoint temporaire de go(until=…)
         self._config: dict | None = None    # configuration de session (menu Configuration)
         #: cas en ligne de `check()` : (nom, réussi, message) ; le mode batch en tire son code

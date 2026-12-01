@@ -51,7 +51,8 @@ def segment(tm, start):
 def test_layout_of_the_demo(elf):
     lay = rp.ElfLayout.read(elf)
     assert lay.stack_top and 0x20000000 < lay.stack_top <= 0x20400000
-    assert lay.writable and all(0x20000000 <= a < b for a, b in lay.writable)
+    assert any(0x20000000 <= a < b for a, b in lay.writable)  # .data, .bss (la table des vecteurs
+    # est inscriptible pour le compilateur : relevée aussi, sans inconvénient)
     assert any(a == 0 for a, _d in lay.segments)              # table des vecteurs, code
 
 
@@ -90,11 +91,15 @@ def test_replay_matches_qemu_step_by_step(traced):
             if v is not None:
                 known += 1
                 assert v == expect[n], (hex(st.pc), n, hex(v), hex(expect[n]))
-    assert r.desyncs == 0 and known == compared   # sans périphérique ni interruption : tout connu
+    # sans périphérique ni interruption : tout connu, sauf dans un bloc IT (Unicorn l'exécute d'un
+    # tenant ; les registres qu'il écrit y sont dits inconnus)
+    assert r.desyncs == 0 and known >= compared - 15 * 4, (known, compared)
     st = r.goto(steps[100])                       # retour en arrière : depuis un point de contrôle
     assert st.k == steps[100] and r.goto(len(events)).k == len(events)
-    path = rp.call_stack(events, steps[150], tm.etm.image, sym)
-    assert path[-1][0] in ("fib", "update_sensor")
+    k = steps[150]
+    path = rp.call_stack(events, k + 1, tm.etm.image, sym)
+    assert path[-1][0] == sym.function_at(events[k].addr).name and len(path) >= 2, path
+    assert path[0][1] is None                     # le cadre ouvert avant l'instantané
 
 
 @needs_qemu
@@ -139,3 +144,101 @@ def test_without_unicorn_position_only(elf):
     assert st.pc == 0x102 and st.regs == {} and "Unicorn absent" in st.notes[0]
     assert rp.call_stack(events, 2, None, SymbolTable(elf))
     assert os.path.exists(elf)
+
+
+@needs_qemu
+def test_batch_api_and_mcp_tools(elf, tmp_path):
+    """--replay en batch : positions de Trace.List, pas en arrière et en avant (instruction,
+    ligne), retour à l'appelant, breakpoint précédent, variable lue dans TIMER0 inconnue ;
+    les mêmes par les outils MCP."""
+    import subprocess
+    import sys
+
+    from conftest import ROOT
+    script = tmp_path / "r.py"
+    script.write_text(
+        "g = gdbtrace\n"
+        "g.break_('update_sensor')\n"
+        "g.go(); g.wait(10)\n"
+        "g.go(); g.wait(10)\n"
+        "r = g.replay\n"
+        "st = r.where()\n"
+        "assert st['réel'] and st['fonction'] == 'update_sensor'\n"
+        "b = r.back(3)\n"
+        "assert b['index'] == -3 and not b['réel'] and b['registres']['sp'] is not None\n"
+        "assert r.back(line=True)['fonction'] == 'main'\n"
+        "into = r.step(line=True)\n"
+        "assert into['fonction'] == 'update_sensor' and into['pile'] == ['main', 'update_sensor']\n"
+        "call = r.out()\n"
+        "assert call['fonction'] == 'main' and call['index'] == into['index'] - 1\n"
+        "assert r.var('timer_seen') is None and r.var('counter') == 2\n"
+        "assert r.back_to_break()['pc'] == st['pc']\n"
+        "r.end()\n"
+        "assert r.where()['réel']\n")
+    out = subprocess.run([sys.executable, "-m", "gdbtrace", elf, "--etm-sim", "--replay", "--batch",
+                          "--script", str(script)], cwd=ROOT, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "retour arrière activé" in out.stdout
+
+    from test_mcp import Client
+    c = Client()
+    try:
+        c("connect", args=f"{elf} --etm-sim")
+        assert "non activé" in c("replay_state", ok=False)
+        c("replay_state", enable=True)
+        c("break", location="update_sensor")
+        c("go")
+        c("go")
+        text = c("replay_step", back=True, count=2)
+        assert text.startswith("index -2 : ") and "pile :" in text
+        assert "update_sensor" in c("replay_goto", index=-1)
+        assert "(état réel)" in c("replay_goto", index=0)
+        assert "index" in c("replay_step", to_break=True)
+    finally:
+        c.close()
+
+
+@needs_qemu
+def test_replay_view(elf, tmp_path):
+    if not os.environ.get("DISPLAY"):
+        pytest.skip("pas de DISPLAY")
+    from test_gui import close_app, pump
+
+    from gdbtrace.core.session import Session
+    from gdbtrace.core.target import QemuTarget, free_port
+    from gdbtrace.gui.app import App
+    from gdbtrace.views.replay import ReplayView
+    from gdbtrace.views.trace import TraceView
+    a = App(layout_file=str(tmp_path / "layout.json"))
+    try:
+        s = Session()
+        s.connect(elf, QemuTarget(elf=elf, gdb_port=free_port(), etm_sim=True))
+        a.attach(s)
+        v = a.views.show(ReplayView)
+        v.enabled_var.set(True)
+        v._toggle()
+        assert a.replay.enabled
+        s.break_("update_sensor")
+        for _ in range(2):
+            n = s.stop_count
+            a.go()
+            assert pump(a, lambda: s.stop_count > n and s.state == "stopped")
+        assert pump(a, lambda: not a.trace.etm_busy and a.trace.etm.stats["instructions"] > 100, timeout=20)
+        tv = a.views.show(TraceView)
+        tv.render(force=True)
+        row = tv._row_iids[-10]
+        tv.listing.focus(row)
+        tv._replay_here()                               # Retour ici
+        assert pump(a, lambda: v.last is not None and not v.last.get("réel"), timeout=20)
+        assert v.last["index"] == int(tv.listing.item(row, "text"))
+        assert v.banner.cget("text").startswith("RETOUR ARRIÈRE — index")
+        regs = {v.regs.item(i, "text"): v.regs.item(i, "values")[0] for i in v.regs.get_children()}
+        assert regs["sp"] != "?" and regs["pc"] == f"{v.last['pc']:08x}"
+        v.var_entry.insert(0, "timer_seen")
+        v._add_var()
+        assert v.watch.item(v.watch.get_children()[0], "values")[0] == "?"
+        v.to_real()
+        assert v.banner.cget("text").startswith("État réel")
+        assert v.get_state() == {"vars": ["timer_seen"]}
+    finally:
+        close_app(a)

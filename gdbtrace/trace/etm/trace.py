@@ -73,6 +73,7 @@ class EtmTrace:
         #: événements ajoutés depuis le début (l'historique n'en garde que les derniers) : la
         #: position absolue d'un événement, celle de la pagination d'une trace enregistrée
         self.events_total = 0
+        self.resets = 0              # remises à zéro de la trace (positions d'avant caduques)
         #: timing de toute la trace au fil du décodage (TimingAnalyzer), ou None : la trace
         #: relue ou enregistrée sur disque dépasse l'historique (`stream_timing_on`)
         self.stream_timing = None
@@ -124,6 +125,12 @@ class EtmTrace:
         self.events_total += len(events)
         if self.stream_timing is not None and events:
             self.stream_timing.feed(events)
+
+    @property
+    def appended(self) -> int:
+        """Numéro absolu du prochain événement (`events_total`) : ancre des instantanés du
+        retour arrière."""
+        return self.events_total
 
     def resumed(self) -> None:
         """La cible repart après un arrêt (appelé avant chaque reprise)."""
@@ -214,6 +221,7 @@ class EtmTrace:
             self.packets, self.flow = self._decoders()
             self.history.clear()
             self.events_total = 0
+            self.resets += 1
             if self.stream_timing is not None:
                 self.stream_timing.start()
             self.bytes = 0
