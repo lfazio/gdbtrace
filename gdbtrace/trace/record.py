@@ -36,6 +36,8 @@ INDEX_BYTES = 256 * 1024
 INDEX_SECONDS = 0.5
 POINT_EVENTS = 1_000_000
 CHUNK = 4096                      # lecture par morceaux : un point de reprise entre deux
+SMALL_CHUNK = 256                 # premier morceau d'une relecture qui pose des points
+MIN_CHUNK = 16                    # plus petit morceau (trace très dense : ETMv4 en boucle)
 #: motifs de synchronisation : trame TPIU complète, A-sync de l'ETMv4 puis de l'ETMv3
 SYNC_PATTERNS = (("tpiu", b"\xff\xff\xff\x7f"), ("etm", b"\x00" * 11 + b"\x80"),
                  ("etm", b"\x00" * 5 + b"\x80"))
@@ -280,6 +282,11 @@ class RecordedTrace:
                                   "événements": POINT_EVENTS}) + "\n")
         last = etm.events_total if etm is not None else 0
         offset = 0
+        # Avec des points, la taille des morceaux suit la densité de la trace : un point ne se
+        # pose qu'entre deux morceaux, et 4 Ko d'ETMv4 sur une boucle font plus de 100 000
+        # événements. Départ petit, taille doublée tant qu'un morceau donne moins d'un huitième
+        # de l'écart voulu, divisée par deux au-delà d'un quart.
+        size = min(chunk, SMALL_CHUNK) if out is not None else chunk
         try:
             with open(self.path, "rb") as fh:
                 while stop is None or not stop.is_set():
@@ -287,16 +294,23 @@ class RecordedTrace:
                         gaps.popleft()
                         if etm is not None:
                             etm.discontinuity()
-                    n = chunk if not gaps else max(1, min(chunk, gaps[0] - offset))
+                    n = size if not gaps else max(1, min(size, gaps[0] - offset))
                     data = fh.read(n)
                     if not data:
                         break
+                    before = etm.events_total if etm is not None else 0
                     if feed_etm:
                         if etm is not None:
                             etm.feed(data)
                     else:
                         session.feed(data)
                     offset += len(data)
+                    if out is not None:
+                        produced = etm.events_total - before
+                        if produced < POINT_EVENTS // 8 and size < chunk:
+                            size = min(chunk, size * 2)
+                        elif produced > POINT_EVENTS // 4 and size > MIN_CHUNK:
+                            size = max(MIN_CHUNK, size // 2)
                     if out is not None and etm.events_total - last >= POINT_EVENTS:
                         state = save_state(session.deformatter if session is not None else None,
                                            etm.packets, etm.flow, self.image, self.symbols)

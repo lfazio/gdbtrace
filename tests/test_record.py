@@ -194,6 +194,36 @@ def test_etr_stream_with_a_gap(qemu_paths, tmp_path):
 
 
 @needs_qemu
+def test_points_follow_the_trace_density(qemu_paths, tmp_path, monkeypatch):
+    """ETMv4 très dense (boucles : des dizaines d'événements par octet) : un point ne se pose
+    qu'entre deux morceaux lus ; les morceaux suivent la densité, et l'écart entre deux points
+    reste proche de POINT_EVENTS au lieu d'un morceau entier (le premier point tombait après
+    plus de 100 000 événements)."""
+    from gdbtrace.trace.etm.trace import EtmTrace
+    monkeypatch.setattr(record, "POINT_EVENTS", 10_000)
+    img, events = qemu_paths["bare"]
+    data = _encode(events, img, 4)
+    path = tmp_path / "dense.bin"
+    w = record.TraceRecorder(str(path), "etm", etm=4, elf=ELF)
+    w.write(data)
+    w.close()
+    sym = _symbols()
+    r = record.RecordedTrace(str(path), img, sym)
+    etm = EtmTrace(img, sym, history=10, version=4)
+    r.replay(etm)
+    total = etm.events_total
+    assert total / len(data) > 5, "trace pas assez dense pour ce test"
+    ns = [0] + [n for _o, n, _s in r.points()]
+    gaps = [b - a for a, b in zip(ns, ns[1:])]
+    assert len(gaps) >= total // 20_000, (len(gaps), total)
+    assert max(gaps) <= 15_000, gaps                     # ≤ 1,5 × POINT_EVENTS
+    rows = r.rows(total // 2, 20)                        # une page reprise d'un point
+    ref = _in_memory(img, sym, data, 4)[1]
+    assert [x.addr for x in rows] == [getattr(e, "addr", None) for e in ref[total // 2:total // 2 + 20]
+                                      if not isinstance(e, ql.CycleMark)][:len(rows)]
+
+
+@needs_qemu
 def test_large_capture_replayed_with_bounded_memory(qemu_paths, tmp_path):
     """Capture ETMv4 de GDBTRACE_TRACE_MB Mo (le chemin QEMU répété) relue : la mémoire ne
     croît pas avec la taille du fichier (historique, timing et points bornés), le nombre
