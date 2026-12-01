@@ -351,7 +351,7 @@ def test_trace_view_with_simulated_etm(etm_app):
     # dernier appel : fib ; une interruption a pu suivre (⚡ … ↩), la trace reprend dans fib
     after = flow[len(flow) - 1 - flow[::-1].index("→ fib"):]
     assert after[-1] in ("→ fib", "• fib"), after
-    assert after[-1] == "→ fib" or "↩" in after, after
+    assert after[-1] == "→ fib" or any(x.startswith("↩") for x in after), after
     # double-clic sur une ligne du listing → source
     tv.listing.focus(rows[-1])
     tv._goto(tv.listing)
@@ -407,8 +407,9 @@ def test_timing_view_with_simulated_etm(etm_app):
     pump(app, lambda: False, timeout=0.4)
     app.halt()
     assert pump(app, lambda: app.session.state == "stopped")
-    assert pump(app, lambda: app.trace.etm.stats["instructions"] > 10_000 and not app.trace.etm_busy), \
-        etm_diagnostics(app)
+    # conversion du journal de 0,4 s (centaines de milliers d'instructions) : longue sous charge
+    assert pump(app, lambda: app.trace.etm.stats["instructions"] > 10_000 and not app.trace.etm_busy,
+                timeout=30), etm_diagnostics(app)
     assert pump(app, lambda: tv.result is not None and not tv._busy, timeout=30)
     r = tv.result
     assert sum(s.net for s in r.stats.values()) == r.total > 0
