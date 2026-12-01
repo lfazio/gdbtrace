@@ -1,4 +1,5 @@
-/* Firmware de démo FreeRTOS pour gdbtrace (QEMU mps2-an385).
+/* Firmware de démo FreeRTOS pour gdbtrace (QEMU mps2-an385 ; aussi RISC-V, QEMU virt :
+ * ../riscv, sans ITM, journal des tâches horodaté par mtime).
  *
  * Tâches aux états variés, pour la vue RTOS :
  *   producer (prio 2) : envoie dans cmd_queue puis attend 10 ms        -> Blocked (délai)
@@ -53,7 +54,7 @@ static void record_hwm(int id)
 
 static int itm_enabled(unsigned port)
 {
-#if defined(__ARM_ARCH_6M__)
+#if defined(__ARM_ARCH_6M__) || defined(__riscv)
     /* Cortex-M0/M0+ (ARMv6-M) : pas d'ITM, et sa zone du PPB est réservée (un accès peut
      * provoquer une HardFault) : la sortie ITM reste muette sans y toucher. */
     (void)port;
@@ -113,6 +114,18 @@ struct gdbtrace_task_log {
 
 struct gdbtrace_task_log gdbtrace_task_log;
 
+#if defined(__riscv)
+/* RISC-V : mtime du CLINT (QEMU virt : 10 MHz, configCPU_CLOCK_HZ de ../riscv), mot de poids
+ * faible ; les ticks ne servent pas. */
+#define GT_MTIME_LO   (*(volatile uint32_t *)0x0200BFF8u)
+static uint32_t gdbtrace_cycles(uint32_t ticks)
+{
+    (void)ticks;
+    return GT_MTIME_LO;
+}
+#define GT_BARRIER()  __asm volatile ("fence" ::: "memory")
+#else
+#define GT_BARRIER()  __asm volatile ("dmb" ::: "memory")
 #define GT_SYST_RVR   (*(volatile uint32_t *)0xE000E014u)
 #define GT_SYST_CVR   (*(volatile uint32_t *)0xE000E018u)
 #define GT_SCB_ICSR   (*(volatile uint32_t *)0xE000ED04u)
@@ -135,6 +148,7 @@ static uint32_t gdbtrace_cycles(uint32_t ticks)
     }
     return ticks * period + (period - 1u - cvr);
 }
+#endif
 
 void gdbtrace_task_switched_in(void *tcb, uint32_t ticks)
 {
@@ -149,7 +163,7 @@ void gdbtrace_task_switched_in(void *tcb, uint32_t ticks)
     }
     log->e[head & (GDBTRACE_TASK_LOG_SIZE - 1u)].ts = gdbtrace_cycles(ticks);
     log->e[head & (GDBTRACE_TASK_LOG_SIZE - 1u)].tcb = (uint32_t)tcb;
-    __asm volatile ("dmb" ::: "memory");                 /* l'entrée avant l'indice */
+    GT_BARRIER();                                        /* l'entrée avant l'indice */
     log->head = head + 1u;
 }
 

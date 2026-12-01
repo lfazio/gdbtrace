@@ -1173,9 +1173,11 @@ class ScriptAPI:
             print(f"  {conv(iv.start):>12,.2f}  {conv(iv.duration):>10,.2f} {u}  {'  ' * iv.depth}{iv.name}{mark}")
         return rows[-n:]
 
-    def _time_unit(self, unit: str):
+    def _time_unit(self, unit: str, hz: int | None = None):
+        """Conversion des cycles (`hz` : fréquence des horodatages, celle du cœur par défaut)."""
+        hz = hz or self.cpu_hz
         if unit in ("us", "µs"):
-            return (lambda c: c * 1e6 / self.cpu_hz), "µs"
+            return (lambda c: c * 1e6 / hz), "µs"
         if unit == "cycles":
             return (lambda c: c), "cycles"
         raise ValueError(f"unité inconnue : {unit!r} (us ou cycles)")
@@ -1280,14 +1282,15 @@ class ScriptAPI:
         self._poll_task_log()
         self._task_namer()
         rows = tt.rows()
-        conv, u = self._time_unit(unit)
+        conv, u = self._time_unit(unit, self.trace.task_clock_hz(self.cpu_hz))
         if not rows:
             print("aucun changement de tâche reçu : traceTASK_SWITCHED_IN → port ITM 31 avec une "
                   "capture SWO ou de trace, ou journal en RAM gdbtrace_task_log (examples/freertos)")
             return rows
         if self.trace.task_log_active:
             lost = self.trace.task_log.lost
-            print("journal des tâches en RAM (SysTick) : sans trace des exceptions, temps net = brut"
+            clock = "mtime" if self.trace.riscv else "SysTick"
+            print(f"journal des tâches en RAM ({clock}) : sans trace des exceptions, temps net = brut"
                   + (f" ; {lost} changements perdus (anneau dépassé)" if lost else ""))
         if not tt.timestamps:
             print("horodatage ITM absent : durées inconnues (activer l'horodatage de l'ITM)")
@@ -1309,7 +1312,7 @@ class ScriptAPI:
         tt = self.trace.tasktrace
         self._poll_task_log()
         self._task_namer()
-        conv, u = self._time_unit(unit)
+        conv, u = self._time_unit(unit, self.trace.task_clock_hz(self.cpu_hz))
         rows = tt.timeline(n)
         t0 = rows[0].start if rows else 0
         for sl in rows:

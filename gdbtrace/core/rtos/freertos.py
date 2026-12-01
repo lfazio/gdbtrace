@@ -32,6 +32,15 @@ MUTEX_TYPES = {1, 4}
 # ARM_CM0 jusqu'à V11.2 aussi. ARM_CM0 depuis V11.3 (portasm.c) : EXC_RETURN d'abord, puis
 # r4-r7 et r8-r11 (9 mots).
 CM3_SOFT = ["r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11"]
+# Port GCC/RISC-V (portContext.h), RV32 sans FPU : 31 mots sous le sp de la tâche, mepc (pc de
+# reprise), mstatus, x1 (ra), x5-x31, puis xCriticalNesting ; x2 (sp) est implicite, x3 (gp) et
+# x4 (tp) ne sont pas sauvés (globaux). Noms de l'ABI, comme gdb.
+RISCV_FRAME = ["pc", "mstatus", "ra", "t0", "t1", "t2", "fp", "s1", "a0", "a1", "a2", "a3", "a4",
+               "a5", "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11",
+               "t3", "t4", "t5", "t6", "critical_nesting"]
+RISCV_CORE_REGS = ["ra", "sp", "t0", "t1", "t2", "fp", "s1", "a0", "a1", "a2", "a3", "a4", "a5",
+                   "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11",
+                   "t3", "t4", "t5", "t6", "pc"]
 CPUID = 0xE000ED00
 ARMV6M = {0xC20, 0xC60}                 # Cortex-M0, M0+ (CPUID.PARTNO)
 HW_FRAME = ["r0", "r1", "r2", "r3", "r12", "lr", "pc", "xpsr"]
@@ -110,8 +119,8 @@ class FreeRtosLayout:
     reg_item_size: int = 0
     reg_name: int = 0
     reg_handle: int = 0
-    #: port de pile : "CM3" (sans FPU), "CM4F" (EXC_RETURN + registres FP éventuels) ou "CM0"
-    #: (ARM_CM0 depuis V11.3 : EXC_RETURN en tête)
+    #: port de pile : "CM3" (sans FPU), "CM4F" (EXC_RETURN + registres FP éventuels), "CM0"
+    #: (ARM_CM0 depuis V11.3 : EXC_RETURN en tête) ou "RISCV" (GCC/RISC-V, RV32 sans FPU)
     port: str = "CM3"
     #: cache des noms d'objets (chaînes en flash, constantes)
     names: dict[int, str] = field(default_factory=dict, repr=False)
@@ -197,7 +206,9 @@ class FreeRtosLayout:
             L.reg_name = addr("xQueueRegistry[0].pcQueueName") - base
             L.reg_handle = addr("xQueueRegistry[0].xHandle") - base
 
-        if symbols is not None and symbols.function("vPortEnableVFP") is not None:
+        if getattr(session, "riscv", False):
+            L.port = "RISCV"
+        elif symbols is not None and symbols.function("vPortEnableVFP") is not None:
             L.port = "CM4F"
         elif symbols is not None and symbols.function("vRestoreContextOfFirstTask") is not None \
                 and _armv6m(session):
@@ -591,9 +602,14 @@ def _objects(L, read, raw, tasks: dict[int, Task]) -> list[KernelObject]:
 
 # ====================================================================== contexte des tâches
 def task_registers(L: FreeRtosLayout, task: Task, read: Reader) -> dict[str, int]:
-    """Registres sauvegardés sur la pile d'une tâche **non courante** (port ARM_CM3, CM4F ou
-    CM0)."""
+    """Registres sauvegardés sur la pile d'une tâche **non courante** (port ARM_CM3, CM4F, CM0
+    ou RISCV)."""
     top = task.stack_top
+    if L.port == "RISCV":                # mepc, mstatus, ra, t0…t6, xCriticalNesting
+        data = read(top, len(RISCV_FRAME) * 4)
+        regs = {n: _u(data, i * 4) for i, n in enumerate(RISCV_FRAME)}
+        regs["sp"] = top + len(RISCV_FRAME) * 4
+        return regs
     if L.port == "CM0":                  # EXC_RETURN, r4-r11
         soft = read(top, 9 * 4)
         regs = {n: _u(soft, 4 + i * 4) for i, n in enumerate(CM3_SOFT)}
@@ -620,6 +636,13 @@ def task_registers(L: FreeRtosLayout, task: Task, read: Reader) -> dict[str, int
 CORE_REGS = ["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
              "sp", "lr", "pc"]
 TASK_EXIT_ARTIFACTS = {"prvTaskExitError", "pxPortInitialiseStack"}
+
+
+def context_registers(layout: FreeRtosLayout | None) -> list[str]:
+    """Registres montrés pour le contexte d'une tâche (vue RTOS), dans l'ordre."""
+    if layout is not None and layout.port == "RISCV":
+        return ["pc", "ra", "sp"] + [r for r in RISCV_CORE_REGS if r not in ("pc", "ra", "sp")] + ["mstatus"]
+    return CORE_REGS + ["xpsr"]
 TASK_RETURN = "prvTaskExitError"      # portTASK_RETURN_ADDRESS : LR initial de chaque tâche
 
 
@@ -633,7 +656,7 @@ def task_context(session, layout: FreeRtosLayout, task: Task) -> tuple[dict[str,
       temporaire de ses registres (toujours restaurés).
     """
     if task.current:
-        return dict(session.registers()), session.backtrace()
+        return dict(session.registers()), drop_exit_frames(session, session.backtrace())
     thread = session.thread_for(task.name)
     if thread is not None:
         return session.thread_context(thread)
@@ -649,29 +672,34 @@ def _task_return_address(session) -> int | None:
         return None
 
 
+def drop_exit_frames(session, frames: list) -> list:
+    """Retire la frame factice de fin de pile d'une tâche. La pile initiale porte une adresse
+    de retour sans signification : prvTaskExitError (ports ARM), ou 0 (port RISC-V :
+    portTASK_RETURN_ADDRESS par défaut). gdb nomme une frame appelante d'après l'octet qui
+    précède l'adresse de retour : c'est la fonction placée avant prvTaskExitError
+    (pxPortInitialiseStack en ARM_CM3, vPortSetupTimerInterrupt en ARM_CM0) ; d'où la
+    comparaison par adresse."""
+    exit_pc = _task_return_address(session)
+    while frames and (frames[-1].func in TASK_EXIT_ARTIFACTS or frames[-1].pc == 0
+                      or (exit_pc is not None and frames[-1].pc == exit_pc)):
+        frames.pop()
+    return frames
+
+
 def task_backtrace(session, regs: dict[str, int]) -> list:
     """Pile d'appels d'une tâche : charge ses registres dans gdb le temps de dérouler la pile,
     puis restaure **toujours** les registres d'origine. Cible arrêtée uniquement."""
     if session.state != "stopped":
         raise RuntimeError("la cible doit être arrêtée")
-    saved = {r: session.register(r) for r in CORE_REGS}
+    names = RISCV_CORE_REGS if getattr(session, "riscv", False) else CORE_REGS
+    saved = {r: session.register(r) for r in names}
     try:
-        for r in CORE_REGS:
+        for r in names:
             if r in regs:
                 session.write_register(r, regs[r])
-        frames = session.backtrace()
-        # La pile initiale d'une tâche porte une adresse de retour factice
-        # (prvTaskExitError) : gdb en tire une frame sans signification, on la retire.
-        # gdb nomme une frame appelante d'après l'octet qui précède l'adresse de retour :
-        # c'est la fonction placée avant prvTaskExitError (pxPortInitialiseStack en ARM_CM3,
-        # vPortSetupTimerInterrupt en ARM_CM0) ; d'où la comparaison par adresse.
-        exit_pc = _task_return_address(session)
-        while frames and (frames[-1].func in TASK_EXIT_ARTIFACTS
-                          or (exit_pc is not None and frames[-1].pc == exit_pc)):
-            frames.pop()
-        return frames
+        return drop_exit_frames(session, session.backtrace())
     finally:
-        for r in CORE_REGS:
+        for r in names:
             session.write_register(r, saved[r])
         session.cli("flushregs")
         if session.register("pc") != saved["pc"] or session.register("sp") != saved["sp"]:

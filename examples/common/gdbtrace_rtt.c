@@ -10,6 +10,12 @@
 
 #include "gdbtrace_rtt.h"
 
+#if defined(__riscv)
+#define RTT_BARRIER() __asm volatile ("fence" ::: "memory")
+#else
+#define RTT_BARRIER() __asm volatile ("dmb" ::: "memory")
+#endif
+
 #define UP_SIZE   1024u
 #define DOWN_SIZE 16u
 
@@ -42,7 +48,7 @@ static void rtt_init(void)
     cb->max_down = 1;
     cb->up[0] = (struct rtt_buffer){ "Terminal", up_buffer, UP_SIZE, 0, 0, 0 };
     cb->down[0] = (struct rtt_buffer){ "Terminal", down_buffer, DOWN_SIZE, 0, 0, 0 };
-    __asm volatile ("dmb" ::: "memory");
+    RTT_BARRIER();
     for (unsigned i = 0; i < sizeof id; i++) {
         cb->id[i] = id[i];               /* identifiant en dernier : bloc complet quand il paraît */
     }
@@ -63,7 +69,7 @@ unsigned rtt_write(const char *data, unsigned len)
         b->buffer[wr] = data[n++];
         wr = next;
     }
-    __asm volatile ("dmb" ::: "memory");
+    RTT_BARRIER();
     b->wr = wr;
     return n;
 }
@@ -88,7 +94,7 @@ int rtt_getc(void)
         return -1;
     }
     int c = (unsigned char)b->buffer[rd];
-    __asm volatile ("dmb" ::: "memory");
+    RTT_BARRIER();
     b->rd = (rd + 1u) % b->size;
     return c;
 }

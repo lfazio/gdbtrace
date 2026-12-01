@@ -144,6 +144,14 @@ class TraceManager:
         with self._task_log_lock:
             self.task_log = TaskLogReader(obj[0]) if obj else None
 
+    def task_clock_hz(self, cpu_hz: int | None) -> int | None:
+        """Fréquence des horodatages du temps des tâches : celle du cœur (ITM, SysTick), ou
+        celle de mtime pour le journal en RAM d'un RISC-V (QEMU virt : 10 MHz)."""
+        if self.riscv and self.task_log_active:
+            from ..core.chrono import MTIME_HZ
+            return MTIME_HZ
+        return cpu_hz
+
     @property
     def task_log_active(self) -> bool:
         """Le journal en RAM fait foi : il existe et aucune capture SWO ne tourne (sinon c'est

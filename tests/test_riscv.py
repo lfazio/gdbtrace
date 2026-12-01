@@ -275,3 +275,123 @@ def test_gui_views(rv_elf, tmp_path):
         assert "instruction illégale" in app.status.get()
     finally:
         close_app(app)
+
+
+# ====================================================================== FreeRTOS (port GCC/RISC-V)
+RTOS_ELF = os.path.join(DIR, "freertos.elf")
+EXPECTED = {"producer": 2, "consumer": 3, "worker": 2, "sleeper": 1, "hog": 1, "IDLE": 0, "Tmr Svc": 4}
+
+
+@pytest.fixture
+def rv_rtos(rv_elf):
+    """Démo FreeRTOS RISC-V (main.c de examples/freertos) arrêtée dans worker_step(),
+    ordonnanceur démarré depuis ~0,3 s."""
+    import time
+
+    from gdbtrace.core.rtos import freertos as fr
+    from gdbtrace.core.symbols import SymbolTable
+    s = Session()
+    s.connect(RTOS_ELF, QemuTarget(elf=RTOS_ELF, gdb_port=free_port()))
+    s.go()
+    time.sleep(0.3)
+    s.halt()
+    s.break_("worker_step", temporary=True)
+    s.go()
+    s.wait_stopped(10)
+    sym = SymbolTable(RTOS_ELF)
+    assert fr.detect(sym)
+    yield s, fr.FreeRtosLayout.from_session(s, sym)
+    s.disconnect()
+
+
+@needs_riscv_qemu
+def test_freertos_tasks_use_the_riscv_frame(rv_rtos):
+    from gdbtrace.core.rtos import freertos as fr
+    s, L = rv_rtos
+    assert L.port == "RISCV"
+    snap = fr.snapshot(L, s.read_memory, current_sp=s.register("sp"))
+    assert snap.incoherent is None and snap.scheduler_running
+    assert {t.name: t.priority for t in snap.tasks} == EXPECTED
+    assert snap.current.name == "worker" and snap.task("sleeper").state == "Suspended"
+    assert snap.task("consumer").state == "Blocked"
+
+
+@needs_riscv_qemu
+@pytest.mark.parametrize("name,top", [("consumer", "consumer_task"), ("hog", "hog_task"),
+                                      ("producer", "producer_task"), ("sleeper", "sleeper_task")])
+def test_freertos_task_context_and_backtrace(rv_rtos, name, top):
+    """Cadre de portContext.h relu sur la pile d'une tâche non courante (mepc, mstatus, ra,
+    t0-t6…) : pile d'appels jusqu'à sa fonction, sans la frame factice (ra initial à 0),
+    registres du cœur restaurés ensuite."""
+    from gdbtrace.core.rtos import freertos as fr
+    s, L = rv_rtos
+    snap = fr.snapshot(L, s.read_memory)
+    before = {r: s.register(r) for r in fr.RISCV_CORE_REGS}
+    task = snap.task(name)
+    regs = fr.task_registers(L, task, s.read_memory)
+    assert task.stack_base <= regs["sp"] <= task.stack_end + 4
+    assert regs["mstatus"] & 0x1800 == 0x1800              # MPP = M : tâches en mode machine
+    # rendu la main dans une section critique (xQueueSend) : MPIE à 0 et imbrication 1
+    assert regs["critical_nesting"] == (0 if regs["mstatus"] & 0x80 else 1)
+    funcs = [f.func for f in fr.task_backtrace(s, regs)]
+    assert funcs[-1] == top, funcs
+    assert {r: s.register(r) for r in fr.RISCV_CORE_REGS} == before
+    assert s.frame().func == "worker_step"
+    regs, frames = fr.task_context(s, L, snap.current)    # tâche courante : registres du cœur
+    assert [f.func for f in frames][-1] == "worker_task" and frames[-1].pc != 0
+
+
+@needs_riscv_qemu
+def test_freertos_task_times_by_mtime(rv_rtos):
+    """Pas d'ITM : temps des tâches par le journal en RAM, horodaté par mtime (10 MHz)."""
+    from gdbtrace.core.scripting import ScriptAPI
+    from gdbtrace.trace.manager import TraceManager
+    s, _L = rv_rtos
+    api = ScriptAPI(s)
+    api.trace = tm = TraceManager()
+    from gdbtrace.core.symbols import SymbolTable
+    api.symbols = sym = SymbolTable(RTOS_ELF)
+    tm.setup_etm(RTOS_ELF, sym)
+    assert tm.riscv and tm.task_log_active and tm.task_clock_hz(25_000_000) == 10_000_000
+    api.go()
+    import time
+    time.sleep(0.2)
+    api.halt()
+    rows = api.task_times()
+    names = {r.name for r in rows}
+    assert {"worker", "producer", "consumer"} <= names
+    assert tm.tasktrace.span > 0
+
+
+@needs_riscv_qemu
+def test_gui_rtos_view(rv_elf, tmp_path):
+    """Vue RTOS d'un RISC-V : tâches, contexte d'une tâche bloquée (ra, sp, mstatus, pile)."""
+    if not os.environ.get("DISPLAY"):
+        pytest.skip("pas de DISPLAY")
+    from test_gui import close_app, pump
+
+    from gdbtrace.gui.app import App
+    from gdbtrace.views.rtos import RtosView
+    app = App(layout_file=str(tmp_path / "layout.json"))
+    try:
+        s = Session()
+        s.connect(RTOS_ELF, QemuTarget(elf=RTOS_ELF, gdb_port=free_port()))
+        app.attach(s)
+        s.break_("worker_step")
+        app.go()
+        assert pump(app, lambda: app.current_frame is not None and app.current_frame.func == "worker_step")
+        v = app.views.show(RtosView)
+        v.refresh()
+        names = {v.tasks.item(i, "text"): v.tasks.item(i, "values") for i in v.tasks.get_children()}
+        assert set(names) == set(EXPECTED) and names["worker"][0] == "Running"
+        cons = next(i for i in v.tasks.get_children() if v.tasks.item(i, "text") == "consumer")
+        task = next(t for t in v.snap.tasks if t.name == "consumer")
+        win = v.show_context(task)
+        regs = [win.regs.item(i, "text") for i in win.regs.get_children()]
+        assert regs[:3] == ["pc", "ra", "sp"] and "mstatus" in regs and "xpsr" not in regs
+        funcs = [win.frames_tv.item(i, "values")[0] for i in win.frames_tv.get_children()]
+        assert funcs[-1] == "consumer_task", funcs
+        assert cons and s.frame().func == "worker_step"
+        win.destroy()
+    finally:
+        close_app(app)

@@ -226,7 +226,7 @@ class TaskContextWindow(tk.Toplevel):
         pw.add(left, weight=1)
         pw.add(right, weight=2)
         self.regs = RtosView._tree(left, [("value", "Valeur", 100)], ("Registre", 70))
-        for name in fr.CORE_REGS + ["xpsr"]:
+        for name in fr.context_registers(view.layout):
             if name in regs:
                 self.regs.insert("", "end", text=name, values=(f"{regs[name]:08x}",))
         self.frames_tv = RtosView._tree(right, [("func", "Fonction", 150), ("loc", "Source", 200)],

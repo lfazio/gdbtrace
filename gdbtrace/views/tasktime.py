@@ -137,7 +137,7 @@ class TaskTimeView(View):
     def _conv(self):
         if self.unit_var.get() == "cycles":
             return (lambda c: c), "cycles"
-        hz = self.app.cpu_hz or 1
+        hz = self.app.trace.task_clock_hz(self.app.cpu_hz) or 1   # RISC-V : mtime
         return (lambda c: c * 1e6 / hz), "µs"
 
     def render(self, force: bool = False) -> None:
