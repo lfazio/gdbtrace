@@ -339,6 +339,41 @@ def cache_checks(passed: dict, core: str, i_kb: int, d_kb: int) -> None:
         assert passed["avant"] != line["mot0"] and line["mot0"] == passed["apres"], passed
 
 
+# ====================================================================== option bytes (STM32)
+#: champ inoffensif écrit puis remis (GDBTRACE_OB_WRITE=1) : octet libre du F0, sinon le reset
+#: en Standby (les firmwares de test n'y entrent jamais)
+OB_WRITE_FIELD = {"STM32F0": "DATA0", "STM32G0": "nRST_STDBY", "STM32F4": "nRST_STDBY",
+                  "STM32F7": "nRST_STDBY"}
+
+
+def option_bytes_passes(app) -> dict:
+    """Option bytes lus et décodés ; avec GDBTRACE_OB_WRITE=1, un champ inoffensif écrit,
+    rechargé (OBL_LAUNCH ou reset : la cible repart arrêtée), relu, puis remis. À faire en
+    dernier : la cible est remise à zéro."""
+    import os
+    api = app.api
+    ob = api.option_bytes(quiet=True)
+    out = {"lu": ob.as_dict(), "resume": ob.summary()}
+    name = OB_WRITE_FIELD.get(ob.family or "")
+    if os.environ.get("GDBTRACE_OB_WRITE") == "1" and name and ob.rdp_level == 0:
+        old = ob.get(name)
+        new = old ^ 0x5A if name == "DATA0" else 1 - old
+        api.option_bytes_set(confirm=True, **{name: new})
+        out["ecrit"] = {"champ": name, "avant": old, "voulu": new,
+                        "relu": api.option_bytes(quiet=True).get(name)}
+        api.option_bytes_set(confirm=True, **{name: old})
+        out["ecrit"]["remis"] = api.option_bytes(quiet=True).get(name)
+    return out
+
+
+def option_bytes_checks(passed: dict, family: str) -> None:
+    lu = passed["lu"]
+    assert lu["famille"] == family and lu["niveau"] == 0, passed
+    w = passed.get("ecrit")
+    if w is not None:                                    # GDBTRACE_OB_WRITE=1
+        assert w["relu"] == w["voulu"] != w["avant"] and w["remis"] == w["avant"], w
+
+
 def flash_by_algorithm(app, loader: str, ram: str | None, base: int, size: int = 0x10000) -> dict:
     """Un motif programmé par un algorithme de flash (FLM du pack, .stldr de CubeProgrammer)
     puis relu par lui, puis la mémoire effacée ; durée de la programmation. La cible est

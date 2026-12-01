@@ -208,6 +208,14 @@ TOOLS = [
           "les lignes de [`addr`, `addr`+`size`).",
           {"operation": _S, "addr": _S, "size": _I, "confirm": _B}, required=("operation",),
           destructive=True),
+    _tool("option_bytes", "Option bytes", "Option bytes de la puce STM32 (F0, G0, F446, F74x/F75x ; "
+          "cible arrêtée) décodés : protection en lecture (RDP et son niveau), BOR, chiens de "
+          "garde, nRST_*, démarrage, protection en écriture.", read_only=True),
+    _tool("option_bytes_set", "Écrire des option bytes", "Écrit des option bytes sûrs (`fields` : "
+          "{\"BOR_LEV\": 1, \"nWRP\": 255…}) : BOR, chiens de garde, nRST_*, démarrage, protection "
+          "en écriture ; jamais RDP, rien hors du niveau 0. `confirm` requis ; la puce les charge "
+          "(OBL_LAUNCH ou reset) puis ils sont relus et comparés.",
+          {"fields": {"type": "object"}, "confirm": _B}, required=("fields",), destructive=True),
     _tool("core", "Cœurs", "Plusieurs cœurs (option --core de `connect`) : sans `name`, la "
           "liste (« * » : le cœur choisi, état, source : la session, un processus du même "
           "serveur, un autre serveur gdb) ; avec `name` (nom ou rang), ce cœur devient celui de "
@@ -944,6 +952,20 @@ class GdbTraceMcp:
             else:
                 raise ToolError("operation : clean, clean_invalidate, invalidate_i ou invalidate_d")
         except (RuntimeError, ValueError) as exc:
+            raise ToolError(str(exc)) from None
+        return ""
+
+    def tool_option_bytes(self) -> str:
+        self._stopped()
+        self.api.option_bytes()
+        return ""
+
+    def tool_option_bytes_set(self, fields: dict, confirm: bool = False) -> str:
+        from .core.optionbytes import OptionBytesError
+        self._stopped()
+        try:
+            self.api.option_bytes_set(confirm=confirm, **{str(k): int(v) for k, v in (fields or {}).items()})
+        except (OptionBytesError, RuntimeError, ValueError) as exc:
             raise ToolError(str(exc)) from None
         return ""
 

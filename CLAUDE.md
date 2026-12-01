@@ -256,6 +256,14 @@ mais avec son firmware de test.
   DCADCRR…, TRM r0p2 §4.11). Firmwares F746 / N6 : caches actifs, données hors cache (DTCM ;
   RAM de la N6 en écriture immédiate par la MPU), `cache_probe` réécrite à chaque tick en
   écriture différée (`examples/common/gdbtrace_cache.c`, `boards.cache_passes`).
+- Option bytes STM32 (`core/optionbytes.py`, jalon 28) : famille par DBGMCU_IDCODE (CPUID
+  choisit l'adresse) ; F0 (FLASH_OBR, WRPR ; zone 0x1FFFF800 effacée puis demi-mots, complément
+  par le matériel, RDP réécrit à 0xAA), G0x0 (FLASH_OPTR sans BOR, WRP1AR/BR, OPTSTRT), F446 et
+  F74x (FLASH_OPTCR, OPTCR1 : BOOT_ADD), d'après RM0091 / RM0454 / RM0390 / RM0385. Écriture
+  des seuls champs sûrs (`Field.safe`), jamais RDP, rien hors du niveau 0, ni SPRMOD (PCROP) ni
+  la double banque ; `confirm=True` ; chargement par OBL_LAUNCH (F0, G0) ou reset (F4, F7),
+  relu et comparé. N6 : OTP du BSEC, dit. Sur carte : lecture, écriture d'un champ inoffensif
+  seulement avec `GDBTRACE_OB_WRITE=1` (`boards.option_bytes_passes`).
 - Puces (jalon 22) :
   - Tables ROM CoreSight (`trace/coresight.py`, `TraceManager.discover` à la connexion, chemins
     GUI et batch) : composants nommés par DEVARCH, pièce ARM (JEP106 0x23B) ou DEVTYPE ;

@@ -48,7 +48,8 @@ def run(request, tmp_path_factory):
                                                  "rtt": boards.rtt_live(app),
                                                  "compteurs": boards.counters_passes(app),
                                                  "systeme": boards.system_passes(app),
-                                                 "caches": boards.cache_passes(app)})
+                                                 "caches": boards.cache_passes(app),
+                                                 "option_bytes": boards.option_bytes_passes(app)})
     finally:
         if old is None:
             os.environ.pop("STLINK_SERIAL", None)
@@ -238,3 +239,9 @@ def test_caches_and_probe_coherence(run):
     """Caches du Cortex-M7 de la STM32F746 (4 Ko + 4 Ko, activés par le firmware) : géométrie,
     et la sonde lit la valeur du cœur une fois le D-cache nettoyé (à chaque arrêt par défaut)."""
     boards.cache_checks(run["extra"]["caches"], "Cortex-M7", 4, 4)
+
+
+def test_option_bytes(run):
+    """Option bytes de la STM32F746 (FLASH_OPTCR, OPTCR1) lus et décodés, niveau RDP 0 ;
+    écriture d'un champ puis remise avec GDBTRACE_OB_WRITE=1."""
+    boards.option_bytes_checks(run["extra"]["option_bytes"], "STM32F7")

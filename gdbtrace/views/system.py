@@ -5,6 +5,8 @@
 - SAU : attribution de sécurité (core/security.py), cœurs TrustZone ;
 - Caches : caches L1 des Cortex-M7 et M55 (core/caches.py) : géométrie, état, maintenance,
   lignes (M55 : accès direct à leurs RAM) ;
+- Option bytes : ceux d'une STM32 (core/optionbytes.py) décodés ; double-clic sur un champ
+  sûr pour l'écrire (jamais RDP) ;
 - Puce : la puce décrite par son CMSIS-Pack (core/pack.py) et son identité lue sur la cible.
 
 Les tables ROM sont lues à la connexion (TraceManager.discover) et sur demande ; la MPU et le
@@ -101,6 +103,17 @@ class SystemView(View):
                                     ("data", "Données", 420)], ("Set", 70))
         self.cache_stop = -1
 
+        # --- Option bytes (STM32)
+        ob = ttk.Frame(self.nb)
+        self.nb.add(ob, text="Option bytes")
+        self.ob_info = ttk.Label(ob, text="cible non arrêtée", wraplength=700, justify="left")
+        self.ob_info.pack(fill="x", padx=4, pady=2)
+        self.ob_info.bind("<Configure>", lambda e: self.ob_info.configure(wraplength=max(200, e.width - 8)))
+        self.ob_tree = _tree(ob, [("value", "Valeur", 200), ("info", "Détail", 360)], ("Champ", 160))
+        self.ob_tree.bind("<Double-1>", lambda _e: self._ob_edit())
+        self.ob_stop = -1
+        self.ob_state = None
+
         # --- Puce
         dv = ttk.Frame(self.nb)
         self.nb.add(dv, text="Puce")
@@ -127,6 +140,8 @@ class SystemView(View):
             self.refresh_sau()
         elif tab == "Caches":
             self.refresh_caches()
+        elif tab == "Option bytes":
+            self.refresh_option_bytes()
         elif tab == "Puce":
             self.render_device()
 
@@ -141,8 +156,11 @@ class SystemView(View):
                                            "être périmées)")
 
     def on_disconnected(self) -> None:
-        for t in (self.cs_tree, self.mpu_tree, self.sau_tree, self.dev_tree, self.cache_tree, self.line_tree):
+        for t in (self.cs_tree, self.mpu_tree, self.sau_tree, self.dev_tree, self.cache_tree, self.line_tree,
+                  self.ob_tree):
             t.delete(*t.get_children())
+        self.ob_info.configure(text="pas de session")
+        self.ob_stop = -1
         self.cs_info.configure(text="pas de session")
         self.mpu_info.configure(text="pas de session")
         self.sau_info.configure(text="pas de session")
@@ -319,6 +337,65 @@ class SystemView(View):
             s, w, state, addr, words = ln.row()
             t.insert("", "end", text=s, values=(w, state, addr, words),
                      tags=("dim",) if state == "propre" else ())
+
+    # ------------------------------------------------------------------ Option bytes
+    def refresh_option_bytes(self, force: bool = False) -> None:
+        if self.session is None:
+            return
+        if not self.stopped:
+            self.ob_info.configure(text="cible en marche : les option bytes se relisent à l'arrêt")
+            return
+        if getattr(self.app, "native", False) or getattr(self.app, "riscv", False):
+            self.ob_info.configure(text="option bytes : puces STM32 seulement")
+            return
+        if not force and self.ob_stop == self.session.stop_count:
+            return
+        api = self.app.api
+        if api is None or not hasattr(api, "option_bytes"):
+            return
+        self.ob_state = self.app.safe(lambda: api.option_bytes(quiet=True))
+        self.ob_stop = self.session.stop_count
+        self.render_option_bytes(self.ob_state)
+
+    def render_option_bytes(self, ob) -> None:
+        t = self.ob_tree
+        t.delete(*t.get_children())
+        if ob is None:
+            return
+        self.ob_info.configure(text=ob.summary() + ("\ndouble-clic sur un champ : l'écrire (champs sûrs ; "
+                                                     "jamais RDP)" if ob.family and ob.rdp_level == 0 else ""))
+        safe = {v.field.name for v in ob.values if v.field.safe}
+        for section, rows in (ob.rows() if ob.family else []):
+            node = t.insert("", "end", text=section, open=True)
+            for name, value, detail in rows:
+                t.insert(node, "end", iid=f"ob:{name}", text=name, values=(value, detail),
+                         tags=() if name in safe else ("dim",))
+
+    def _ob_edit(self) -> None:
+        from tkinter import messagebox, simpledialog
+        iid = self.ob_tree.focus()
+        ob = self.ob_state
+        if not iid.startswith("ob:") or ob is None or not self.stopped:
+            return
+        name = iid[3:]
+        field = next((v for v in ob.values if v.field.name == name), None)
+        if field is None or not field.field.safe or ob.rdp_level != 0:
+            self.ob_info.configure(text=f"{name} : non modifiable ici (RDP, ou champ non sûr)")
+            return
+        text = simpledialog.askstring("Option bytes", f"{name} ({field.field.label}) =",
+                                      initialvalue=hex(field.value), parent=self)
+        if not text:
+            return
+        try:
+            value = int(text, 0)
+        except ValueError:
+            self.ob_info.configure(text=f"{text} : valeur invalide")
+            return
+        if not messagebox.askyesno("Option bytes", f"Écrire {name} = {value:#x} dans les option bytes, "
+                                   "puis les charger (la puce redémarre, arrêtée) ?", parent=self):
+            return
+        self.app.safe(lambda: self.app.api.option_bytes_set(confirm=True, **{name: value}))
+        self.refresh_option_bytes(force=True)
 
     # ------------------------------------------------------------------ Puce
     def render_device(self) -> None:

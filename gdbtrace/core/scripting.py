@@ -21,6 +21,7 @@ import io
 import os
 import runpy
 import threading
+import time
 from typing import Callable
 
 from . import svd
@@ -846,6 +847,57 @@ class ScriptAPI:
                 s, w, state, address, words = ln.row()
                 print(f"  set {s:>4} voie {w}  {state:<8} {address}  {words}")
         return lines
+
+    def option_bytes(self, quiet: bool = False):
+        """Option bytes de la puce STM32 (F0, G0, F446, F74x/F75x ; cible arrêtée) : niveau de
+        protection en lecture (RDP), champs utilisateur (BOR, chiens de garde, nRST_*,
+        démarrage), protection en écriture, décodés. Rend un `OptionBytes` (`summary()`,
+        `rows()`, `as_dict()`, `get(nom)`)."""
+        from .optionbytes import read_option_bytes
+        self._need_cortex_m("option bytes")
+        self._need_stopped()
+        ob = read_option_bytes(self.s.read_u32)
+        if not quiet:
+            print(ob.summary())
+            for section, rows in ob.rows() if ob.family else []:
+                print(f"  {section}")
+                for name, value, detail in rows:
+                    print(f"    {name:<18} {value:<22} {detail}")
+        return ob
+
+    def option_bytes_set(self, confirm: bool = False, launch: bool = True, **fields):
+        """Écrit des option bytes **sûrs** (BOR, chiens de garde, nRST_*, démarrage, protection en
+        écriture, octets libres du F0), ex. `option_bytes_set(BOR_LEV=1, confirm=True)` ; jamais
+        RDP, et rien hors du niveau 0. `confirm=True` exigé. `launch` : option bytes chargés aussitôt
+        (OBL_LAUNCH du F0 / G0, reset du F4 / F7 ; la cible est remise à zéro, arrêtée), puis relus
+        et comparés. Rend les `OptionBytes` relus."""
+        from . import optionbytes as obm
+        self._need_cortex_m("option bytes")
+        self._need_stopped()
+        if not fields:
+            raise ValueError("aucun champ : option_bytes_set(NOM=valeur, …, confirm=True)")
+        if not confirm:
+            raise RuntimeError("écriture des option bytes : confirm=True exigé (la puce les recharge au reset)")
+
+        def w16(addr, value):
+            self.s.write_memory(addr, (value & 0xFFFF).to_bytes(2, "little"))
+        ob = obm.write_option_bytes(self.s.read_u32, self.s.write_u32, fields, w16)
+        print(f"option bytes écrits : {', '.join(f'{k}={v}' for k, v in fields.items())}")
+        if launch:
+            try:
+                obm.launch(self.s.read_u32, self.s.write_u32, ob.family)
+            except Exception:  # noqa: BLE001 - OBL_LAUNCH remet la puce à zéro sous la sonde
+                pass
+            time.sleep(0.2)
+            self.s.reset()
+            ob = obm.read_option_bytes(self.s.read_u32)
+            wrong = {k: ob.get(k) for k, v in fields.items() if ob.get(k) != int(v)}
+            if wrong:
+                raise obm.OptionBytesError(f"relus après chargement : {wrong} au lieu de {fields}")
+            print("chargés et relus : " + ob.summary())
+        else:
+            print("chargés au prochain reset")
+        return ob
 
     def mpu(self, quiet: bool = False, nonsecure: bool = False):
         """MPU du cœur (cible arrêtée) : régions décodées (début, fin, sous-régions, accès

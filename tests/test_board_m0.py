@@ -104,6 +104,7 @@ def run_control(app) -> dict:
     attempt("chrono", lambda: boards.chrono_passes(app))
     attempt("rtt", lambda: boards.rtt_live(app))
     attempt("systeme", lambda: boards.system_passes(app))
+    attempt("option_bytes", lambda: boards.option_bytes_passes(app))      # en dernier : reset
     return out
 
 
@@ -278,3 +279,10 @@ def test_coresight_without_etm(run):
     """Tables ROM d'un Cortex-M0/M0+ : SCS, DWT, BPU, pas d'ETM (refus dit) ; MPU ARMv6-M
     (le M0+ du G0 en a une de 8 régions, le M0 du F072 aucune)."""
     boards.system_checks(run["extra"]["systeme"], {"ROM", "SCS", "DWT", "BPU"}, None, "ARMv6-M")
+
+
+def test_option_bytes(run):
+    """Option bytes du F072 (FLASH_OBR, FLASH_WRPR) ou du G070 (FLASH_OPTR, WRP1AR/BR) lus et
+    décodés, niveau RDP 0 ; écriture d'un champ puis remise avec GDBTRACE_OB_WRITE=1."""
+    family = "STM32F0" if run["board"].name == "f072" else "STM32G0"
+    boards.option_bytes_checks(run["extra"]["option_bytes"], family)

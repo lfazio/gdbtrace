@@ -101,7 +101,8 @@ def run(request, tmp_path_factory):
                                                  "chrono": boards.chrono_passes(app),
                                                  "rtt": boards.rtt_live(app),
                                                  "systeme": boards.system_passes(app),
-                                                 "flash": f446_pack_flash(app)})
+                                                 "flash": f446_pack_flash(app),
+                                                 "option_bytes": boards.option_bytes_passes(app)})
     finally:
         if old is None:
             os.environ.pop("STLINK_SERIAL", None)
@@ -366,3 +367,9 @@ def test_trace_recorded_on_disk(request, tmp_path, run):
     live, path = boards.record_on_board(["--config", CONFIG], tmp_path, cleanup,
                                         env={"STLINK_SERIAL": serial})
     print(boards.replay_checks(live, path, FW, "tpiu", True))
+
+
+def test_option_bytes(run):
+    """Option bytes de la STM32F446 (FLASH_OPTCR) lus et décodés, niveau RDP 0 ; écriture d'un
+    champ puis remise avec GDBTRACE_OB_WRITE=1."""
+    boards.option_bytes_checks(run["extra"]["option_bytes"], "STM32F4")
