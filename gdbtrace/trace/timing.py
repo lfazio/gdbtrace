@@ -515,7 +515,9 @@ class TimingAnalyzer:
             # adresse de retour serait perdue
         self.stack[-1].self_c += e.cycles
         self.t += e.cycles
-        self.prev = _Prev(addr, ins)
+        # code hors de l'image (ROM de reset d'un RISC-V, trace simulée versée telle quelle) :
+        # pas d'instruction connue, l'adresse suivante ne se juge pas d'après elle
+        self.prev = _Prev(addr, ins) if ins is not None else None
 
     def _irq(self, name: str, number: int | None = None) -> IrqStats:
         st = self.irq.get(name)

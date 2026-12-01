@@ -78,7 +78,11 @@ class QemuEtmSim:
                 text = fh.read().decode("latin-1")
         finally:
             os.remove(path)
-        return list(parse(text.splitlines()))
+        return self._parse(text.splitlines())
+
+    def _parse(self, lines: list[str]) -> list:
+        """Événements des lignes du journal (Cortex-M ; RISC-V : trace/riscv_trace.py)."""
+        return list(parse(lines))
 
     def _convert(self, events: list, end_pc: int | None) -> int:
         events = annotate(events, self.image, self.model)   # cycles du modèle (QEMU n'en a pas)

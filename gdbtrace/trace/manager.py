@@ -119,6 +119,9 @@ class TraceManager:
         #: dernier échec de sa mise en route, montrés par les vues (`trace_status`)
         self.etm_swo = False
         self.core: int | None = None        # CPUID.PARTNO de la cible (detect_core)
+        #: architecture de l'ELF (core/arch.py, posée par setup_etm) : RISC-V → ni ITM, ni SWO,
+        #: ni ETM ; trace simulée depuis le journal de QEMU (trace/riscv_trace.py)
+        self.arch: str | None = None
         #: composants CoreSight des tables ROM (discover) ; vide : pas de table (QEMU)
         self.components: list = []
         self.setup_log: list[str] = []
@@ -168,11 +171,20 @@ class TraceManager:
         configuration de l'ETM (ETMCR bit 12) ; `version` : 3 (M3/M4) ou 4 (M7), voir
         `detect_etm`. Retourne un message si impossible."""
         self.setup_task_log(symbols)
+        from ..core.arch import CORTEX_M, elf_arch
+        try:
+            self.arch = elf_arch(elf)
+        except Exception:  # noqa: BLE001 - ELF illisible : l'image le dira
+            self.arch = CORTEX_M
         try:
             from .etm.image import CodeImage
             from .etm.trace import EtmTrace
-            self.etm = EtmTrace(CodeImage(elf, getattr(symbols, "extra", ())), symbols,
-                                cycle_accurate=cycle_accurate,
+            if self.riscv:                       # trace simulée seulement : RV32 + compressé
+                from .riscv_trace import RiscvImage
+                image = RiscvImage(elf, getattr(symbols, "extra", ()))
+            else:
+                image = CodeImage(elf, getattr(symbols, "extra", ()))
+            self.etm = EtmTrace(image, symbols, cycle_accurate=cycle_accurate,
                                 version=version)
         except Exception as exc:  # noqa: BLE001 - capstone absent, ELF illisible
             self.etm = None
@@ -221,9 +233,18 @@ class TraceManager:
             fn()
         return msg
 
+    @property
+    def riscv(self) -> bool:
+        from ..core.arch import is_riscv
+        return is_riscv(self.arch)
+
     def detect_core(self, session) -> int | None:
         """Cœur de la cible arrêtée (CPUID.PARTNO), retenu pour dire ce que sa trace permet
-        (`no_trace_reason`). None : illisible."""
+        (`no_trace_reason`). None : illisible, ou cœur RISC-V (pas de CPUID)."""
+        if getattr(session, "riscv", False):
+            self.arch = session.arch
+            self.core = None
+            return None
         try:
             self.core = (session.read_u32(CPUID) >> 4) & 0xFFF
         except Exception:  # noqa: BLE001 - cible qui ne répond pas : cœur inconnu
@@ -236,6 +257,10 @@ class TraceManager:
         pour un ARMv6-M (QEMU microbit : Cortex-M0), Cortex-M3/M4 sinon. Une vraie MTB est
         celle d'un Cortex-M0+. Le libellé de la vue Timing nomme le modèle."""
         from .etm.cycles import CORTEX_M0P, model_for
+        if self.riscv:
+            if self.etm is not None and self.etm_sim is not None:
+                self.etm.timing_label = "estimé (modèle simple RISC-V, trace simulée)"
+            return
         if self.mtb is not None:
             self.mtb.model = model_for(self.core, CORTEX_M0P)
         for sim in (self.etm_sim, self.mtb_sim):
@@ -257,7 +282,12 @@ class TraceManager:
         return CORE_NAMES.get(self.core, f"cœur {self.core:#05x}")
 
     def no_trace_reason(self) -> str | None:
-        """Pourquoi ce cœur n'a ni ITM, ni SWO, ni ETM (ARMv6-M : Cortex-M0, M0+), ou None."""
+        """Pourquoi ce cœur n'a ni ITM, ni SWO, ni ETM (ARMv6-M : Cortex-M0, M0+ ; RISC-V), ou
+        None."""
+        if self.riscv:
+            return ("RISC-V : ni ITM, ni SWO, ni ETM ; trace d'instructions simulée sous QEMU "
+                    "(--etm-sim, ou Trace › Trace simulée) ; entre deux arrêts : chrono de la "
+                    "barre d'état (mtime)")
         if self.core not in ARMV6M:
             return None
         mtb = (" ; trace d'instructions par la MTB si la puce en a une (--mtb-probe, --mtb)"
@@ -272,6 +302,9 @@ class TraceManager:
         ETM présent ou non, sa version, TPIU, CTI, MTB, PMU. Liste vide sans table lisible
         (QEMU) : rien n'en dépend alors."""
         from .coresight import walk
+        if getattr(session, "riscv", False):     # pas de CoreSight
+            self.components = []
+            return self.components
         try:
             self.components = walk(session.read_memory)
         except Exception:  # noqa: BLE001 - cible qui ne répond pas : pas de table
@@ -316,6 +349,8 @@ class TraceManager:
         suit ; retourne 3 ou 4. Retient aussi le cœur (`core`)."""
         from .etm.config import etm_version
         part = self.detect_core(session)
+        if self.riscv:                           # pas d'ETM : la trace simulée n'a pas de version
+            return self.etm.version if self.etm is not None else 3
         if part in ARMV6M:                       # pas d'ETM : le décodeur garde sa version
             return self.etm.version if self.etm is not None else 3
         from .coresight import find
@@ -354,6 +389,12 @@ class TraceManager:
     def enable_qemu_sim(self, qmp) -> None:
         from .etm.qemu_sim import QemuEtmSim
         from .etm.trace import EtmTrace
+        if self.etm is not None and self.riscv:  # journal de QEMU versé tel quel, sans encodeur
+            from .riscv_trace import QemuRiscvSim
+            self.etm.simulated = True
+            self.etm_sim = QemuRiscvSim(qmp, self.etm.image, self.etm)
+            self._apply_cycle_model()
+            return
         if self.etm is not None:
             if self.etm.version == 3 and not self.etm.cycle_accurate:
                 # la simulation ETMv3 encode en cycle-accurate
@@ -458,7 +499,7 @@ class TraceManager:
             full = ", tampon plein : début de l'exécution perdu" if self.tmc.last_wrapped else ""
             return f"ETM par l'ETR ({self.tmc.size >> 10} Ko en RAM{full})"
         if self.etm_sim is not None:
-            return "ETM simulé (QEMU)"
+            return "trace simulée (QEMU, RISC-V)" if self.riscv else "ETM simulé (QEMU)"
         return "capture ETM" if self.active else "trace ETM"
 
     # ------------------------------------------------------------------ cycle des exécutions
@@ -712,6 +753,8 @@ class TraceManager:
             self.etm_filter_specs = (list(ranges), list(start), list(stop)) if flt.active else None
             log = self.configure_etm(self.etm_cfg, session)
             eff = self.etm_cfg.effective_filter()
+        elif self.riscv:                        # trace simulée RISC-V : le filtre tel quel
+            eff = flt if flt.active else None
         else:                                   # ETM simulé (ou ETM pas encore programmé)
             cfg = EtmConfig(version=self.etm.version, filter=flt if flt.active else None,
                             dwt_reserved=tuple(self.datatrace.vars))

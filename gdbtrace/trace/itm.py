@@ -317,6 +317,10 @@ CORE_EXCEPTIONS = {1: "Reset", 2: "NMI", 3: "HardFault", 4: "MemManage", 5: "Bus
 
 
 def exception_name(number: int) -> str:
+    if number >= 0x10000:                 # trap RISC-V de la trace simulée (trace/riscv_trace.py)
+        from ..core.arch import cause_name
+        from .riscv_trace import trap_mcause
+        return cause_name(trap_mcause(number))
     if number == 0:
         return "Thread"
     if number in CORE_EXCEPTIONS:
