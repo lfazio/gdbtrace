@@ -290,6 +290,55 @@ def system_checks(passed: dict, kinds: set[str], etm: int | None, arch: str) -> 
         assert len(m["lues"]) == m["regions_mpu"] and not m["note"], m
 
 
+# ====================================================================== caches (M7, M55)
+def cache_passes(app) -> dict:
+    """Caches du cœur (géométrie, actifs) et cohérence de la sonde sur `cache_probe` (firmwares
+    F746 et N6 : une ligne en écriture différée, réécrite à chaque tick) : arrêt sans nettoyage
+    du D-cache, la ligne lue par la sonde (périmée si elle est sale), son étiquette sur un M55,
+    puis lue après nettoyage (la valeur du cœur)."""
+    s, api = app.session, app.api
+    cc = api._caches
+    st = api.caches(quiet=True)
+    addr = s.address_of("cache_probe")
+    out = {"etat": st.as_dict(), "lignes_lisibles": st.lines_readable, "probe": addr}
+    cc.clean_on_stop = False
+    bp = s.break_("worker_step")
+    try:
+        s.go()
+        s.wait_stopped(10)
+        out["avant"] = s.read_u32(addr)
+        if st.lines_readable:
+            lines = api.cache_lines("D", addr, data=True, quiet=True)
+            out["ligne"] = ({"sale": lines[0].dirty, "mot0": lines[0].data[0] if lines[0].data else None}
+                            if lines else None)
+        out["operations"] = api.cache_clean()
+        out["apres"] = s.read_u32(addr)
+        out["encore"] = s.read_u32(addr)
+    finally:
+        s.delete_break(bp.number)
+        cc.clean_on_stop = True
+    s.go()
+    time.sleep(0.2)
+    s.halt()
+    out["apres_reprise"] = s.read_u32(addr)        # arrêt nettoyé (défaut) : valeur du cœur
+    out["magic"] = s.read_u32(addr) >> 16
+    return out
+
+
+def cache_checks(passed: dict, core: str, i_kb: int, d_kb: int) -> None:
+    """Géométrie du TRM et de la puce, caches actifs (firmware) ; après nettoyage, la sonde lit
+    la valeur du cœur ; avant, une ligne sale (étiquette du M55) se lit périmée."""
+    e = passed["etat"]
+    assert e["coeur"] == core and e["actifs"] == {"I": True, "D": True}, e
+    assert e["caches"]["I"]["taille"] == i_kb * 1024 and e["caches"]["D"]["taille"] == d_kb * 1024, e
+    assert e["caches"]["D"]["ligne"] == 32 and not e["note"], e
+    assert passed["apres"] == passed["encore"] and passed["apres"] >> 16 == 0xCAC0, passed
+    assert passed["apres_reprise"] >> 16 == 0xCAC0, passed
+    line = passed.get("ligne")                          # M55 : étiquette lue (si la ligne est
+    if line is not None and line["sale"]:               # encore en cache : réécrite à chaque tick)
+        assert passed["avant"] != line["mot0"] and line["mot0"] == passed["apres"], passed
+
+
 def flash_by_algorithm(app, loader: str, ram: str | None, base: int, size: int = 0x10000) -> dict:
     """Un motif programmé par un algorithme de flash (FLM du pack, .stldr de CubeProgrammer)
     puis relu par lui, puis la mémoire effacée ; durée de la programmation. La cible est

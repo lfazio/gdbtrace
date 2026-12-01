@@ -191,6 +191,15 @@ class Session:
         self._stopped = threading.Event()
         self._listeners: list[EventFn] = []
         self._resume_hooks: list[Callable[[], None]] = []
+        #: hooks d'arrêt (une fois par arrêt visible, avant les lectures : cohérence des caches)
+        #: et d'écriture (avant chaque écriture mémoire du débogueur)
+        self._stop_hooks: list[Callable[[], None]] = []
+        self._stop_hooked = -1
+        self._stop_hook_lock = threading.Lock()
+        self._write_hooks: list[Callable[[int, int], None]] = []
+        #: plages écrites par gdb lui-même (`=memory-changed` : set var, Watch…) depuis la
+        #: dernière reprise
+        self.changed_ranges: list[tuple[int, int]] = []
         #: arrêts visibles émis (événement « stopped ») : une mesure par arrêt (chrono)
         self.stop_count = 0
         self._reg_names: list[str] = []
@@ -322,6 +331,31 @@ class Session:
         else:
             self._resume_hooks.append(fn)
 
+    def add_stop_hook(self, fn: Callable[[], None]) -> None:
+        """fn() est appelée une fois par arrêt visible, avant que les vues ou un script ne
+        lisent la cible (`run_stop_hooks` : `wait_stopped`, puis l'App avant ses vues) ; dans le
+        thread de l'appelant, jamais dans le thread lecteur. Ex. : nettoyer le D-cache."""
+        self._stop_hooks.append(fn)
+
+    def run_stop_hooks(self) -> None:
+        """Hooks d'arrêt, une seule fois pour l'arrêt courant (cible arrêtée)."""
+        if not self._stop_hooks or self.state != "stopped":
+            return
+        with self._stop_hook_lock:
+            if self._stop_hooked == self.stop_count:
+                return
+            self._stop_hooked = self.stop_count
+            for fn in list(self._stop_hooks):
+                try:
+                    fn()
+                except Exception:  # noqa: BLE001 - un hook en échec n'empêche pas de lire
+                    pass
+
+    def add_write_hook(self, fn: Callable[[int, int], None]) -> None:
+        """fn(adresse, taille) est appelée avant chaque écriture mémoire du débogueur
+        (`write_memory`) : ex. nettoyer et invalider les lignes de cache visées."""
+        self._write_hooks.append(fn)
+
     def set_stop_interceptor(self, fn: Callable[[dict], bool] | None) -> None:
         """fn(raison) est appelée dans le thread lecteur (sans bloquer ni appeler gdb) pour
         chaque arrêt `signal-received` que le débogueur n'a pas demandé, pendant un Go (un pas à
@@ -400,6 +434,12 @@ class Session:
 
     def _on_mi(self, rec: dict) -> None:
         t, msg, payload = rec.get("type"), rec.get("message"), rec.get("payload")
+        if t == "notify" and msg == "memory-changed":   # écriture de gdb (set var, Watch…)
+            try:
+                self.changed_ranges.append((int(payload["addr"], 0), int(payload.get("len", "0x1"), 0)))
+            except (KeyError, TypeError, ValueError):
+                pass
+            return
         if t == "notify" and msg == "stopped" and (payload or {}).get("reason", "").startswith("exited"):
             # programme terminé (exited-normally, exited, exited-signalled) : natif, ou fin
             # signalée par le serveur d'une cible (rare : semihosting, serveur qui s'arrête)
@@ -1246,6 +1286,7 @@ class Session:
         if not self._stopped.wait(timeout):
             raise TimeoutError("la cible ne s'est pas arrêtée")
         self.select_focus()
+        self.run_stop_hooks()
         return self.stop_reason
 
     # ------------------------------------------------------------------ breakpoints
@@ -1518,6 +1559,11 @@ class Session:
         return bytes(blob)
 
     def write_memory(self, addr: int, data: bytes) -> None:
+        for fn in list(self._write_hooks):
+            try:
+                fn(addr, len(data))
+            except Exception:  # noqa: BLE001 - un hook en échec n'empêche pas d'écrire
+                pass
         self.gdb.command(f"-data-write-memory-bytes {addr:#x} {data.hex()}")
 
     def read_u32(self, addr: int) -> int:

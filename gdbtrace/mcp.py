@@ -194,6 +194,20 @@ TOOLS = [
           "(TEX/C/B en ARMv7-M, MAIR en ARMv8-M), et si la MPU est activée. TrustZone : celle "
           "de l'état courant, ou la non sécurisée (`nonsecure`).", {"nonsecure": _B},
           read_only=True),
+    _tool("caches", "Caches L1", "Caches L1 du cœur (Cortex-M7, M55 ; cible arrêtée) : géométrie "
+          "(taille, voies, sets, lignes, politiques WT/WB/RA/WA), actifs ou non. `lines` : les "
+          "lignes valides du cache `kind` (« D » ou « I » ; M55 seulement : accès direct à ses RAM), "
+          "propres ou sales, avec leur adresse ; `addr` : la ligne de cette adresse et ses données. "
+          "Le D-cache est nettoyé à chaque arrêt pour que la sonde lise ce que voit le cœur "
+          "(--no-dcache-clean pour s'en passer).",
+          {"lines": _B, "kind": _S, "addr": _S}, read_only=True),
+    _tool("cache_maintenance", "Maintenance des caches", "Opération sur les caches (cible arrêtée) : "
+          "`operation` = clean (D-cache nettoyé : lignes sales écrites en mémoire, sans risque), "
+          "clean_invalidate, invalidate_i (I-cache, sans risque) ou invalidate_d (D-cache invalidé "
+          "SANS nettoyage : les lignes sales sont perdues ; `confirm` requis) ; tout le cache, ou "
+          "les lignes de [`addr`, `addr`+`size`).",
+          {"operation": _S, "addr": _S, "size": _I, "confirm": _B}, required=("operation",),
+          destructive=True),
     _tool("core", "Cœurs", "Plusieurs cœurs (option --core de `connect`) : sans `name`, la "
           "liste (« * » : le cœur choisi, état, source : la session, un processus du même "
           "serveur, un autre serveur gdb) ; avec `name` (nom ou rang), ce cœur devient celui de "
@@ -901,6 +915,35 @@ class GdbTraceMcp:
         try:
             self.api.mpu(nonsecure=nonsecure)
         except ValueError as exc:
+            raise ToolError(str(exc)) from None
+        return ""
+
+    def tool_caches(self, lines: bool = False, kind: str = "D", addr: str = "") -> str:
+        self._stopped()
+        try:
+            if lines or addr:
+                where = None if not addr else (int(addr, 0) if addr[:1].isdigit() else addr)
+                self.api.cache_lines(kind, where, data=bool(addr))
+            else:
+                self.api.caches()
+        except (RuntimeError, ValueError) as exc:
+            raise ToolError(str(exc)) from None
+        return ""
+
+    def tool_cache_maintenance(self, operation: str, addr: str = "", size: int = 0,
+                               confirm: bool = False) -> str:
+        self._stopped()
+        where = None if not addr else (int(addr, 0) if addr[:1].isdigit() else addr)
+        try:
+            if operation in ("clean", "clean_invalidate"):
+                self.api.cache_clean(invalidate=operation == "clean_invalidate", addr=where, size=size)
+            elif operation == "invalidate_i":
+                self.api.cache_invalidate("I")
+            elif operation == "invalidate_d":
+                self.api.cache_invalidate("D", confirm=confirm, addr=where, size=size)
+            else:
+                raise ToolError("operation : clean, clean_invalidate, invalidate_i ou invalidate_d")
+        except (RuntimeError, ValueError) as exc:
             raise ToolError(str(exc)) from None
         return ""
 

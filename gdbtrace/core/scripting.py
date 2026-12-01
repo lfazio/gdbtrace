@@ -423,6 +423,15 @@ class ScriptAPI:
             tally=lambda: self.trace.counter_tally if self.trace is not None else None,
             capturing=lambda: bool(self.trace is not None and self.trace.active))
         session.add_resume_hook(self._counters.start)
+        #: CACHE : caches L1 (M7, M55) ; cohérence de la sonde à chaque arrêt, écriture, reprise
+        from .caches import CacheController
+        self._caches = CacheController(session, live=lambda: self.live)
+        session.add_stop_hook(self._caches.on_stop)
+        session.add_write_hook(self._caches.before_write)
+        session.add_resume_hook(self._caches.before_resume)
+        session.on_event(lambda kind, data: self._caches.invalidate()
+                         if kind == "stopped" and data.get("reason") in ("connected", "programmed", "reset")
+                         else None)
         #: TERM : semihosting et RTT (vue Terminal, `terminal()`)
         from .terminal import Terminal
         self.term = Terminal()
@@ -765,6 +774,78 @@ class ScriptAPI:
             total = ld.erase(a, a + (n or 1))
         print(f"{total} secteur(s) effacé(s)")
         return total
+
+    def caches(self, quiet: bool = False):
+        """CACHE.view : caches L1 du cœur (Cortex-M7, M55, M85 ; cible arrêtée) : géométrie
+        (taille, voies, sets, lignes, politiques), actifs ou non (CCR). Rend un `CacheState`
+        (`caches`, `enabled`, `summary()`, `as_dict()`). Sans cache (autres cœurs, QEMU) :
+        l'état le dit."""
+        self._need_cortex_m("caches")
+        self._need_stopped()
+        st = self._caches.state(refresh=True)
+        if not quiet:
+            print(st.summary())
+            for kind, g in st.caches.items():
+                print(f"  {kind} : {g.describe()}, {g.policies()}, "
+                      f"{'actif' if st.enabled[kind] else 'inactif'}")
+            if self._caches.last_note:
+                print(f"  note : {self._caches.last_note}")
+        return st
+
+    def cache_clean(self, invalidate: bool = False, addr: int | str | None = None, size: int = 0) -> int:
+        """Nettoie le D-cache (lignes sales écrites en mémoire), et l'invalide avec
+        `invalidate` ; tout le cache (set/voie), ou les lignes de [addr, addr+size). Sans
+        risque. Rend le nombre d'opérations."""
+        self._need_cortex_m("caches")
+        self._need_stopped()
+        if addr is not None:
+            a = self.addr(addr) if isinstance(addr, str) else int(addr)
+            n = self._caches.range_op(a, max(1, size), "clean_invalidate" if invalidate else "clean")
+        else:
+            n = self._caches.clean_d(invalidate)
+        print(f"D-cache {'nettoyé et invalidé' if invalidate else 'nettoyé'} : {n} opération(s)")
+        return n
+
+    def cache_invalidate(self, kind: str = "I", confirm: bool = False, addr: int | str | None = None,
+                         size: int = 0) -> int:
+        """Invalide le cache I (sans risque) ou D. Invalider le D-cache sans le nettoyer perd ses
+        lignes sales (écritures du programme jamais arrivées en mémoire) : `confirm=True`
+        exigé."""
+        self._need_cortex_m("caches")
+        self._need_stopped()
+        kind = kind.upper()
+        if kind == "I":
+            self._caches.invalidate_i()
+            print("I-cache invalidé")
+            return 1
+        if kind != "D":
+            raise ValueError("cache « I » ou « D »")
+        if not confirm:
+            raise RuntimeError("invalider le D-cache perd ses lignes sales : confirm=True, ou "
+                               "cache_clean(invalidate=True) pour nettoyer d'abord")
+        if addr is not None:
+            a = self.addr(addr) if isinstance(addr, str) else int(addr)
+            n = self._caches.range_op(a, max(1, size), "invalidate")
+        else:
+            n = self._caches.invalidate_d()
+        print(f"D-cache invalidé : {n} opération(s)")
+        return n
+
+    def cache_lines(self, kind: str = "D", addr: int | str | None = None, data: bool = False,
+                    quiet: bool = False) -> list:
+        """Lignes valides du cache (Cortex-M55 : accès direct à ses RAM) : set, voie, propre ou
+        sale, adresse ; avec `addr`, la ligne de cette adresse (son set seulement), et `data`
+        ses mots. Rend des `CacheLine`."""
+        self._need_cortex_m("caches")
+        self._need_stopped()
+        a = None if addr is None else (self.addr(addr) if isinstance(addr, str) else int(addr))
+        lines = self._caches.lines(kind.upper(), a, data)
+        if not quiet:
+            print(f"{len(lines)} ligne(s) valide(s) dans le cache {kind.upper()}")
+            for ln in lines[:200]:
+                s, w, state, address, words = ln.row()
+                print(f"  set {s:>4} voie {w}  {state:<8} {address}  {words}")
+        return lines
 
     def mpu(self, quiet: bool = False, nonsecure: bool = False):
         """MPU du cœur (cible arrêtée) : régions décodées (début, fin, sous-régions, accès

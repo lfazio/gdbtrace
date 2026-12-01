@@ -243,6 +243,19 @@ mais avec son firmware de test.
   tracé, sans instruction connue. FreeRTOS : port « RISCV » (cadre de portContext.h, 31 mots),
   ra initial à 0 (frame factice retirée par `drop_exit_frames`), journal des tâches horodaté
   par mtime (`TraceManager.task_clock_hz`) ; `examples/freertos/main.c` partagé (`__riscv`).
+- Caches L1 (`core/caches.py`, jalon 28 ; M7, M55, M85 d'après CPUID, jamais lus ailleurs :
+  zone réservée de l'ARMv6-M) : géométrie par CSSELR → CCSIDR (écriture sondée comme
+  MPU_RNR), CCR ; maintenance (ICIALLU, DC*SW par set/voie, DC*MVAC par ligne). La sonde lit
+  par le bus, pas par le cache : `CacheController` (posé par `ScriptAPI`) nettoie le D-cache à
+  chaque arrêt visible (`Session.add_stop_hook` / `run_stop_hooks` : `wait_stopped`, l'App
+  avant ses vues, le DAP), nettoie et invalide les lignes visées avant une écriture du
+  débogueur (`add_write_hook`), invalide à la reprise les lignes écrites par gdb lui-même
+  (`=memory-changed` → `Session.changed_ranges`) et l'I-cache ; `--no-dcache-clean` (clé
+  `cible.nettoyer-cache`). Écritures groupées par le port TCL d'OpenOCD ; sans lui, au-delà de
+  512 opérations, le nettoyage à l'arrêt est sauté et dit. Lignes : M55 seulement (DCADCLR /
+  DCADCRR…, TRM r0p2 §4.11). Firmwares F746 / N6 : caches actifs, données hors cache (DTCM ;
+  RAM de la N6 en écriture immédiate par la MPU), `cache_probe` réécrite à chaque tick en
+  écriture différée (`examples/common/gdbtrace_cache.c`, `boards.cache_passes`).
 - Puces (jalon 22) :
   - Tables ROM CoreSight (`trace/coresight.py`, `TraceManager.discover` à la connexion, chemins
     GUI et batch) : composants nommés par DEVARCH, pièce ARM (JEP106 0x23B) ou DEVTYPE ;
@@ -502,6 +515,9 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   firmware, ou son groupe par les alias en ARMv8-M) ; QEMU 11.1 l'applique (toutes les régions) :
   `tests/test_mpu.py` et `tests/test_trustzone.py` acceptent les deux (`_rnr_ignored`). `mps3-an547` : Cortex-M55 en sécurisé, ITCM 0x10000000, DTCM 0x30000000. Démos : `Reset_Handler` remet la `.bss` à zéro,
   une variable de commande (`fault_kind`, `semihosting_on`) s'écrit après l'arrivée dans `main`.
+- QEMU n'émule pas les caches (CLIDR lu à 0 sur mps2-an500 et mps3-an547) : la géométrie, les
+  lignes et les séquences de maintenance sont éprouvées sur des registres simulés
+  (`tests/test_caches.py`), le reste sur carte.
 - QEMU RISC-V (`virt`, 8.2) : un chargement mal aligné est émulé (pas de faute : la démo
   prend une AMO, rapportée en cause 4) ; `mtvec` ignore une adresse non alignée sur 4 octets
   (bits de mode réservés : gestionnaire `aligned(4)`) ; une lecture sans mémoire (0x80000) est

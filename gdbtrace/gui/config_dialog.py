@@ -15,7 +15,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Callable
 
-from ..core.config import (CIBLE_KEYS, OS_TYPES, SERVER_TYPES, ConfigError, SessionConfig)
+from ..core.config import (CIBLE_KEYS, OS_TYPES, SERVER_TYPES, TRUE_BY_DEFAULT, ConfigError,
+                           SessionConfig)
 
 #: options de trace dans la boîte : (clé, libellé, genre) ; genre : bool, int, str, path, list,
 #: choice:a|b|c, opt (vide = non, « auto » = sans valeur, sinon la valeur)
@@ -151,6 +152,8 @@ class ConfigEditor(tk.Toplevel):
         self._row(f, 13, "RAM de l'algorithme de flash (ADRESSE:TAILLE)", "cible", "flash-ram")
         self._row(f, 14, "Cœurs (un par ligne : NOM, NOM=N processus du serveur, NOM=HÔTE:PORT ; ,ELF)",
                   "cible", "coeurs", "list")
+        self._row(f, 15, "Nettoyer le D-cache à chaque arrêt (Cortex-M7, M55 : cohérence de la sonde)",
+                  "cible", "nettoyer-cache", "bool")
 
     def _choose_device(self) -> None:
         """Liste des puces du pack choisi (ou des packs installés), avec un filtre."""
@@ -314,7 +317,7 @@ class ConfigEditor(tk.Toplevel):
             holder = holder if isinstance(holder, dict) else {}
             v = holder.get(key)
             if isinstance(var, tk.BooleanVar):
-                var.set(v is not False if key == "verifier" else bool(v))
+                var.set(v is not False if key in TRUE_BY_DEFAULT else bool(v))
             elif v is True:                                  # mtb, mtb-sim : sans valeur
                 var.set("auto")
             elif v is None:
@@ -360,7 +363,7 @@ class ConfigEditor(tk.Toplevel):
                 continue
             var = self.vars[("cible", key)]
             if isinstance(var, tk.BooleanVar):
-                if key == "verifier":
+                if key in TRUE_BY_DEFAULT:
                     if not var.get():
                         cible[key] = False
                 elif var.get():

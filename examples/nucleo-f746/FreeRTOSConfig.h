@@ -44,7 +44,7 @@
 #define configUSE_COUNTING_SEMAPHORES           1
 #define configUSE_TASK_NOTIFICATIONS            1
 #define configUSE_IDLE_HOOK                     1
-#define configUSE_TICK_HOOK                     0
+#define configUSE_TICK_HOOK                     1    /* cache_probe (startup.c) */
 #define configUSE_MALLOC_FAILED_HOOK            1
 #define configUSE_TIMERS                        1
 #define configTIMER_TASK_PRIORITY               4

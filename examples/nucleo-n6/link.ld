@@ -5,9 +5,12 @@ MEMORY
 {
   RAM    (rwx) : ORIGIN = 0x34180400, LENGTH = 511K
   ETRBUF (rw)  : ORIGIN = 0x34010000, LENGTH = 256K
+  PROBE  (rw)  : ORIGIN = 0x34050000, LENGTH = 1K       /* après l'ETR : ligne de test du cache */
 }
 ENTRY(Reset_Handler)
 _estack = ORIGIN(RAM) + LENGTH(RAM);
+_ram_start = ORIGIN(RAM);                                /* région MPU en écriture immédiate */
+_ram_end = ORIGIN(RAM) + LENGTH(RAM);
 SECTIONS
 {
   .isr_vector : { KEEP(*(.isr_vector)) } > RAM
@@ -16,4 +19,5 @@ SECTIONS
   .data : { *(.data*) . = ALIGN(4); } > RAM
   .bss  : { _sbss = .; *(.bss*) *(COMMON) . = ALIGN(4); _ebss = .; } > RAM
   .etr (NOLOAD) : { KEEP(*(.etr)) } > ETRBUF
+  .cache_probe (NOLOAD) : { KEEP(*(.cache_probe)) } > PROBE
 }

@@ -4,6 +4,8 @@
  * contient donc toujours, et le décodeur doit savoir que LE est un branchement. */
 #include <stdint.h>
 
+#include "../common/gdbtrace_cache.h"
+
 #define N_SAMPLES 64
 
 volatile uint32_t lob_sum, lob_ticks;
@@ -32,4 +34,5 @@ void vApplicationTickHook(void)
     uint32_t t = ++lob_ticks;
     lob_scale(lob_samples, 8u + (t & 31u), 3);
     lob_sum = lob_count(lob_samples, 1u + (t % N_SAMPLES));
+    gdbtrace_cache_probe_tick();                 /* ligne de test du cache (écriture différée) */
 }

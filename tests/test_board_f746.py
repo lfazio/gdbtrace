@@ -47,7 +47,8 @@ def run(request, tmp_path_factory):
                               extra=lambda app: {"chrono": boards.chrono_passes(app),
                                                  "rtt": boards.rtt_live(app),
                                                  "compteurs": boards.counters_passes(app),
-                                                 "systeme": boards.system_passes(app)})
+                                                 "systeme": boards.system_passes(app),
+                                                 "caches": boards.cache_passes(app)})
     finally:
         if old is None:
             os.environ.pop("STLINK_SERIAL", None)
@@ -231,3 +232,9 @@ def test_trace_recorded_on_disk(request, tmp_path, run):
     live, path = boards.record_on_board(["--config", CONFIG], tmp_path, cleanup,
                                         env={"STLINK_SERIAL": serial})
     print(boards.replay_checks(live, path, FW, "tpiu", True))
+
+
+def test_caches_and_probe_coherence(run):
+    """Caches du Cortex-M7 de la STM32F746 (4 Ko + 4 Ko, activés par le firmware) : géométrie,
+    et la sonde lit la valeur du cœur une fois le D-cache nettoyé (à chaque arrêt par défaut)."""
+    boards.cache_checks(run["extra"]["caches"], "Cortex-M7", 4, 4)

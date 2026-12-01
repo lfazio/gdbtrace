@@ -348,6 +348,7 @@ class BatchSession:
                 trace.enable_qemu_sim(live)
                 trace.attach_session(s)
         self.api = api = ScriptAPI(s, live, device)
+        api._caches.clean_on_stop = not args.no_dcache_clean
         from .trace.replay import ReplayManager
         self.replay = ReplayManager(trace)
         if not target.native and not s.riscv:    # Unicorn : Thumb seulement
@@ -521,6 +522,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--gdb", default="gdb-multiarch", help="exécutable gdb")
     p.add_argument("--gdb-port", type=int, default=0)
     p.add_argument("--no-load", action="store_true", help="ne pas flasher l'ELF à la connexion")
+    p.add_argument("--no-dcache-clean", action="store_true",
+                   help="ne pas nettoyer le D-cache (Cortex-M7, M55) à chaque arrêt : plus rapide, mais "
+                        "la sonde peut lire des valeurs périmées (lignes sales)")
     g2 = p.add_argument_group("programmation")
     g2.add_argument("--program", nargs="?", const="", metavar="ELF",
                     help="programmer l'ELF dans la cible à la connexion : reset, écriture, vérification, "
@@ -820,6 +824,7 @@ def start_gui_session(app, args) -> None:
     app.etm_timestamps = args.etm_timestamps
     app.gdb_path = args.gdb
     app.verify_program = verify
+    app.dcache_clean = not args.no_dcache_clean
     app.verify_var.set(verify)
     app.target_factory = lambda e: build_target(args, e)     # Fichier › Programmer un ELF…
     app.chip = getattr(args, "chip", None)                   # CMSIS-Pack (--device)

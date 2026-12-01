@@ -69,6 +69,7 @@ def run(request, tmp_path_factory):
                                              "rtt": boards.rtt_live(app),
                                              "compteurs": boards.counters_passes(app),
                                              "systeme": boards.system_passes(app),
+                                             "caches": boards.cache_passes(app),
                                              "flash": n6_external_flash(app)})
 
 
@@ -373,3 +374,10 @@ def test_trace_recorded_on_disk(request, tmp_path, run):
     cleanup = "from gdbtrace.trace.etm.config import TRCPRGCTLR\ng.s.write_u32(TRCPRGCTLR, 0)"
     live, path = boards.record_on_board(["--config", CONFIG, "--stlink", serial], tmp_path, cleanup)
     print(boards.replay_checks(live, path, FW, "etm", False))
+
+
+def test_caches_and_probe_coherence(run):
+    """Caches du Cortex-M55 de la STM32N6 (32 Ko + 32 Ko, activés par le firmware ; RAM en
+    écriture immédiate par la MPU) : géométrie, lignes lues par l'accès direct, et la sonde lit
+    la valeur du cœur une fois le D-cache nettoyé ; une ligne sale se lit périmée avant."""
+    boards.cache_checks(run["extra"]["caches"], "Cortex-M55", 32, 32)

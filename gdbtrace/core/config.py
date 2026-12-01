@@ -52,7 +52,9 @@ SERVER_KEYS = {
 }
 SERVER_COMMON = ["gdb", "gdb-port", "no-load"]
 CIBLE_KEYS = ["elf", "svd", "pack", "device", "cpu-hz", "programmer", "verifier", "go", "break-on-fault",
-              "add-symbols", "flash-loader", "flash-ram", "coeurs"]
+              "add-symbols", "flash-loader", "flash-ram", "coeurs", "nettoyer-cache"]
+#: clés booléennes vraies par défaut (fausses : une option --no-…)
+TRUE_BY_DEFAULT = {"verifier", "nettoyer-cache"}
 COUVERTURE_KEYS = ["fusionner", "exporter"]
 #: `script` : un chemin, ou une section (le script et son rapport JUnit)
 SCRIPT_KEYS = ["fichier", "junit"]
@@ -313,6 +315,8 @@ class SessionConfig:
             argv.append("--program")
         if cible.get("verifier") is False:
             argv.append("--no-verify")
+        if cible.get("nettoyer-cache") is False:
+            argv.append("--no-dcache-clean")
         if d.get("os") and d["os"] != "aucun":
             argv += ["--os", d["os"]]
         sc = d.get("script")
@@ -366,6 +370,8 @@ class SessionConfig:
             cible["programmer"] = os.path.abspath(args.program) if args.program and is_image(args.program) else True
         if args.no_verify:
             cible["verifier"] = False
+        if args.no_dcache_clean:
+            cible["nettoyer-cache"] = False
         if args.go:
             cible["go"] = True
         if args.break_on_fault:
