@@ -123,6 +123,27 @@ def test_states_from_tcbs_when_lists_never_read_coherently():
     assert "hors des listes" in fr.snapshot(L, mem.read, prev=prev).incoherent
 
 
+def test_current_task_between_two_lists():
+    """La tâche courante sortie de la liste prête, pas encore dans celle des délais (vTaskDelay,
+    ordonnanceur suspendu, interrompue par un SysTick entre uxListRemove et vListInsert) :
+    dans aucune liste, elle reste la tâche courante, par les listes comme par les TCB."""
+    L = tiny_layout()
+    mem = build(Mem(), L)
+    prev = fr.snapshot(L, mem.read)
+    mem.w(L.ready, 1)                                          # A retirée de la liste prête
+    mem.w(L.ready + L.list_end_next, B + L.tcb_state)
+    mem.w(A + L.tcb_state + L.li_container, 0)
+    snap = fr.snapshot(L, mem.read)
+    assert snap.incoherent is None and snap.current.tcb == A
+    assert {t.tcb: (t.state, t.list_name) for t in snap.tasks} == {A: ("Running", ""), B: ("Ready", "ready[0]")}
+    mem.w(L.ready, 2)                                          # parcours incohérent : par les TCB
+    snap = fr.snapshot(L, mem.read, prev=prev)
+    assert snap.incoherent is None and {t.tcb: t.state for t in snap.tasks} == {A: "Running", B: "Ready"}
+    mem.w(L.ready, 1)
+    mem.w(A + L.tcb_state + L.li_owner, 0x2F00)                # son élément ne la désigne plus
+    assert "tâche courante" in fr.snapshot(L, mem.read).incoherent
+
+
 def test_cm3_saved_context():
     L = tiny_layout()
     mem = Mem()

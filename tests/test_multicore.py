@@ -193,12 +193,14 @@ def test_batch_and_mcp_core_tool(mc_elf, tmp_path):
         "funcs = {sym.function_at(e.addr).name for e in gdbtrace.trace_list(200)\n"
         "         if hasattr(e, 'addr') and sym.function_at(e.addr)}\n"
         "print('fonctions tracées', sorted(funcs))\n"
-        "assert 'core0_step' in funcs and 'core1_step' not in funcs\n"
+        # où en est cpu0 quand cpu1 atteint son breakpoint dépend de l'ordonnancement des deux
+        # CPU par QEMU (thread=single : tour à tour) : seulement des fonctions du cœur 0
+        "assert {f for f in funcs if 'core0' in f} and not {f for f in funcs if 'core1' in f}\n"
         "gdbtrace.core('cpu1')\n"                       # sa trace : flux 3 du même funnel
         "funcs1 = {sym.function_at(e.addr).name for e in gdbtrace.trace_list(200)\n"
         "          if hasattr(e, 'addr') and sym.function_at(e.addr)}\n"
         "print('fonctions tracées cpu1', sorted(funcs1))\n"
-        "assert 'core1_step' in funcs1 and 'core0_step' not in funcs1\n"
+        "assert 'core1_step' in funcs1 and not {f for f in funcs1 if 'core0' in f}\n"
         "assert gdbtrace.trace.core_ids == {'cpu1': 3}\n")
     out = subprocess.run([sys.executable, "-m", "gdbtrace", MC_ELF, "--machine", "mps2-an521", "--core", "cpu0",
                           "--core", "cpu1=2", "--etm-sim", "--batch", "--script", str(script)],

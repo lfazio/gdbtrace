@@ -404,3 +404,30 @@ def test_non_stop_threads_view(native_elf, tmp_path):
     finally:
         app.quit()
         gc.collect()
+
+
+def test_output_settled_before_exit():
+    """Sortie du programme natif avant l'événement « exited » : `_settle_tty` attend que le
+    pseudo-terminal reste vide (octets encore dans le tampon du tty compris) et qu'aucun
+    octet lu ne soit en cours de livraison. Un fils écrit puis se termine, 200 fois."""
+    import tty
+    s = Session()
+    master, slave = os.openpty()
+    tty.setraw(slave)
+    s._pty = (master, slave, os.ttyname(slave))
+    s._tty_stop.clear()
+    import threading
+    s._tty_thread = threading.Thread(target=s._read_tty, args=(master,), daemon=True)
+    s._tty_thread.start()
+    got = []
+    s.on_event(lambda kind, data: got.append(data["text"]) if kind == "output" else None)
+    try:
+        for i in range(200):
+            subprocess.run(["printf", f"fin {i}\n"], stdout=slave, check=True)
+            s._settle_tty()
+            assert "".join(got).endswith(f"fin {i}\n"), (i, "".join(got)[-40:])
+    finally:
+        s._tty_stop.set()
+        s._tty_thread.join(timeout=1)
+        os.close(master)
+        os.close(slave)

@@ -151,7 +151,9 @@ mais avec son firmware de test.
   `needs_load=False`), `OpenOcdTarget`, `StLinkTarget`, `RemoteTarget` (+ `--tcl` optionnel), et
   `NativeTarget` (`target.native`) : programme de l'hôte exécuté par gdb lui-même
   (`-exec-run --start`, arrêt à `main`), dans son propre pseudo-terminal (sinon il partage
-  les tubes MI de gdb), état `exited` à sa fin, `restart()`. `live_memory()` fournit le canal
+  les tubes MI de gdb), état `exited` à sa fin, `restart()` ; sa sortie est lue et livrée sous
+  `_tty_lock`, et `_settle_tty` attend 30 ms sans rien en attente avant « exited » (octets
+  encore dans le tampon du tty). `live_memory()` fournit le canal
   mémoire latéral (natif : `/proc/<pid>/mem`), ou `None`. `attach_pid` (`--pid`) :
   `-target-attach`, pas de relance, détaché à la déconnexion. `NativeRemoteTarget` (programme
   natif derrière gdbserver) : ne jamais sonder le port (gdbserver garde la sonde comme client) ;
@@ -234,7 +236,11 @@ mais avec son firmware de test.
   désynchronisation ; noms de capstone `ip`/`fp`/`sb`/`sl`
   ramenés à r12/r11/r9/r10 ; inconnu propagé depuis les lectures de périphérique ou hors
   instantané ; une désynchronisation (Unicorn ailleurs que la trace sans inconnu en cause)
-  rend les registres inconnus. Vue `replay` (Retour arrière), « Retour ici » de la vue Trace,
+  rend les registres inconnus. Pas par ligne (`line_move`, avant et arrière) : seules les
+  positions de profondeur d'exception ≤ celle du départ comptent (`exception_depths`) — un
+  gestionnaire pris pendant la ligne est enjambé, depuis un gestionnaire on sort vers le code
+  interrompu ; une entrée enchaînée (`ExcEntry.tailchain`) remplace l'exception du sommet de
+  la pile (`walk_stack`). Vue `replay` (Retour arrière), « Retour ici » de la vue Trace,
   outils MCP `replay_*`. Validé contre QEMU pas à pas (`tests/test_replay.py`).
 - RISC-V (`core/arch.py`, jalon 27, QEMU seulement) : architecture lue dans l'ELF
   (`Session.arch` / `riscv`, `App.riscv`, `TraceManager.arch`) ; un ELF RISC-V n'est pas un
@@ -592,7 +598,10 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   `Session._watch_trap` (DFSR.DWTTRAP, valeur, condition) ; l'interruption d'un `halt()`
   doublée par un breakpoint est appliquée après la reprise suivante → absorbée
   (`_stale_interrupt`). Lectures en marche à ~2 ms : aucun parcours des listes FreeRTOS n'est
-  cohérent → état de chaque tâche lu dans son TCB (`freertos._collect_tcbs`).
+  cohérent → état de chaque tâche lu dans son TCB (`freertos._collect_tcbs`). La tâche
+  courante peut n'être dans aucune liste (SysTick qui interrompt `vTaskDelay` entre
+  `uxListRemove` et `vListInsert`, ordonnanceur suspendu) : gardée par `pxCurrentTCB`,
+  son élément d'état vérifié (`pvOwner`), dans les deux collectes.
 - OpenOCD 0.12 recopie dans son journal (stderr, et console gdb cible en marche) le
   résultat de chaque commande TCL : passer par `OpenOcdTcl.query()`, jamais `command()`,
   pour tout ce qui renvoie des données. Le stderr des serveurs doit rester drainé

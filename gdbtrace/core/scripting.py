@@ -161,23 +161,8 @@ class ReplayAPI:
         etm = self._mgr().tm.etm
         return etm.last(etm.history.maxlen or len(etm.history)) if etm is not None else []
 
-    def _event(self, pos: int):
-        first, last = self._mgr().bounds()
-        if not first <= pos < last:
-            return None
-        return self._hist()[pos - first]
-
     def _current(self) -> int:
         return self._mgr().bounds()[1] if self.pos is None else self.pos
-
-    def _line(self, pos: int):
-        from ..trace.etm.qemu_log import Step
-        e = self._event(pos)
-        sym = self._api._symbols()
-        if not isinstance(e, Step) or sym is None:
-            return None
-        le = sym.line_at(e.addr)
-        return (le.file, le.line) if le else None
 
     def _steps(self, start: int, direction: int):
         """Positions des instructions (Step) à partir de `start` exclu, dans un sens."""
@@ -227,26 +212,22 @@ class ReplayAPI:
 
     def _move(self, n: int, line: bool, direction: int, quiet: bool) -> dict:
         pos = self._current()
+        if line:                                  # gestionnaires d'exception enjambés
+            from ..trace.etm.qemu_log import Step
+            from ..trace.replay import line_move
+            first, last = self._mgr().bounds()
+            hist, sym = self._hist(), self._api._symbols()
+
+            def line_of(p: int):                  # l'historique lu une fois, pas par position
+                e = hist[p - first] if first <= p < last else None
+                if not isinstance(e, Step) or sym is None:
+                    return None
+                le = sym.line_at(e.addr)
+                return (le.file, le.line) if le else None
+            pos = line_move(hist, first, last, pos, n, direction, line_of)
+            return self._goto_pos(pos, quiet)
         for _ in range(max(1, n)):
-            if not line:
-                pos = next(self._steps(pos, direction), pos if direction < 0 else self._mgr().bounds()[1])
-                continue
-            here = self._line(pos)
-            nxt = pos
-            for p in self._steps(pos, direction):
-                ln = self._line(p)
-                if ln is not None and ln != here:
-                    nxt = p
-                    break
-            else:
-                nxt = pos if direction < 0 else self._mgr().bounds()[1]
-            if direction < 0 and nxt != pos:      # au début de cette ligne
-                target = self._line(nxt)
-                for p in self._steps(nxt, -1):
-                    if self._line(p) != target:
-                        break
-                    nxt = p
-            pos = nxt
+            pos = next(self._steps(pos, direction), pos if direction < 0 else self._mgr().bounds()[1])
         return self._goto_pos(pos, quiet)
 
     def out(self, quiet: bool = False) -> dict:

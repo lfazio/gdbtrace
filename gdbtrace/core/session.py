@@ -238,6 +238,11 @@ class Session:
         # bannière « Breakpoint N, … » d'un arrêt d'action est jetée, le reste livré à l'arrêt
         self._held: list[str] = []
         self._pty: tuple[int, int, str] | None = None   # programme natif : (maître, esclave, nom)
+        #: lecture et livraison de sa sortie sous ce verrou (rien de lu sans être livré) ;
+        #: fil lecteur arrêté puis attendu avant de fermer les descripteurs
+        self._tty_lock = threading.Lock()
+        self._tty_stop = threading.Event()
+        self._tty_thread: threading.Thread | None = None
 
     # ------------------------------------------------------------------ événements
     # ------------------------------------------------------------------ non-stop
@@ -613,6 +618,10 @@ class Session:
             if self.target:
                 self.target.stop()
             if self._pty is not None:
+                self._tty_stop.set()                 # pas de lecture d'un descripteur réutilisé
+                if self._tty_thread is not None:
+                    self._tty_thread.join(timeout=1)
+                self._tty_thread = None
                 for fd in self._pty[:2]:
                     try:
                         os.close(fd)
@@ -887,38 +896,59 @@ class Session:
             master, slave = os.openpty()
             tty.setraw(slave)                    # ni écho ni « \r\n »
             self._pty = (master, slave, os.ttyname(slave))
-            threading.Thread(target=self._read_tty, args=(master,), name="inferior-tty",
-                             daemon=True).start()
+            self._tty_stop.clear()
+            self._tty_thread = threading.Thread(target=self._read_tty, args=(master,),
+                                                name="inferior-tty", daemon=True)
+            self._tty_thread.start()
         self.gdb.command(f'-inferior-tty-set "{self._pty[2]}"')
 
     def _read_tty(self, fd: int) -> None:
-        while True:
+        """Fil lecteur de la sortie du programme natif : attend des octets (select, pour
+        s'arrêter avant la fermeture du descripteur), puis les lit et les livre sous
+        `_tty_lock` : `_settle_tty` ne voit jamais des octets lus mais pas encore livrés."""
+        import select
+        while not self._tty_stop.is_set():
             try:
-                data = os.read(fd, 4096)
-            except OSError:
+                ready, _w, _x = select.select([fd], [], [], 0.05)
+            except (OSError, ValueError):
                 return
-            if not data:
-                return
-            self._tty_reading = True
-            try:
+            if not ready:
+                continue
+            with self._tty_lock:
+                try:
+                    data = os.read(fd, 4096)
+                except OSError:
+                    return
+                if not data:
+                    return
                 self._emit("output", {"stream": "target", "text": data.decode(errors="replace")})
-            finally:
-                self._tty_reading = False
 
-    def _settle_tty(self, timeout: float = 0.3) -> None:
+    def _settle_tty(self, timeout: float = 0.5, quiet: float = 0.03) -> None:
         """Programme terminé : ce qu'il a écrit avant sa fin attend peut-être encore dans le
-        pseudo-terminal ; on laisse le fil lecteur le livrer (au plus `timeout`) pour que la
-        sortie précède l'événement « exited »."""
+        pseudo-terminal, ou dans le tampon du tty que le noyau pousse vers le maître un peu
+        plus tard ; on laisse le fil lecteur le livrer pour que la sortie précède l'événement
+        « exited » : rien en attente (vu sous `_tty_lock`) pendant `quiet` d'affilée, au plus
+        `timeout`."""
         if self._pty is None:
             return
         import select
+        fd = self._pty[0]
         end = time.monotonic() + timeout
-        while time.monotonic() < end:
-            try:
-                pending, _w, _x = select.select([self._pty[0]], [], [], 0)
-            except (OSError, ValueError):
+        calm = None
+        while True:
+            with self._tty_lock:
+                try:
+                    pending, _w, _x = select.select([fd], [], [], 0)
+                except (OSError, ValueError):
+                    return
+            now = time.monotonic()
+            if pending:
+                calm = None
+            elif calm is None:
+                calm = now
+            elif now - calm >= quiet:
                 return
-            if not pending and not getattr(self, "_tty_reading", False):
+            if now >= end:
                 return
             time.sleep(0.005)
 

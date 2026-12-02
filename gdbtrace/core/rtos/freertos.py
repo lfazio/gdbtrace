@@ -433,6 +433,13 @@ def _collect_lists(L, read, prev):
         raise Incoherent("TCB présent dans deux listes")
     if len(found) > MAX_TASKS:
         raise Incoherent("trop de tâches")
+    if current not in {a for a, _, _ in found}:
+        # la tâche courante passe d'une liste à l'autre (vTaskDelay, l'ordonnanceur suspendu,
+        # interrompue par un SysTick entre uxListRemove et vListInsert) : dans aucune liste,
+        # mais c'est bien elle qui tourne. Son élément d'état la désigne toujours (pvOwner).
+        if _u(mem.tcb(current), L.tcb_state + L.li_owner, L.ptr) != current:
+            raise Incoherent(f"tâche courante {current:#x} : TCB illisible")
+        found.append((current, "", "Running"))
     objects_raw = _objects_raw(mem) if L.registry is not None and L.q_size else []
     return current, found, mem.tcbs, objects_raw
 
@@ -453,7 +460,9 @@ def _collect_tcbs(L, read, prev):
         if _u(tcb, L.tcb_state + L.li_owner, L.ptr) != addr:
             raise Incoherent(f"TCB {addr:#x} : élément de liste sans propriétaire")
         where = lists.get(_u(tcb, L.tcb_state + L.li_container, L.ptr))
-        if where is None:                       # entre deux listes (changement en cours)
+        if where is None and addr == current:   # la tâche courante entre deux listes
+            where = ("", "Running")
+        elif where is None:                     # entre deux listes (changement en cours)
             raise Incoherent(f"TCB {addr:#x} hors des listes du noyau")
         found.append((addr, where[0], where[1]))
         tcbs[addr] = tcb

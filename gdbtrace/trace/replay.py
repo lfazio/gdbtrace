@@ -628,6 +628,11 @@ def walk_stack(events: list, image, symbols):
                 stack.append([f.name if f else f"{e.addr:#x}", None, None])
             prev = ins
         elif isinstance(e, ExcEntry):
+            if e.tailchain:                   # enchaînée : remplace l'exception qui finit
+                for j in range(len(stack) - 1, -1, -1):
+                    if stack[j][2] == "exc":
+                        del stack[j:]
+                        break
             stack.append([f"[{exception_name(e.number)}]", i, "exc"])
             prev = None
         elif isinstance(e, ExcReturn):
@@ -648,6 +653,62 @@ def call_stack(events: list, k: int, image, symbols) -> list[tuple[str, int | No
     for n, st in enumerate(walk_stack(events[:k], image, symbols)):
         stack = st
     return [(name, idx) for name, idx, _r in stack]
+
+
+def exception_depths(events: list) -> list[int]:
+    """Profondeur d'exception relative de chaque événement (celle de l'instruction exécutée) :
+    +1 à une entrée, -1 à un retour ; une entrée enchaînée remplace l'exception qui finit."""
+    depth, out = 0, []
+    for e in events:
+        if isinstance(e, ExcEntry):
+            if not e.tailchain:
+                depth += 1
+        elif isinstance(e, ExcReturn):
+            depth -= 1
+        out.append(depth)
+    return out
+
+
+def line_move(hist: list, first: int, last: int, pos: int, n: int, direction: int,
+              line_of) -> int:
+    """Position atteinte par `n` pas d'une ligne source (`direction` +1 ou -1) depuis `pos`
+    (positions absolues : `hist[p - first]` ; `last` = l'état réel) ; `line_of(p)` : (fichier,
+    ligne) de l'instruction en p, ou None. Comme un pas par ligne du débogueur, les
+    gestionnaires d'exception pris pendant la ligne sont enjambés : une position ne compte que
+    si sa profondeur d'exception est au plus celle du départ (depuis un gestionnaire, on en
+    sort vers le code interrompu). En arrière, la position rendue est le début de la ligne."""
+    depths = exception_depths(hist)
+
+    def depth(p: int) -> int:
+        return depths[p - first] if p < last else (depths[-1] if depths else 0)
+
+    def steps(start: int, d: int):
+        p = start + d
+        while first <= p < last:
+            if isinstance(hist[p - first], Step):
+                yield p
+            p += d
+
+    for _ in range(max(1, n)):
+        here, base = line_of(pos), depth(pos)
+        nxt = pos if direction < 0 else last
+        for p in steps(pos, direction):
+            if depth(p) > base:
+                continue
+            ln = line_of(p)
+            if ln is not None and ln != here:
+                nxt = p
+                break
+        if direction < 0 and nxt != pos:      # au début de cette ligne
+            target, level = line_of(nxt), depth(nxt)
+            for p in steps(nxt, -1):
+                if depth(p) > level:
+                    continue
+                if line_of(p) != target:
+                    break
+                nxt = p
+        pos = nxt
+    return pos
 
 
 def return_position(events: list, k: int, image, symbols) -> int | None:

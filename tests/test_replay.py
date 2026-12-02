@@ -228,6 +228,46 @@ def test_without_unicorn_position_only(elf):
     assert os.path.exists(elf)
 
 
+def test_line_steps_skip_asynchronous_handlers():
+    """Pas par ligne (avant, arrière) : un SysTick pris entre `bl update_sensor` et la première
+    instruction appelée est enjambé ; depuis le gestionnaire, on en sort vers le code
+    interrompu. Positions absolues (première : 1000), comme celles de ReplayManager."""
+    from gdbtrace.trace.etm.qemu_log import ExcReturn
+    lines = {0x10: 40, 0x12: 41, 0x14: 41, 0x80: 91, 0x82: 92, 0x40: 44, 0x42: 44, 0x44: 45}
+    hist = [Step(0x10), Step(0x12), Step(0x14),                    # main ; 0x14 : bl
+            ExcEntry(15, 0x80), Step(0x80), Step(0x82), ExcReturn(),
+            Step(0x40), Step(0x42), Step(0x44)]                     # update_sensor
+    first, last = 1000, 1000 + len(hist)
+    assert rp.exception_depths(hist) == [0, 0, 0, 1, 1, 1, 0, 0, 0, 0]
+
+    def line_of(p):
+        e = hist[p - first] if first <= p < last else None
+        return ("main.c", lines[e.addr]) if isinstance(e, Step) else None
+
+    def move(pos, d, n=1):
+        return rp.line_move(hist, first, last, pos, n, d, line_of)
+
+    assert move(1007, -1) == 1001          # début de la ligne d'appel, pas le gestionnaire
+    assert move(1008, -1) == 1001
+    assert move(1009, -1) == 1007 and move(1009, -1, n=2) == 1001
+    assert move(1001, +1) == 1007          # l'appel, sans entrer dans le SysTick
+    assert move(1004, +1) == 1005          # dans le gestionnaire : ligne suivante
+    assert move(1005, +1) == 1007          # sa fin : retour au code interrompu
+    assert move(1004, -1) == 1001          # sa première ligne : la ligne interrompue
+    assert move(1009, +1) == last          # plus rien : l'état réel
+    assert move(1000, -1) == 1000          # début de la trace gardée
+
+
+def test_tailchain_leaves_no_stale_frame():
+    """SysTick puis PendSV enchaîné (sans retour entre les deux), puis retour : la pile
+    reconstituée est revenue au code interrompu, sans [SysTick] périmé."""
+    from gdbtrace.trace.etm.qemu_log import ExcReturn
+    events = [Step(0x100), ExcEntry(15, 0x200), Step(0x200), ExcEntry(14, 0x300, tailchain=True),
+              Step(0x300), ExcReturn(), Step(0x102)]
+    assert [n for n, _i in rp.call_stack(events, 5, None, None)] == ["0x100", "[PendSV]"]
+    assert [n for n, _i in rp.call_stack(events, 7, None, None)] == ["0x100"]
+
+
 @needs_qemu
 def test_batch_api_and_mcp_tools(elf, tmp_path):
     """--replay en batch : positions de Trace.List, pas en arrière et en avant (instruction,
