@@ -606,6 +606,12 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   résultat de chaque commande TCL : passer par `OpenOcdTcl.query()`, jamais `command()`,
   pour tout ce qui renvoie des données. Le stderr des serveurs doit rester drainé
   (`TargetServer._drain`) : un tube plein bloque OpenOCD entier.
-- Tests GUI : fermer chaque `App` avec `close_app()` (`gc.collect()` dans le thread
-  principal), sinon des `Variable.__del__` bloquent des threads de travail
-  (« main thread is not in main loop »).
+- Tests GUI : fermer chaque `App` avec `close_app()`. Les tests font tourner Tk par
+  `update()`, jamais `mainloop()` : un appel Tcl depuis un autre fil y attend une seconde
+  puis échoue (« main thread is not in main loop »). Le ramasse-miettes se déclenchant dans
+  n'importe quel fil (conversion QEMU, décodage SWO, lecture d'un SVD), `tests/conftest.py`
+  rend muets hors du thread principal les `__del__` de `Variable`, `Image` et `Font`, et
+  ramasse les objets à la fin de chaque test (`_collect_tk_garbage`) et de chaque session
+  GUI sur carte (`boards.run_gui`). Un rappel de `trace_add` est une commande Tcl qui retient
+  la vue (cycle invisible du ramasse-miettes) : `View.destroy` retire les traces de ses
+  variables.

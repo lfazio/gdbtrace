@@ -73,6 +73,16 @@ class View(ttk.Frame):
 
     def destroy(self) -> None:
         self.app.views.forget(self)
+        # le rappel d'un `trace_add` est une commande Tcl qui tient la vue, et la vue tient la
+        # variable : un cycle que le ramasse-miettes ne voit pas (vue détruite jamais libérée,
+        # ou libérée au hasard dans un fil de travail)
+        for var in list(vars(self).values()):
+            if isinstance(var, tk.Variable):
+                try:
+                    for modes, cb in var.trace_info():
+                        var.trace_remove(modes, cb)
+                except tk.TclError:
+                    pass
         super().destroy()
 
     # ---- utilitaires

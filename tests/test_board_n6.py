@@ -70,7 +70,17 @@ def run(request, tmp_path_factory):
                                              "compteurs": boards.counters_passes(app),
                                              "systeme": boards.system_passes(app),
                                              "caches": boards.cache_passes(app),
-                                             "flash": n6_external_flash(app)})
+                                             "flash": n6_external_flash(app),
+                                             "horodatages": timestamp_rows(app)})
+
+
+def timestamp_rows(app) -> int:
+    """Lignes « horodatage » de Trace.List dans toute la trace décodée (la fenêtre de la vue,
+    2000 lignes, peut tomber entre deux synchros : horodatage aux synchros seulement)."""
+    from gdbtrace.trace.etm.listing import listing_rows
+    etm = app.trace.etm
+    rows = listing_rows(etm.last(len(etm.history)), etm.image, app.symbols)
+    return sum(r.kind == "horodatage" for r in rows)
 
 
 def view(run, phase, kind):
@@ -220,8 +230,10 @@ def test_cycle_accurate_timing_and_timestamps(run):
     """Durées mesurées par l'ETM (paquets Cycle Count), horodatages dans Trace.List."""
     timing = " ".join(str(v) for v in view(run, "apres", "timing").values() if isinstance(v, str))
     assert "mesuré" in timing, timing[:300]
+    assert run["extra"]["horodatages"] > 0, run["extra"]["horodatages"]
+    # la fenêtre de la vue peut finir dans une boucle sans synchro : son libellé, s'il y en a
     labels = [r["values"][1] for r in view(run, "apres", "trace")["listing"]]
-    assert any(lb.startswith("── horodatage ") for lb in labels)
+    assert all(lb.startswith("── horodatage ") for lb in labels if "horodatage" in lb), labels
 
 
 FILTER_SCRIPT = r'''

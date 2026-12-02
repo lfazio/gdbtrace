@@ -524,6 +524,10 @@ def run_gui(argv: list[str], name: str, ready, cleanup=None, extra=None) -> dict
         main(argv)
     finally:
         appmod.App.mainloop = mainloop
+        # l'App détruite, ramassée ici (thread principal) : pas dans un fil de travail de la
+        # session suivante (décodage SWO bloqué par les `__del__` de ses objets tkinter)
+        import gc
+        gc.collect()
     artifacts = os.path.join(ROOT, "tests", "artifacts")
     os.makedirs(artifacts, exist_ok=True)
     with open(os.path.join(artifacts, f"board-{name}.json"), "w") as fh:

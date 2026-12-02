@@ -1,6 +1,10 @@
+import gc
 import os
 import shutil
 import subprocess
+import threading
+import tkinter
+import tkinter.font
 
 import pytest
 
@@ -11,6 +15,34 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FW = os.path.join(ROOT, "examples", "firmware")
 ELF = os.path.join(FW, "demo.elf")
 SVD = os.path.join(ROOT, "examples", "svd", "mps2-an385.svd")
+
+
+def _main_thread_only(cls) -> None:
+    """Les tests font tourner Tk par `update()`, jamais par `mainloop()` : un appel Tcl depuis
+    un autre fil y attend jusqu'à une seconde un mainloop qui ne vient pas, puis échoue. Or le
+    ramasse-miettes se déclenche dans n'importe quel fil (conversion du journal QEMU, décodage
+    SWO, lecture d'un SVD) : chaque `__del__` d'un objet tkinter d'une vue ou d'une App
+    détruite y coûtait une seconde, et ce fil restait bloqué des secondes, voire toute une
+    session sur carte. Hors du thread principal, l'objet Tcl est laissé à l'interpréteur."""
+    original = cls.__del__
+
+    def __del__(self):
+        if threading.current_thread() is threading.main_thread():
+            original(self)
+    cls.__del__ = __del__
+
+
+for _cls in (tkinter.Variable, tkinter.Image, tkinter.font.Font):
+    _main_thread_only(_cls)
+
+
+@pytest.fixture(autouse=True)
+def _collect_tk_garbage():
+    """Ramasse-miettes dans le thread principal à la fin de chaque test, ses variables locales
+    libérées (une App fermée par `close_app` y est encore tenue par le test) : ses objets
+    tkinter y sont rendus à Tcl."""
+    yield
+    gc.collect()
 
 
 def source_line(text: str, file: str = "main.c") -> int:

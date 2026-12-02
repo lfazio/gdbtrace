@@ -193,7 +193,9 @@ class ConfigEditor(tk.Toplevel):
             if sel:
                 self.vars[("cible", "device")].set(shown[sel[0]].name)
             top.destroy()
-        filt.trace_add("write", fill)
+        traced = filt.trace_add("write", fill)
+        # rappel de trace : commande Tcl qui retiendrait la fenêtre fermée (et l'App)
+        top.bind("<Destroy>", lambda e: e.widget is top and filt.trace_remove("write", traced))
         lb.bind("<Double-1>", pick)
         ttk.Button(top, text="Choisir", command=pick).pack(pady=4)
         fill()
