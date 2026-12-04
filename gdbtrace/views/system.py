@@ -294,12 +294,7 @@ class SystemView(View):
         t.delete(*t.get_children())
         if st is None:
             return
-        note = getattr(self.app.api, "_caches", None)
-        extra = f"\n{note.last_note}" if note is not None and note.last_note else ""
-        clean = (note is not None and note.clean_on_stop and st.enabled.get("D"))
-        if clean:
-            extra += "\nD-cache nettoyé à chaque arrêt (--no-dcache-clean pour s'en passer)"
-        self.cache_info.configure(text=st.summary() + extra)
+        self.cache_info.configure(text=st.summary())
         for kind, g in st.caches.items():
             t.insert("", "end", text=f"cache {kind} ({g.size // 1024} Ko)",
                      values=(g.ways, g.sets, f"{g.line} o", g.policies(),

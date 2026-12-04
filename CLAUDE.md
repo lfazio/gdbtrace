@@ -265,13 +265,12 @@ mais avec son firmware de test.
   MPU_RNR), CCR ; maintenance (ICIALLU, DC*SW par set/voie, DC*MVAC par ligne). Mesuré sur la
   F746 (OpenOCD) et la N6 (ST-LINK) : la sonde **voit** le D-cache (ligne sale lue juste ; jetée
   sans nettoyage, la RAM montre une autre valeur) et ses écritures arrivent en mémoire ; l'I-cache,
-  lui, n'est pas cohérent. Par précaution, `CacheController` (posé par `ScriptAPI`) nettoie le D-cache à
-  chaque arrêt visible (`Session.add_stop_hook` / `run_stop_hooks` : `wait_stopped`, l'App
-  avant ses vues, le DAP), nettoie et invalide les lignes visées avant une écriture du
-  débogueur (`add_write_hook`), invalide à la reprise les lignes écrites par gdb lui-même
-  (`=memory-changed` → `Session.changed_ranges`) et l'I-cache ; `--no-dcache-clean` (clé
-  `cible.nettoyer-cache`). Écritures groupées par le port TCL d'OpenOCD ; sans lui, au-delà de
-  512 opérations, le nettoyage à l'arrêt est sauté et dit. Lignes : M55 seulement (DCADCLR /
+  lui, n'est pas cohérent. Rien n'est donc nettoyé à l'arrêt ; `CacheController` (posé par
+  `ScriptAPI`) nettoie et invalide les lignes visées avant une écriture du débogueur
+  (`Session.add_write_hook`), et à la reprise les lignes écrites par gdb lui-même
+  (`=memory-changed` → `Session.changed_ranges` ; invalidées seulement si tout le D-cache a été
+  nettoyé pendant l'arrêt), puis invalide l'I-cache. Écritures de maintenance groupées par le
+  port TCL d'OpenOCD, sinon une par une par gdb. Lignes : M55 seulement (DCADCLR /
   DCADCRR…, TRM r0p2 §4.11). Firmwares F746 / N6 : caches actifs, données hors cache (DTCM ;
   RAM de la N6 en écriture immédiate par la MPU), `cache_probe` réécrite à chaque tick en
   écriture différée (`examples/common/gdbtrace_cache.c`, `boards.cache_passes`). Caches actifs,
@@ -285,7 +284,8 @@ mais avec son firmware de test.
   des seuls champs sûrs (`Field.safe`), jamais RDP, rien hors du niveau 0, ni SPRMOD (PCROP) ni
   la double banque ; `confirm=True` ; chargement par OBL_LAUNCH (F0, G0) ou reset (F4, F7),
   relu et comparé. N6 : OTP du BSEC, dit. Sur carte : lecture, écriture d'un champ inoffensif
-  seulement avec `GDBTRACE_OB_WRITE=1` (`boards.option_bytes_passes`).
+  seulement avec `GDBTRACE_OB_WRITE=1` (`boards.option_bytes_passes` : remis même en cas
+  d'échec ; passé sur la F446 et la F746).
 - Puces (jalon 22) :
   - Tables ROM CoreSight (`trace/coresight.py`, `TraceManager.discover` à la connexion, chemins
     GUI et batch) : composants nommés par DEVARCH, pièce ARM (JEP106 0x23B) ou DEVTYPE ;
@@ -365,7 +365,10 @@ GUI (aussi utilisé en batch ; `post` rappelle dans le bon thread).
   formaté, l'ID 1 va à l'ITM et l'ID 2 à l'ETM. Le TPIU d'un M4 n'émet sa synchro complète
   qu'au démarrage et à l'arrêt : sans elle (capture connectée après, octets perdus), le
   déformateur cherche l'alignement dans les données (ID de flux, puis erreurs ITM de chaque
-  décalage, `TraceSession._itm_errors`) ; rien ne se distingue : il attend.
+  décalage, `TraceSession._itm_errors`), fenêtre par fenêtre de 64 trames : une synchro complète
+  ne compte que dans la fenêtre jugée, pour que le résultat ne dépende pas du découpage des
+  octets reçus (une capture relue par gros morceaux doit redonner la trace vue en direct) ;
+  rien ne se distingue : quatre fenêtres parcourues à la recherche de la synchro seule.
 - Débit : un SWO saturé (2 Mbit/s, ETM-M7) arrive plus vite que le Python ne décode l'ETM.
   `TcpSwoSource` lit la socket dans un fil et décode dans un autre (sinon OpenOCD, monothread,
   se bloque en écrivant : lectures en direct en échec, SWO perdu, ITM corrompu) ; l'ETM a son

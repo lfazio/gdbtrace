@@ -18,6 +18,14 @@ et `scorer`, l'alignement est alors retrouvé dans les données : chaque décala
 essayé sur SEARCH_FRAMES trames ; un ID de flux inattendu l'élimine (ce qui écarte les
 décalages impairs), et `scorer(morceaux)` (erreurs du décodage ITM) départage les décalages
 pairs, qui ne se distinguent que par l'octet pris pour l'octet auxiliaire.
+
+La décision ne dépend pas du découpage des octets reçus (lectures TCP en direct, gros
+morceaux d'une relecture) : fenêtre par fenêtre de SEARCH_FRAMES trames depuis le début du
+tampon, une synchro complète dans la fenêtre est prise, sinon le décalage jugé sur elle ; rien
+ne se distingue (pas assez d'ITM) : SKIP_WINDOWS fenêtres sont parcourues à la recherche de la
+synchro seule, puis une nouvelle fenêtre est jugée. Une synchro cherchée dans tout ce qui est
+arrivé passait avant un alignement que des morceaux plus petits auraient déjà trouvé, et jetait
+les trames d'avant : une capture relue ne redonnait pas la trace vue en direct.
 """
 from __future__ import annotations
 
@@ -25,9 +33,13 @@ FULL_SYNC = b"\xff\xff\xff\x7f"
 HALF_SYNC = b"\xff\x7f"
 FRAME = 16
 SEARCH_FRAMES = 64
+#: fenêtres parcourues (synchro seule) après une fenêtre où rien ne se distingue
+SKIP_WINDOWS = 4
 
 
 class TpiuDeformatter:
+    _skip = 0                       # octets à parcourir (synchro seule) avant de juger à nouveau
+
     def __init__(self, aligned: bool = False, ids=None, scorer=None):
         self.buf = bytearray()
         self.aligned = aligned        # trames alignées, sans synchro (mémoire d'un TMC)
@@ -40,11 +52,9 @@ class TpiuDeformatter:
         self.realigned = 0          # alignements retrouvés dans les données
 
     def _find_alignment(self) -> int | None:
-        """Décalage des trames dans `buf`, sans synchro ; None : pas encore assez de données,
-        ou rien ne se distingue (attendre la suite)."""
+        """Décalage des trames dans la fenêtre au début de `buf` (assez de données : voir
+        `_resync`), sans synchro ; None : rien ne se distingue."""
         n = SEARCH_FRAMES * FRAME
-        if len(self.buf) < n + FRAME:
-            return None
         scored = []
         for off in range(FRAME):
             chunks = TpiuDeformatter(aligned=True).feed(bytes(self.buf[off:off + n]))
@@ -61,24 +71,15 @@ class TpiuDeformatter:
         self.buf += data
         out: list[tuple[int, bytearray]] = []
         if not self.synced:
-            k = self.buf.find(FULL_SYNC)
-            if k >= 0:
+            if self.ids is None:
+                k = self.buf.find(FULL_SYNC)
+                if k < 0:
+                    del self.buf[:max(0, len(self.buf) - 3)]
+                    return []
                 del self.buf[:k + 4]
                 self.synced = True
-            elif self.ids is None:
-                del self.buf[:max(0, len(self.buf) - 3)]
+            elif not self._resync():
                 return []
-            else:
-                off = self._find_alignment()
-                if off is None:                  # on garde quatre fenêtres au plus
-                    excess = len(self.buf) - 4 * SEARCH_FRAMES * FRAME
-                    if excess > 0:
-                        del self.buf[:excess]
-                    return []
-                del self.buf[:off]
-                self.synced = True
-                self.realigned += 1
-                self.stream = 0             # flux de la première trame inconnu avant son ID
         while True:
             if not self.aligned and self.buf[:4] == FULL_SYNC:
                 del self.buf[:4]
@@ -92,6 +93,44 @@ class TpiuDeformatter:
             del self.buf[:FRAME]
             self.frames += 1
         return [(sid, bytes(d)) for sid, d in out if sid not in (0, 0x7F)]
+
+    def _resync(self) -> bool:
+        """Alignement retrouvé fenêtre par fenêtre (SEARCH_FRAMES trames, plus une) depuis le
+        début du tampon : synchro complète dans la fenêtre, sinon décalage jugé dans les
+        données ; rien ne se distingue : SKIP_WINDOWS fenêtres parcourues à la recherche de la
+        synchro seule (le juge coûte seize décodages d'essai), puis une nouvelle fenêtre.
+        False : pas assez d'octets, attendre la suite."""
+        n = SEARCH_FRAMES * FRAME
+        while True:
+            if self._skip:
+                k = self.buf.find(FULL_SYNC, 0, self._skip + 3)
+                if k >= 0:
+                    del self.buf[:k + 4]
+                    self._skip = 0
+                    self.synced = True
+                    return True
+                if len(self.buf) < self._skip + 3:
+                    done = max(0, len(self.buf) - 3)
+                    del self.buf[:done]
+                    self._skip -= done
+                    return False
+                del self.buf[:self._skip]
+                self._skip = 0
+            k = self.buf.find(FULL_SYNC, 0, n + FRAME)
+            if k >= 0:
+                del self.buf[:k + 4]
+                self.synced = True
+                return True
+            if len(self.buf) < n + FRAME:
+                return False
+            off = self._find_alignment()
+            if off is not None:
+                del self.buf[:off]
+                self.synced = True
+                self.realigned += 1
+                self.stream = 0             # flux de la première trame inconnu avant son ID
+                return True
+            self._skip = SKIP_WINDOWS * n   # rien ne se distingue : on parcourt plus loin
 
     def _emit(self, out: list, byte: int) -> None:
         if out and out[-1][0] == self.stream:

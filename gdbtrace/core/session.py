@@ -191,11 +191,7 @@ class Session:
         self._stopped = threading.Event()
         self._listeners: list[EventFn] = []
         self._resume_hooks: list[Callable[[], None]] = []
-        #: hooks d'arrêt (une fois par arrêt visible, avant les lectures : cohérence des caches)
-        #: et d'écriture (avant chaque écriture mémoire du débogueur)
-        self._stop_hooks: list[Callable[[], None]] = []
-        self._stop_hooked = -1
-        self._stop_hook_lock = threading.Lock()
+        #: hooks d'écriture (avant chaque écriture mémoire du débogueur : cohérence des caches)
         self._write_hooks: list[Callable[[int, int], None]] = []
         #: plages écrites par gdb lui-même (`=memory-changed` : set var, Watch…) depuis la
         #: dernière reprise
@@ -335,26 +331,6 @@ class Session:
             self._resume_hooks.insert(0, fn)
         else:
             self._resume_hooks.append(fn)
-
-    def add_stop_hook(self, fn: Callable[[], None]) -> None:
-        """fn() est appelée une fois par arrêt visible, avant que les vues ou un script ne
-        lisent la cible (`run_stop_hooks` : `wait_stopped`, puis l'App avant ses vues) ; dans le
-        thread de l'appelant, jamais dans le thread lecteur. Ex. : nettoyer le D-cache."""
-        self._stop_hooks.append(fn)
-
-    def run_stop_hooks(self) -> None:
-        """Hooks d'arrêt, une seule fois pour l'arrêt courant (cible arrêtée)."""
-        if not self._stop_hooks or self.state != "stopped":
-            return
-        with self._stop_hook_lock:
-            if self._stop_hooked == self.stop_count:
-                return
-            self._stop_hooked = self.stop_count
-            for fn in list(self._stop_hooks):
-                try:
-                    fn()
-                except Exception:  # noqa: BLE001 - un hook en échec n'empêche pas de lire
-                    pass
 
     def add_write_hook(self, fn: Callable[[int, int], None]) -> None:
         """fn(adresse, taille) est appelée avant chaque écriture mémoire du débogueur
@@ -1316,7 +1292,6 @@ class Session:
         if not self._stopped.wait(timeout):
             raise TimeoutError("la cible ne s'est pas arrêtée")
         self.select_focus()
-        self.run_stop_hooks()
         return self.stop_reason
 
     # ------------------------------------------------------------------ breakpoints

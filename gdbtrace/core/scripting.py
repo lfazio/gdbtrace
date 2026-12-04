@@ -405,10 +405,9 @@ class ScriptAPI:
             tally=lambda: self.trace.counter_tally if self.trace is not None else None,
             capturing=lambda: bool(self.trace is not None and self.trace.active))
         session.add_resume_hook(self._counters.start)
-        #: CACHE : caches L1 (M7, M55) ; cohérence de la sonde à chaque arrêt, écriture, reprise
+        #: CACHE : caches L1 (M7, M55) ; cohérence de la sonde à l'écriture et à la reprise
         from .caches import CacheController
         self._caches = CacheController(session, live=lambda: self.live)
-        session.add_stop_hook(self._caches.on_stop)
         session.add_write_hook(self._caches.before_write)
         session.add_resume_hook(self._caches.before_resume)
         session.on_event(lambda kind, data: self._caches.invalidate()
@@ -770,8 +769,6 @@ class ScriptAPI:
             for kind, g in st.caches.items():
                 print(f"  {kind} : {g.describe()}, {g.policies()}, "
                       f"{'actif' if st.enabled[kind] else 'inactif'}")
-            if self._caches.last_note:
-                print(f"  note : {self._caches.last_note}")
         return st
 
     def cache_clean(self, invalidate: bool = False, addr: int | str | None = None, size: int = 0) -> int:

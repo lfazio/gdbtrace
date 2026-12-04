@@ -1,6 +1,6 @@
 """Caches L1 des Cortex-M7 et M55 (core/caches.py) : géométrie (CLIDR, CCSIDR par CSSELR),
 opérations de maintenance (set/voie, par adresse), lignes du M55 (accès direct à ses RAM,
-TRM r0p2 §4.11), cohérence de la sonde (nettoyage à l'arrêt, avant une écriture, à la reprise).
+TRM r0p2 §4.11), cohérence de la sonde (avant une écriture, à la reprise).
 
 QEMU n'émule pas les caches (CLIDR lu à 0) : la géométrie, les lignes et les séquences de
 maintenance sont éprouvées sur des registres simulés ; QEMU (M7 mps2-an500, M55 mps3-an547)
@@ -140,14 +140,14 @@ class FakeTcl:
         return "OK"
 
 
-def test_coherence_at_stop_write_and_resume():
+def test_coherence_write_and_resume():
+    """La sonde voit le D-cache (mesuré sur la F746 et la N6) : rien n'est écrit à l'arrêt.
+    Écriture du débogueur : lignes nettoyées et invalidées avant ; reprise : lignes écrites par
+    gdb nettoyées et invalidées (seulement invalidées si tout le cache vient d'être nettoyé),
+    I-cache invalidé."""
     scb = FakeScb(0xC27, M7_F746)
     s = FakeSession(scb)
     cc = C.CacheController(s)
-    cc.on_stop()                                         # D actif : nettoyé par set/voie
-    cleans = [v for a, v in scb.writes if a == C.DCCSW]
-    assert len(cleans) == 128 and cc.cleaned_stop == 1
-    scb.writes.clear()
     cc.before_write(0x2001001E, 4)                       # écriture de la sonde : deux lignes
     assert [(a, v) for a, v in scb.writes if a == C.DCCIMVAC] == [(C.DCCIMVAC, 0x20010000),
                                                                   (C.DCCIMVAC, 0x20010020)]
@@ -156,42 +156,34 @@ def test_coherence_at_stop_write_and_resume():
     assert not scb.writes
     s.changed_ranges.append((0x20010040, 4))             # écrit par gdb (set var)
     cc.before_resume()
-    assert (C.DCIMVAC, 0x20010040) in scb.writes and scb.writes[-1] == (C.ICIALLU, 0)
+    assert (C.DCCIMVAC, 0x20010040) in scb.writes and scb.writes[-1] == (C.ICIALLU, 0)
+    assert not [a for a, _ in scb.writes if a in (C.DCCSW, C.DCIMVAC)]
     assert not s.changed_ranges
-    # sans nettoyage à l'arrêt, ou D-cache inactif : rien d'écrit à l'arrêt
-    scb.writes.clear()
-    cc.clean_on_stop = False
+    # tout le D-cache nettoyé pendant cet arrêt : les lignes sont propres, invalidées seulement
     s.stop_count = 2
-    cc.on_stop()
-    assert not [a for a, _ in scb.writes if a == C.DCCSW]
+    assert cc.clean_d() == 128 and cc.cleaned_stop == 2
+    scb.writes.clear()
+    s.changed_ranges.append((0x20010040, 4))
+    cc.before_resume()
+    assert (C.DCIMVAC, 0x20010040) in scb.writes and (C.DCCIMVAC, 0x20010040) not in scb.writes
+    # D-cache inactif : ni maintenance ni invalidation à la reprise
     off = FakeScb(0xC27, M7_F746, ccr=0)
     cc = C.CacheController(FakeSession(off))
-    cc.on_stop()
     cc.before_resume()
-    assert not [a for a, _ in off.writes if a in (C.DCCSW, C.ICIALLU)]
+    assert not [a for a, _ in off.writes if a in (C.DCCSW, C.DCCIMVAC, C.ICIALLU)]
 
 
-def test_slow_server_skips_large_cleans_and_tcl_batches():
+def test_tcl_batches_cleans_and_m7_has_no_line_access():
     scb = FakeScb(0xD22, M55_N6)                         # 32 Ko : 1024 opérations
     cc = C.CacheController(FakeSession(scb))
-    cc.on_stop()
-    assert "trop long" in cc.last_note and not [a for a, _ in scb.writes if a == C.DCCSW]
+    assert cc.clean_d() == 1024                          # par gdb, une par une
+    assert len([a for a, _ in scb.writes if a == C.DCCSW]) == 1024
     tcl = FakeTcl()
     cc = C.CacheController(FakeSession(scb), live=lambda: tcl)
-    cc.on_stop()
-    assert not cc.last_note and len(tcl.scripts) == 4 and "0xe000ef6c" in tcl.scripts[0]
+    assert cc.clean_d() == 1024
+    assert len(tcl.scripts) == 4 and "0xe000ef6c" in tcl.scripts[0]
     with pytest.raises(RuntimeError, match="Cortex-M55"):
         C.CacheController(FakeSession(FakeScb(0xC27, M7_F746))).lines("D")
-
-
-def test_dcache_clean_option_in_configurations(tmp_path):
-    from gdbtrace.__main__ import build_parser
-    from gdbtrace.core.config import SessionConfig
-    args = build_parser().parse_args(["fw.elf", "--no-dcache-clean"])
-    cfg = SessionConfig.from_args(args)
-    assert cfg.data["cible"]["nettoyer-cache"] is False
-    assert "--no-dcache-clean" in cfg.to_argv()
-    assert "--no-dcache-clean" not in SessionConfig.from_args(build_parser().parse_args(["fw.elf"])).to_argv()
 
 
 # ====================================================================== QEMU : pas de cache émulé
@@ -220,7 +212,7 @@ def test_qemu_says_caches_are_not_emulated(elf, m55_elf, machine, which):
         st = api.caches(quiet=True)
         assert st.core == ("Cortex-M7" if which == "m7" else "Cortex-M55")
         assert not st.caches and "QEMU n'émule pas les caches" in st.summary()
-        assert api._caches.ops == 0                     # hooks d'arrêt et de reprise : rien écrit
+        assert api._caches.ops == 0                     # hooks d'écriture et de reprise : rien écrit
         with pytest.raises(RuntimeError, match="QEMU"):
             api.cache_clean()
     finally:

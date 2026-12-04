@@ -152,8 +152,6 @@ class ConfigEditor(tk.Toplevel):
         self._row(f, 13, "RAM de l'algorithme de flash (ADRESSE:TAILLE)", "cible", "flash-ram")
         self._row(f, 14, "Cœurs (un par ligne : NOM, NOM=N processus du serveur, NOM=HÔTE:PORT ; ,ELF)",
                   "cible", "coeurs", "list")
-        self._row(f, 15, "Nettoyer le D-cache à chaque arrêt (Cortex-M7, M55 : cohérence de la sonde)",
-                  "cible", "nettoyer-cache", "bool")
 
     def _choose_device(self) -> None:
         """Liste des puces du pack choisi (ou des packs installés), avec un filtre."""

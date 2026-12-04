@@ -253,6 +253,28 @@ def test_tpiu_alignment_found_without_sync():
         assert sess.etm_bytes > ref.etm_bytes - 1500, cut
 
 
+def test_tpiu_alignment_does_not_depend_on_chunks():
+    """Même flux, découpé autrement (lectures TCP en direct, gros morceaux d'une relecture) :
+    même alignement, mêmes octets. Une synchro complète arrivée après la première fenêtre de
+    recherche ne passe pas avant l'alignement trouvé dans celle-ci (constaté sur une capture de
+    la F746 : la relecture jetait les 94 trames d'avant la synchro, et perdait ~6000
+    instructions)."""
+    from gdbtrace.trace.tpiu import FRAME, FULL_SYNC, SEARCH_FRAMES
+    data = open(F446_SWO, "rb").read()
+    k = (SEARCH_FRAMES + 30) * FRAME                    # frontière de trame après la 1re fenêtre
+    stream = data[6:k] + FULL_SYNC + data[k:]
+    results = set()
+    for chunk in (7, 64, 512, 4096, len(stream)):
+        etm = []
+        sess = TraceSession(formatter=True, etm_sink=etm.append)
+        pkts = 0
+        for i in range(0, len(stream), chunk):
+            pkts += len(sess.feed(stream[i:i + chunk]))
+        assert sess.deformatter.realigned == 1 and sess.decoder.errors == 0, chunk
+        results.add((b"".join(etm), pkts, sess.deformatter.frames))
+    assert len(results) == 1
+
+
 def test_tpiu_without_itm_waits_for_sync():
     """Sans ITM pour départager les décalages pairs, aucun n'est pris au hasard : on attend
     la synchro suivante plutôt que de décoder des trames décalées."""

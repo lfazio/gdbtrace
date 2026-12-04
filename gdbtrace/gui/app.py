@@ -128,7 +128,6 @@ class App:
         self.cpu_hz = 25_000_000
         self.coverage_in_source = False        # couverture ETM affichée dans la vue Source
         self.etm_cycle_accurate = False        # ETM matériel en mode cycle-accurate (ETMCR bit 12)
-        self.dcache_clean = True               # D-cache nettoyé à chaque arrêt (--no-dcache-clean)
         self.etm_timestamps = False            # horodatage de l'ETM
         # Trace › ETM par SWO… : débit SWO, port TCP servi par OpenOCD, stall, broches STM32
         self.swo_hz = 2_000_000
@@ -304,7 +303,6 @@ class App:
         self.security = None
         self._has_security = None
         self.api = ScriptAPI(session)
-        self.api._caches.clean_on_stop = self.dcache_clean
         self.api.cpu_hz = self.cpu_hz
         self.api._config = self.config.data if self.config is not None else None
         self.console = Console(self.api, lambda s: self.pump.post(self.write_console, s, ""))
@@ -642,8 +640,6 @@ class App:
 
     def _on_event(self, kind: str, data: dict) -> None:
         if kind == "stopped":
-            if self.session is not None:          # cohérence des caches avant toute lecture
-                self.safe(self.session.run_stop_hooks)
             self.update_chrono()
             if self._connecting is None or self._connecting is not self.session:
                 self.refresh_all()

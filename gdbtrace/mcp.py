@@ -198,8 +198,8 @@ TOOLS = [
           "(taille, voies, sets, lignes, politiques WT/WB/RA/WA), actifs ou non. `lines` : les "
           "lignes valides du cache `kind` (« D » ou « I » ; M55 seulement : accès direct à ses RAM), "
           "propres ou sales, avec leur adresse ; `addr` : la ligne de cette adresse et ses données. "
-          "Le D-cache est nettoyé à chaque arrêt pour que la sonde lise ce que voit le cœur "
-          "(--no-dcache-clean pour s'en passer).",
+          "La sonde lit ce que voit le cœur (D-cache compris) : nettoyer n'est utile que pour la "
+          "RAM elle-même (DMA, autre maître).",
           {"lines": _B, "kind": _S, "addr": _S}, read_only=True),
     _tool("cache_maintenance", "Maintenance des caches", "Opération sur les caches (cible arrêtée) : "
           "`operation` = clean (D-cache nettoyé : lignes sales écrites en mémoire, sans risque), "

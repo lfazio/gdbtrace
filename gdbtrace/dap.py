@@ -212,7 +212,6 @@ class GdbTraceDap:
             raise DapError("cible en marche : la mettre en pause d'abord")
         if self.s.state == "exited":
             raise DapError("programme terminé")
-        self.s.run_stop_hooks()            # cohérence des caches avant les lectures (une fois)
 
     def close(self, leave_running: bool = False) -> None:
         b, self.batch = self.batch, None

@@ -293,14 +293,12 @@ def system_checks(passed: dict, kinds: set[str], etm: int | None, arch: str) -> 
 # ====================================================================== caches (M7, M55)
 def cache_passes(app) -> dict:
     """Caches du cœur (géométrie, actifs) et lecture de la sonde sur `cache_probe` (firmwares
-    F746 et N6 : une ligne en écriture différée, réécrite à chaque tick) : arrêt sans nettoyage
-    du D-cache, la ligne lue par la sonde, son étiquette sur un M55, puis lue après nettoyage."""
+    F746 et N6 : une ligne en écriture différée, réécrite à chaque tick) : à l'arrêt (rien n'est
+    nettoyé), la ligne lue par la sonde, son étiquette sur un M55, puis lue après nettoyage."""
     s, api = app.session, app.api
-    cc = api._caches
     st = api.caches(quiet=True)
     addr = s.address_of("cache_probe")
     out = {"etat": st.as_dict(), "lignes_lisibles": st.lines_readable, "probe": addr}
-    cc.clean_on_stop = False
     bp = s.break_("worker_step")
     try:
         s.go()
@@ -315,11 +313,10 @@ def cache_passes(app) -> dict:
         out["encore"] = s.read_u32(addr)
     finally:
         s.delete_break(bp.number)
-        cc.clean_on_stop = True
     s.go()
     time.sleep(0.2)
     s.halt()
-    out["apres_reprise"] = s.read_u32(addr)        # arrêt nettoyé (défaut) : valeur du cœur
+    out["apres_reprise"] = s.read_u32(addr)        # valeur du cœur, comme avant
     out["magic"] = s.read_u32(addr) >> 16
     return out
 
@@ -351,8 +348,9 @@ OB_WRITE_FIELD = {"STM32F0": "DATA0", "STM32G0": "nRST_STDBY", "STM32F4": "nRST_
 
 def option_bytes_passes(app) -> dict:
     """Option bytes lus et décodés ; avec GDBTRACE_OB_WRITE=1, un champ inoffensif écrit,
-    rechargé (OBL_LAUNCH ou reset : la cible repart arrêtée), relu, puis remis. À faire en
-    dernier : la cible est remise à zéro."""
+    rechargé (OBL_LAUNCH ou reset : la cible repart arrêtée), relu, puis remis, même si
+    l'écriture ou la relecture échoue : la carte ne garde rien. À faire en dernier : la cible
+    est remise à zéro."""
     import os
     api = app.api
     ob = api.option_bytes(quiet=True)
@@ -361,11 +359,14 @@ def option_bytes_passes(app) -> dict:
     if os.environ.get("GDBTRACE_OB_WRITE") == "1" and name and ob.rdp_level == 0:
         old = ob.get(name)
         new = old ^ 0x5A if name == "DATA0" else 1 - old
-        api.option_bytes_set(confirm=True, **{name: new})
-        out["ecrit"] = {"champ": name, "avant": old, "voulu": new,
-                        "relu": api.option_bytes(quiet=True).get(name)}
-        api.option_bytes_set(confirm=True, **{name: old})
-        out["ecrit"]["remis"] = api.option_bytes(quiet=True).get(name)
+        out["ecrit"] = {"champ": name, "avant": old, "voulu": new}
+        try:
+            api.option_bytes_set(confirm=True, **{name: new})
+            out["ecrit"]["relu"] = api.option_bytes(quiet=True).get(name)
+        finally:
+            if api.option_bytes(quiet=True).get(name) != old:
+                api.option_bytes_set(confirm=True, **{name: old})
+            out["ecrit"]["remis"] = api.option_bytes(quiet=True).get(name)
     return out
 
 

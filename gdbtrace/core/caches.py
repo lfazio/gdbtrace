@@ -7,14 +7,13 @@
   seule) : ICIALLU ; D-cache nettoyé (DCCSW), nettoyé et invalidé (DCCISW) ou invalidé (DCISW)
   par set/voie, ou par adresse de ligne (DCCMVAC, DCCIMVAC, DCIMVAC). Invalider sans nettoyer
   perd les lignes sales : c'est destructif.
-- **Cohérence de la sonde** (`CacheController`) : un accès du débogueur passe par le bus, pas
-  par le cache du cœur (M7 : port AXI de la matrice). Avec un D-cache actif en écriture
-  différée, une ligne sale n'est pas en mémoire : à chaque arrêt visible, le D-cache est nettoyé
-  avant que les vues ne lisent (option `--no-dcache-clean` pour s'en passer) ; avant une
-  écriture du débogueur, les lignes visées sont nettoyées et invalidées ; à la reprise, les
-  lignes écrites par gdb lui-même (`=memory-changed`) sont invalidées et l'I-cache aussi (code
-  modifié). En marche, les lectures en direct d'une zone en écriture différée peuvent être
-  périmées : dit.
+- **Cohérence de la sonde** (`CacheController`) : mesuré sur le M7 d'une STM32F746 (OpenOCD) et
+  le M55 d'une STM32N6 (ST-LINK_gdbserver), les lectures du débogueur voient le D-cache (une
+  ligne sale se lit avec la valeur du cœur) et ses écritures arrivent en mémoire : rien n'est
+  nettoyé à l'arrêt. Avant une écriture du débogueur, les lignes visées sont nettoyées et
+  invalidées ; à la reprise, les lignes écrites par gdb lui-même (`=memory-changed`) sont
+  nettoyées et invalidées, et l'I-cache invalidé (code ou breakpoints modifiés : l'I-cache,
+  lui, n'est pas cohérent).
 - **Lignes** (M55, registres d'accès direct DCADCLR/DCADCRR, DCAICLR/DCAICRR, TRM r0p2 §4.11) :
   étiquette, valide, sale, données ; le M7 n'a pas d'accès du débogueur aux RAM de ses caches.
 
@@ -38,8 +37,6 @@ DCADCRR, DCAICRR, DCADCLR, DCAICLR = 0xE001E200, 0xE001E204, 0xE001E210, 0xE001E
 #: cœurs à caches L1 (CPUID.PARTNO) : M7, M55, M85
 CACHED_PARTS = {0xC27: "Cortex-M7", 0xD22: "Cortex-M55", 0xD23: "Cortex-M85"}
 DIRECT_ACCESS_PARTS = {0xD22}
-#: au-delà, sans écriture groupée (OpenOCD), le nettoyage à chaque arrêt est sauté (trop long)
-SLOW_OPS_LIMIT = 512
 QEMU_NOTE = "CLIDR lu à 0 : pas de cache décrit (QEMU n'émule pas les caches)"
 
 Read = Callable[[int], int]
@@ -232,18 +229,16 @@ def set_of(g: CacheGeometry, addr: int) -> int:
 # ====================================================================== cohérence de la sonde
 class CacheController:
     """Caches d'une session : état (relu à chaque arrêt), maintenance, cohérence de la sonde.
-    Posé par ScriptAPI : hook d'arrêt, hook d'écriture, resume hook."""
+    Posé par ScriptAPI : hook d'écriture, resume hook."""
 
     def __init__(self, session, live: Callable[[], object] | None = None, part: Callable[[], int | None] | None = None):
         self.s = session
         self.live = live or (lambda: None)
         self.part_fn = part
-        self.clean_on_stop = True
         self._state: CacheState | None = None
         self._stop = -1
         self._part: int | None | bool = False     # False : pas encore lu
         self.cleaned_stop = -1                    # stop_count du dernier nettoyage complet
-        self.last_note = ""
         self.ops = 0                              # opérations de maintenance (tests, mesures)
 
     # ------------------------------------------------------------------ état
@@ -294,9 +289,6 @@ class CacheController:
             raise RuntimeError(self.state().summary())
         return g
 
-    def fast(self) -> bool:
-        return hasattr(self.live(), "query")
-
     def clean_d(self, invalidate: bool = False) -> int:
         g = self._need_d()
         words = g.set_way_words()
@@ -340,28 +332,6 @@ class CacheController:
         return out
 
     # ------------------------------------------------------------------ hooks de la session
-    def on_stop(self) -> None:
-        """Arrêt visible (avant les lectures des vues) : D-cache actif → nettoyé."""
-        self.last_note = ""
-        if not self.clean_on_stop or not self.has_caches():
-            return
-        try:
-            st = self.state(refresh=True)
-        except Exception:  # noqa: BLE001 - lecture impossible : rien à faire
-            return
-        g = st.caches.get("D")
-        if g is None or not st.enabled["D"]:
-            return
-        n = g.sets * g.ways
-        if n > SLOW_OPS_LIMIT and not self.fast():
-            self.last_note = (f"D-cache non nettoyé à l'arrêt ({n} opérations : trop long par ce serveur) : "
-                              "la mémoire lue par la sonde peut être périmée — Caches › Nettoyer")
-            return
-        try:
-            self.clean_d()
-        except Exception as exc:  # noqa: BLE001 - serveur qui refuse : dit
-            self.last_note = f"nettoyage du D-cache impossible : {exc}"
-
     def before_write(self, addr: int, size: int) -> None:
         """Écriture du débogueur : lignes visées nettoyées et invalidées d'abord (sinon une
         ligne sale l'écraserait, ou le cœur relirait l'ancienne valeur)."""
@@ -376,8 +346,9 @@ class CacheController:
                 self.s.write_u32(DCCIMVAC, a)
 
     def before_resume(self) -> None:
-        """Reprise : lignes écrites par gdb lui-même invalidées (le D-cache a été nettoyé à
-        l'arrêt : elles sont propres), I-cache invalidé (code ou breakpoints modifiés)."""
+        """Reprise : lignes écrites par gdb lui-même nettoyées et invalidées (seulement
+        invalidées si tout le D-cache a été nettoyé pendant cet arrêt : elles sont propres),
+        I-cache invalidé (code ou breakpoints modifiés)."""
         changed = list(getattr(self.s, "changed_ranges", ()) or ())
         if hasattr(self.s, "changed_ranges"):
             self.s.changed_ranges.clear()
