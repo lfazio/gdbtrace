@@ -262,8 +262,10 @@ mais avec son firmware de test.
   par mtime (`TraceManager.task_clock_hz`) ; `examples/freertos/main.c` partagé (`__riscv`).
 - Caches L1 (`core/caches.py`, jalon 28 ; M7, M55, M85 d'après CPUID, jamais lus ailleurs :
   zone réservée de l'ARMv6-M) : géométrie par CSSELR → CCSIDR (écriture sondée comme
-  MPU_RNR), CCR ; maintenance (ICIALLU, DC*SW par set/voie, DC*MVAC par ligne). La sonde lit
-  par le bus, pas par le cache : `CacheController` (posé par `ScriptAPI`) nettoie le D-cache à
+  MPU_RNR), CCR ; maintenance (ICIALLU, DC*SW par set/voie, DC*MVAC par ligne). Mesuré sur la
+  F746 (OpenOCD) et la N6 (ST-LINK) : la sonde **voit** le D-cache (ligne sale lue juste ; jetée
+  sans nettoyage, la RAM montre une autre valeur) et ses écritures arrivent en mémoire ; l'I-cache,
+  lui, n'est pas cohérent. Par précaution, `CacheController` (posé par `ScriptAPI`) nettoie le D-cache à
   chaque arrêt visible (`Session.add_stop_hook` / `run_stop_hooks` : `wait_stopped`, l'App
   avant ses vues, le DAP), nettoie et invalide les lignes visées avant une écriture du
   débogueur (`add_write_hook`), invalide à la reprise les lignes écrites par gdb lui-même
@@ -272,7 +274,10 @@ mais avec son firmware de test.
   512 opérations, le nettoyage à l'arrêt est sauté et dit. Lignes : M55 seulement (DCADCLR /
   DCADCRR…, TRM r0p2 §4.11). Firmwares F746 / N6 : caches actifs, données hors cache (DTCM ;
   RAM de la N6 en écriture immédiate par la MPU), `cache_probe` réécrite à chaque tick en
-  écriture différée (`examples/common/gdbtrace_cache.c`, `boards.cache_passes`).
+  écriture différée (`examples/common/gdbtrace_cache.c`, `boards.cache_passes`). Caches actifs,
+  la démo de la N6 fait écrire ~660 Ko/s à l'ETR (~170 sans eux), plus que le relais ne lit en
+  marche (~570 Ko/s, paquets `m` de 4 Ko ; 16 Ko coupe ST-LINK_gdbserver) : le test de lecture
+  en continu coupe les caches (CCR).
 - Option bytes STM32 (`core/optionbytes.py`, jalon 28) : famille par DBGMCU_IDCODE (CPUID
   choisit l'adresse) ; F0 (FLASH_OBR, WRPR ; zone 0x1FFFF800 effacée puis demi-mots, complément
   par le matériel, RDP réécrit à 0xAA), G0x0 (FLASH_OPTR sans BOR, WRP1AR/BR, OPTSTRT), F446 et

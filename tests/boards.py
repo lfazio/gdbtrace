@@ -292,10 +292,9 @@ def system_checks(passed: dict, kinds: set[str], etm: int | None, arch: str) -> 
 
 # ====================================================================== caches (M7, M55)
 def cache_passes(app) -> dict:
-    """Caches du cœur (géométrie, actifs) et cohérence de la sonde sur `cache_probe` (firmwares
+    """Caches du cœur (géométrie, actifs) et lecture de la sonde sur `cache_probe` (firmwares
     F746 et N6 : une ligne en écriture différée, réécrite à chaque tick) : arrêt sans nettoyage
-    du D-cache, la ligne lue par la sonde (périmée si elle est sale), son étiquette sur un M55,
-    puis lue après nettoyage (la valeur du cœur)."""
+    du D-cache, la ligne lue par la sonde, son étiquette sur un M55, puis lue après nettoyage."""
     s, api = app.session, app.api
     cc = api._caches
     st = api.caches(quiet=True)
@@ -326,17 +325,21 @@ def cache_passes(app) -> dict:
 
 
 def cache_checks(passed: dict, core: str, i_kb: int, d_kb: int) -> None:
-    """Géométrie du TRM et de la puce, caches actifs (firmware) ; après nettoyage, la sonde lit
-    la valeur du cœur ; avant, une ligne sale (étiquette du M55) se lit périmée."""
+    """Géométrie du TRM et de la puce, caches actifs (firmware). Les lectures du débogueur
+    voient le D-cache (constaté sur le M7 de la F746 par OpenOCD et le M55 de la N6 par
+    ST-LINK_gdbserver : une ligne sale jetée sans nettoyage laisse voir une autre valeur en
+    RAM) : la sonde lit la valeur du cœur avant comme après le nettoyage, et sur le M55 le mot
+    de la ligne sale."""
     e = passed["etat"]
     assert e["coeur"] == core and e["actifs"] == {"I": True, "D": True}, e
     assert e["caches"]["I"]["taille"] == i_kb * 1024 and e["caches"]["D"]["taille"] == d_kb * 1024, e
     assert e["caches"]["D"]["ligne"] == 32 and not e["note"], e
     assert passed["apres"] == passed["encore"] and passed["apres"] >> 16 == 0xCAC0, passed
+    assert passed["avant"] == passed["apres"], passed
     assert passed["apres_reprise"] >> 16 == 0xCAC0, passed
     line = passed.get("ligne")                          # M55 : étiquette lue (si la ligne est
     if line is not None and line["sale"]:               # encore en cache : réécrite à chaque tick)
-        assert passed["avant"] != line["mot0"] and line["mot0"] == passed["apres"], passed
+        assert line["mot0"] == passed["avant"], passed
 
 
 # ====================================================================== option bytes (STM32)

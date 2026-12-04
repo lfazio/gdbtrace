@@ -206,9 +206,11 @@ def test_trace_status_without_errors(run):
 
 
 def test_low_overhead_loops_decoded(run):
-    """LE est un branchement : le nombre de tours relevé dans la trace suit le firmware."""
+    """LE est un branchement : le nombre de tours relevé dans la trace suit le firmware. En
+    cycle-accurate, caches actifs, le tampon de 256 Ko ne tient que quelques ticks : les
+    milliers de tours sont vérifiés par la lecture en continu (test suivant)."""
     counts = run["extra"]["lob_count"]
-    assert len(counts) > 10, run["extra"]
+    assert len(counts) >= 2, run["extra"]
     assert all((b - a) % 64 == 1 for a, b in zip(counts, counts[1:])), counts
 
 
@@ -294,6 +296,11 @@ tm.etm.history = collections.deque(maxlen=50_000_000)       # toute l'exécution
 f = g._symbols().function("lob_count")
 le = next(i for a in range(f.start, f.end, 2) if (i := tm.etm.image.instr(a)) is not None and i.op == "le")
 g.go(); time.sleep(0.2); g.halt(); tm.wait_etm(60)
+# caches coupés (allumés par le firmware) : la démo y fait écrire ~660 Ko/s à l'ETR, plus que le
+# relais ne lit en marche (~570 Ko/s par paquets de 4 Ko) ; sans eux ~170 Ko/s
+g.cache_clean(invalidate=True)
+g.s.write_u32(0xE000ED14, g.s.read_u32(0xE000ED14) & ~(3 << 16))      # CCR : DC, IC
+g.cache_invalidate("I")
 tm.etm.history.clear()
 s0 = tm.tmc.streamed
 g.go(); time.sleep(3.0); g.halt(); tm.wait_etm(180)
@@ -314,7 +321,8 @@ print("RESULT " + json.dumps({"counts": counts, "streamed": tm.tmc.streamed - s0
 
 def test_etr_read_while_running_is_complete(request, tmp_path, run):
     """ETR lu en continu par le relais : 3 s d'exécution, deux fois ce que tient le tampon, et
-    pas un tick perdu (la boucle LE de lob_count fait un tour de plus à chaque tick)."""
+    pas un tick perdu (la boucle LE de lob_count fait un tour de plus à chaque tick). Caches
+    coupés : actifs, la trace dépasse le débit du canal mémoire (trous, dits)."""
     import json
     import sys
     serial = board_serial(request, boards.NUCLEO_N6)
