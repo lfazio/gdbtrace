@@ -416,7 +416,11 @@ class Session:
         self._run_resume_hooks()
 
     def _run_resume_hooks(self) -> None:
-        self.restore_context()
+        try:
+            self.restore_context()
+        except Exception:
+            self._stopped.set()                 # pas de reprise : la cible reste arrêtée
+            raise
         for fn in list(self._resume_hooks):
             try:
                 fn()
@@ -1027,16 +1031,41 @@ class Session:
         self.wait_stopped(wait)
 
     def step(self) -> None:          # Step.single (source, entre dans les fonctions)
-        self._sync("-exec-step")
+        if not self._task_step("step"):
+            self._sync("-exec-step")
 
     def step_over(self) -> None:     # Step.Over
-        self._sync("-exec-next")
+        if not self._task_step("step_over"):
+            self._sync("-exec-next")
 
     def step_out(self) -> None:      # Go.Return
-        self._sync("-exec-finish")
+        if not self._task_step("step_out"):
+            self._sync("-exec-finish")
 
     def step_asm(self) -> None:      # Step.single en mode assembleur
-        self._sync("-exec-step-instruction")
+        if not self._task_step("step_asm"):
+            self._sync("-exec-step-instruction")
+
+    def step_over_asm(self) -> None:  # une instruction, par-dessus les appels
+        if not self._task_step("step_asm"):
+            self._sync("-exec-next-instruction")
+
+    def _task_step(self, kind: str) -> bool:
+        """Pas demandé sur une tâche suivie et suspendue (son contexte dans le cœur) : gdb ne
+        peut pas avancer une tâche qui ne tourne pas, la tâche suivie le fait (Go jusqu'à sa
+        reprise, `TaskFocus.step`). Rend vrai si c'est le cas."""
+        focus = self.task_focus
+        if focus is None or not focus.following or self.state != "stopped":
+            return False
+        focus.ensure()
+        if focus.saved is None:                 # tâche courante : pas ordinaire
+            return False
+        focus.step(kind)
+        return True
+
+    def say(self, text: str) -> None:
+        """Message pour l'utilisateur (console du GUI, stdout en --batch, résultat MCP, DAP)."""
+        self._emit("output", {"stream": "action", "text": text.rstrip("\n") + "\n"})
 
     def go_until(self, location: str, timeout: float | None = None) -> None:
         """`until LIEU` de gdb : ne s'arrête au lieu que dans la frame courante (sinon au
@@ -1076,6 +1105,117 @@ class Session:
         self._arm_watch_check()
         self.gdb.command("-exec-continue")
         return num
+
+    def _hidden_break(self, addr: int, condition: str | None = None) -> str:
+        """Breakpoint masqué de breakpoints() (`_transient`) à `addr`, conditionné par
+        `condition` : matériel si le FPB l'atteint (code en flash : rien à réécrire), sinon
+        logiciel. Rend son numéro."""
+        cond = f'-c "{_mi_quote(condition)}" ' if condition else ""
+        num = None
+        if not self.riscv and self._hw_breakpoint_reaches(addr):
+            try:
+                num = self.gdb.command(f"-break-insert -h {cond}*{addr:#x}")["bkpt"]["number"]
+            except GdbError:                    # plus de comparateur matériel : logiciel
+                num = None
+        if num is None:
+            num = self.gdb.command(f"-break-insert {cond}*{addr:#x}")["bkpt"]["number"]
+        self._transient.add(num)
+        return num
+
+    def _delete_hidden(self, num: str) -> None:
+        self._transient.discard(num)
+        try:
+            self.gdb.command(f"-break-delete {num}")
+        except GdbError:                        # déjà supprimé
+            pass
+
+    def go_break(self, addr: int, condition: str | None = None) -> str:
+        """Go jusqu'à `addr` quand `condition` (expression gdb) est vraie : breakpoint masqué,
+        retiré à la reprise suivante comme le watchpoint de Go.Till (`go_task` : reprise d'une
+        tâche du RTOS). N'attend pas l'arrêt. Rend le numéro du breakpoint."""
+        self._drop_transient()
+        num = self._hidden_break(addr, condition)
+        self._continuing = True
+        self._stopped.clear()
+        try:
+            self._run_resume_hooks()
+        except Exception:
+            self._drop_transient()
+            raise
+        self._arm_watch_check()
+        self.gdb.command("-exec-continue --all" if self.non_stop else "-exec-continue")
+        return num
+
+    def run_to(self, addr: int, condition: str | None = None, then: str | None = None,
+               timeout: float = 60.0, extra: dict | None = None,
+               reason: str = "end-stepping-range") -> dict:
+        """Une seule reprise vue de l'extérieur, comme Step.Till (`_looping` : un `running`, un
+        `stopped`) : Go jusqu'à `addr` quand `condition` est vraie (breakpoint masqué), puis,
+        arrivé là, la commande MI `then` (« -exec-next » : finir la ligne). Un autre arrêt
+        (breakpoint, halt()) termine la séquence là où il a lieu ; sans arrivée en `timeout` s,
+        la cible est interrompue (`error`). L'arrêt final porte `reason` (arrivée sans `then`)
+        et `extra`. Rend l'arrêt final."""
+        with self._lock:
+            if self.state != "stopped":
+                raise GdbError("la cible doit être arrêtée")
+        self._drop_transient()
+        num = self._hidden_break(addr, condition)
+        self._continuing = False
+        self._stopped.clear()
+        try:
+            self._run_resume_hooks()
+        except Exception:
+            self._delete_hidden(num)
+            raise
+        with self._lock:
+            self._looping, self._loop_first, self._halt_wanted = True, True, False
+        rec, error = dict(self.stop_reason), None
+        try:
+            for cmd in ("-exec-continue", then):
+                if cmd is None:
+                    break
+                with self._lock:
+                    if self._halt_wanted:
+                        break
+                    self._loop_inflight = True
+                self._loop_stop.clear()
+                self.gdb.command(cmd)
+                if not self._loop_stop.wait(timeout):
+                    try:
+                        self.gdb.command("-exec-interrupt")
+                    except GdbError:
+                        pass
+                    self._loop_stop.wait(5)
+                    error = f"pas d'arrivée en {timeout:g} s : cible interrompue"
+                rec = dict(self._loop_reason)
+                if error or self.state in ("disconnected", "exited"):
+                    break
+                if cmd != "-exec-continue":
+                    break
+                if rec.get("reason") != "breakpoint-hit" or str(rec.get("bkptno")) != str(num):
+                    break                       # arrêté ailleurs : la séquence s'arrête là
+                self._delete_hidden(num)
+                num = None
+                if then is None:
+                    rec = {k: v for k, v in rec.items() if k not in ("bkptno", "disp")}
+                    rec["reason"] = reason
+        finally:
+            with self._lock:
+                self._looping = self._loop_inflight = False
+                self._halt_wanted = False
+            if num is not None and self.state != "disconnected":
+                self._delete_hidden(num)
+            final = dict(rec)
+            final.update(extra or {})
+            if error:
+                final["error"] = error
+            self.stop_reason = final
+            if self.state != "exited":
+                if self.state != "disconnected":
+                    self.state = "stopped"
+                self._emit("stopped", final)
+            self._stopped.set()
+        return final
 
     def step_till(self, cond: str, asm: bool = False, max_steps: int = 1000) -> dict:
         """Step.Till : pas à pas (ligne source, ou instruction si `asm`) jusqu'à ce que `cond`
@@ -1134,14 +1274,7 @@ class Session:
                 self.write_register("primask", 1)
             except GdbError:                    # registre absent de la description de cible
                 primask = None
-            if self._hw_breakpoint_reaches(ret):
-                try:
-                    num = self.gdb.command(f"-break-insert -h *{ret:#x}")["bkpt"]["number"]
-                except GdbError:                # plus de comparateur matériel : logiciel
-                    num = None
-            if num is None:
-                num = self.gdb.command(f"-break-insert *{ret:#x}")["bkpt"]["number"]
-            self._transient.add(num)
+            num = self._hidden_break(ret)
 
             def call(addr: int, args=(), timeout: float = 5.0) -> int:
                 if len(args) > 4:
@@ -1180,11 +1313,7 @@ class Session:
             yield call
         finally:
             if num is not None:
-                self._transient.discard(num)
-                try:
-                    self.gdb.command(f"-break-delete {num}")
-                except GdbError:
-                    pass
+                self._delete_hidden(num)
             if primask is not None:
                 try:
                     self.write_register("primask", primask)
@@ -1602,13 +1731,17 @@ class Session:
         return nums
 
     def read_registers_raw(self, names) -> dict[str, int]:
-        """Contenu brut des registres `names` (une commande) : les bits d'un registre flottant
-        (s16…), pas sa valeur convertie."""
+        """Contenu brut des registres `names` du cœur (frame 0, quelle que soit la frame
+        choisie : gdb rend sinon les valeurs déroulées de celle-ci) : les bits d'un registre
+        flottant (s16…), pas sa valeur convertie."""
         nums = self._register_numbers(names)
         if not nums:
             return {}
         by_num = {v: k for k, v in nums.items()}
-        res = self.gdb.command("-data-list-register-values r " + " ".join(map(str, nums.values())))
+        tid = self.current_thread()
+        opts = f"--thread {tid} --frame 0 " if tid else ""
+        res = self.gdb.command(f"-data-list-register-values {opts}r "
+                               + " ".join(map(str, nums.values())))
         return {by_num[int(v["number"])]: _int(v["value"]) for v in res.get("register-values", [])
                 if int(v["number"]) in by_num}
 

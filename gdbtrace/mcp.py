@@ -96,9 +96,11 @@ TOOLS = [
           "répertoire du projet. Sans session ; à appeler quand `connect` échoue.", read_only=True),
     # --- run-control
     _tool("go", "Go", "Lance la cible (Go). `until` : jusqu'à cet emplacement (fonction, "
-          "fichier:ligne, *adresse). `wait` : secondes d'attente de l'arrêt (défaut 5 ; 0 : ne "
+          "fichier:ligne, *adresse). `task` : jusqu'à ce que cette tâche du RTOS reprenne (nom), "
+          "là où elle est suspendue, ou à son retour dans la frame `frame` de sa pile (outil "
+          "`backtrace` avec `task`). `wait` : secondes d'attente de l'arrêt (défaut 5 ; 0 : ne "
           "pas attendre) ; sans arrêt, la cible reste en marche (`halt`, `status`).",
-          {"until": _S, "wait": _N}),
+          {"until": _S, "task": _S, "frame": _I, "wait": _N}),
     _tool("go_till", "Go jusqu'à une condition", "Go.Till : la cible tourne en temps réel "
           "jusqu'à ce que l'expression C `condition` devienne vraie (« ticks > 100 », "
           "« sensors[2].status == 1 ») : watchpoint matériel sur ses variables, retiré à la "
@@ -622,8 +624,14 @@ class GdbTraceMcp:
         return "\n".join(lines)
 
     # --- run-control
-    def tool_go(self, until: str | None = None, wait: float = 5.0) -> str:
-        self.api.go(until)
+    def tool_go(self, until: str | None = None, task: str | None = None, frame: int = 0,
+                wait: float = 5.0) -> str:
+        if task is not None:
+            if until:
+                raise ValueError("`until` ou `task`, pas les deux")
+            self.api.go_task(task, frame)
+        else:
+            self.api.go(until)
         return self._wait_stop(wait)
 
     def tool_go_till(self, condition: str, wait: float = 5.0) -> str:

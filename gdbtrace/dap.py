@@ -307,11 +307,16 @@ class GdbTraceDap:
         self._handles[ref] = fn
         return ref
 
-    def _resume(self, fn, thread: int | None = None) -> None:
+    def _resume(self, fn, thread: int | None = None, kind: str | None = None) -> None:
         """Reprise demandée par le client (pas d'événement continued) ; un pas tourne dans un
-        fil à part (synchrone dans la session : `pause` doit rester traité)."""
+        fil à part (synchrone dans la session : `pause` doit rester traité). Pas (`kind`) sur le
+        fil d'une tâche suspendue : Go jusqu'à sa reprise (core/rtos/focus.py, `step`)."""
         self._stopped()
-        self._select_thread(thread)
+        if thread is not None and TASK_BASE <= thread < CORE_BASE:
+            if kind is not None:                # Go continue tout : rien à choisir
+                fn = self._task_step(thread, kind)
+        else:
+            self._select_thread(thread)
         self._requested = True
 
         def run():
@@ -325,6 +330,29 @@ class GdbTraceDap:
         self._worker = threading.Thread(target=run, name="gdbtrace-dap-run", daemon=True)
         self._worker.start()
 
+    def _task_step(self, thread: int, kind: str):
+        """Pas sur le fil d'une tâche suspendue : la tâche suivie le temps de choisir où elle
+        reprend (depuis sa frame du haut), suivi levé avant la reprise ; rend le pas à lancer."""
+        tasks = self._tasks()
+        k = thread - TASK_BASE
+        if not 0 <= k < len(tasks):
+            raise DapError("tâche disparue (la cible a bougé)")
+        focus = self.api.focus
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.api.follow_task(tasks[k].tcb, quiet=True)
+        if focus.saved is None:                 # devenue courante, ou thread du serveur
+            focus.follow(None, None)
+            raise DapError(f"« {tasks[k].name} » : pas de contexte à reprendre")
+        self.s.select_frame(0)
+
+        def run():
+            try:
+                focus.step(kind, keep=False)
+            finally:
+                if focus.following and self.s.state == "stopped":
+                    focus.follow(None, None)    # erreur avant la reprise : registres réels
+        return run
+
     def _select_thread(self, thread: int | None) -> None:
         if thread is None:
             return
@@ -335,9 +363,6 @@ class GdbTraceDap:
                 with contextlib.redirect_stdout(io.StringIO()):
                     self.api.core(k)
             return
-        if thread >= TASK_BASE:
-            raise DapError("tâche du RTOS : sa pile, ses locales et ses registres se lisent, "
-                           "mais seul le cœur avance (choisir le thread du cœur)")
         with contextlib.suppress(Exception):
             if str(thread) != self.s.current_thread():
                 self.s.select_thread(str(thread))
@@ -561,27 +586,27 @@ class GdbTraceDap:
         self._resume(self.s.go, args.get("threadId"))
         return {"allThreadsContinued": True}
 
-    def _step(self, args: dict, source, instruction) -> None:
+    def _step(self, args: dict, source, instruction, kinds: tuple[str, str]) -> None:
         asm = args.get("granularity") == "instruction"
         if self._replaying():
             self._in_replay(lambda r: r.step(line=not asm, quiet=True), args)
             return
-        self._resume(instruction if asm else source, args.get("threadId"))
+        self._resume(instruction if asm else source, args.get("threadId"), kinds[asm])
 
     def req_next(self, args: dict) -> None:
         s = self.s
-        self._step(args, s.step_over, lambda: s._sync("-exec-next-instruction"))
+        self._step(args, s.step_over, s.step_over_asm, ("step_over", "step_asm"))
 
     def req_stepIn(self, args: dict) -> None:
         s = self.s
-        self._step(args, s.step, s.step_asm)
+        self._step(args, s.step, s.step_asm, ("step", "step_asm"))
 
     def req_stepOut(self, args: dict) -> None:
         if self._replaying():
             self._in_replay(lambda r: r.finish(quiet=True), args)
             return
         s = self.s
-        self._step(args, s.step_out, s.step_out)
+        self._step(args, s.step_out, s.step_out, ("step_out", "step_out"))
 
     def req_pause(self, args: dict) -> None:
         s = self.s

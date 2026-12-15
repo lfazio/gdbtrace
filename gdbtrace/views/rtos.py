@@ -63,6 +63,7 @@ class RtosView(View):
         self.menu.add_command(label="Revenir au cœur", command=self._unfollow)
         self.menu.add_command(label="Contexte dans une fenêtre", command=self._open_context)
         self.menu.add_separator()
+        self.menu.add_command(label="Go jusqu'à sa reprise", command=self._go_task)
         self.menu.add_command(label="Breakpoint, cette tâche seulement…", command=self._task_break)
         self.tasks.bind("<Button-3>", self._popup)
 
@@ -224,6 +225,12 @@ class RtosView(View):
     def _unfollow(self) -> None:
         if self.stopped:
             self.app.follow_task(None)
+
+    def _go_task(self) -> None:
+        """Go jusqu'à ce que la tâche choisie reprenne, là où elle est suspendue."""
+        task = self._selected_task()
+        if task is not None:
+            self.app.go_task(task)
 
     def _open_context(self, _e=None) -> None:
         task = self._selected_task()

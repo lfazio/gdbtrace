@@ -115,6 +115,129 @@ def test_snapshot_uses_the_real_task_sp_while_following(rtos_session):
     api.follow_task(None)
 
 
+@needs_qemu
+def test_follow_with_a_caller_frame_selected(rtos_session):
+    """Registres réels gardés depuis la frame 0, même quand une appelante est choisie (gdb lit
+    sinon les valeurs déroulées de la frame choisie, réécrites ensuite dans le cœur)."""
+    s = rtos_session
+    api = ScriptAPI(s)
+    names = ["pc", "sp", "lr", "r4", "r7"]
+    real = s.read_registers_raw(names)
+    s.select_frame(1)                                # worker_task
+    assert s.frame().func == "worker_task"
+    assert s.read_registers_raw(names) == real
+    api.follow_task("producer", quiet=True)
+    api.follow_task(None)
+    assert s.read_registers_raw(names) == real and s.backtrace()[0].func == "worker_step"
+
+
+def _current(api):
+    return api.rtos().current.name
+
+
+@needs_qemu
+def test_go_task_and_steps_of_a_suspended_task(rtos_session):
+    """go_task : Go jusqu'à la reprise d'une tâche (breakpoint masqué, conditionné par la tâche
+    courante) ; Next, Finish et Step.asm sur la tâche suivie suspendue la reprennent."""
+    s = rtos_session
+    api = ScriptAPI(s)
+    said, events = [], []
+    s.on_event(lambda kind, data: (said.append(data["text"]) if kind == "output"
+                                   and data.get("stream") == "action" else None,
+                                   events.append(kind) if kind in ("running", "stopped") else None))
+    assert _current(api) == "worker"
+    with pytest.raises(ValueError, match="tâche courante"):
+        api.go_task("worker")                        # pas suspendue : frame ≥ 1 seulement
+    # Go jusqu'à la reprise de producer, là où elle est suspendue
+    api.go_task("producer")
+    rec = api.wait(10)
+    assert _current(api) == "producer" and rec["reason"] == "breakpoint-hit"
+    assert s.breakpoints() == []                     # breakpoint masqué
+    # Next sur consumer, suspendue dans xQueueReceive : la ligne qui suit, dans la tâche
+    api.follow_task("consumer", quiet=True)
+    del events[:]
+    rec = api.over()
+    assert (s.frame().func, s.frame().line) == ("consumer_task", 213)
+    assert _current(api) == "consumer" and rec["what"] == "Next" and rec["task"] == "consumer"
+    assert events == ["running", "stopped"]          # une seule reprise vue de l'extérieur
+    assert "« consumer » est suspendue, Go jusqu'à sa reprise dans consumer_task" in said[-1]
+    assert not api.focus.loaded and s.breakpoints() == []
+    # Finish sur worker depuis sa frame 0 : retour dans son appelante
+    api.follow_task("worker", quiet=True)
+    caller = api.focus.frames()[1].func
+    s.select_frame(0)
+    rec = api.out()
+    assert s.frame().func == caller and _current(api) == "worker"
+    assert rec["reason"] == "function-finished"
+    # Finish depuis la frame de la tâche elle-même : pas d'appelante
+    api.follow_task("producer", quiet=True)
+    with pytest.raises(RuntimeError, match="dernière de la pile"):
+        s.step_out()
+    assert api.focus.loaded                          # rien n'a bougé
+    # Step.asm : la prochaine instruction de producer, là où elle reprend
+    pc = s.read_registers_raw(["pc"])["pc"]
+    api.stepi()
+    assert _current(api) == "producer" and s.read_registers_raw(["pc"])["pc"] == pc
+    # suivie et courante : pas ordinaire de gdb
+    rec = api.over()
+    assert "what" not in rec and _current(api) == "producer"
+    api.follow_task(None)
+    # go_task(frame=1) d'une tâche suspendue : son retour dans la frame 1 de sa pile
+    with api.in_task("worker"):
+        caller = api.focus.frames()[1].func
+    api.go_task("worker", frame=1)
+    api.wait(10)
+    assert s.frame().func == caller and _current(api) == "worker"
+
+
+# next de gdb sur un appel bloquant de la tâche courante : il revient dans la même tâche (gdb
+# compare l'identifiant de frame, qui contient le sp), pour les quatre RTOS
+def _demo(name):
+    from test_riot import RIOT_ELF, needs_riot
+    from test_zephyr import Z_ELF, needs_zephyr
+    return {
+        # ELF, machine, ligne de l'appel bloquant, nombre de next, fonction et ligne d'arrivée
+        "freertos": (os.path.join(ROOT, "examples", "freertos", "freertos.elf"), None,
+                     "main.c:239", 1, "worker_task", 235, ()),
+        "riot": (RIOT_ELF, "microbit", "main.c:134", 1, "worker", 129, (needs_riot,)),
+        "threadx": (os.path.join(TX_DIR, "threadx.elf"), None, "main.c:193", 1, "worker_entry",
+                    184, ()),
+        # k_msleep est en ligne : un next jusqu'à la ligne de l'appel, puis par-dessus
+        "zephyr": (Z_ELF, None, "main.c:124", 2, "worker_entry", 120, (needs_zephyr,)),
+    }[name]
+
+
+
+@needs_qemu
+@pytest.mark.parametrize("name", ["freertos", "riot", "threadx", "zephyr"])
+def test_next_over_a_blocking_call_stays_in_the_task(name):
+    from gdbtrace.core.target import QemuTarget, free_port
+    elf, machine, line, n, func, after, marks = _demo(name)
+    for m in marks:
+        if m.args[0]:
+            pytest.skip(m.kwargs["reason"])
+    subprocess.run(["make", "-s", "-C", os.path.dirname(elf), "-j8"], check=True,
+                   capture_output=True)
+    s = Session()
+    kw = {"machine": machine} if machine else {}
+    s.connect(elf, QemuTarget(elf=elf, gdb_port=free_port(), **kw))
+    try:
+        api = ScriptAPI(s)
+        bp = s.break_(line)
+        s.go()
+        s.wait_stopped(10)
+        s.delete_break(bp.number)
+        assert _current(api) == "worker"
+        ticks = []
+        for _ in range(n):
+            api.over()
+            ticks.append(s.frame().line)
+            assert _current(api) == "worker"
+        assert (s.frame().func, s.frame().line) == (func, after), ticks
+    finally:
+        s.disconnect()
+
+
 # ====================================================================== ThreadX sous QEMU
 TX_DIR = os.path.join(ROOT, "examples", "threadx")
 
@@ -151,3 +274,18 @@ def test_threadx_locals_of_suspended_threads(tx_stopped):
         assert s.frame().func == "waiter_entry"
         assert "actual" in {v["name"] for v in s.locals()}
     assert s.read_registers_raw(["pc", "sp"]) == real and not api.focus.following
+
+
+@needs_qemu
+def test_threadx_go_task_and_next(tx_stopped):
+    s = tx_stopped
+    api = ScriptAPI(s)
+    api.go_task("producer")
+    api.wait(10)
+    assert _current(api) == "producer" and s.breakpoints() == []
+    api.follow_task("worker", quiet=True)            # suspendue (tx_thread_sleep ou mutex)
+    assert api.focus.loaded and s.frame().func == "worker_entry"
+    rec = api.over()
+    assert rec["what"] == "Next" and _current(api) == "worker"
+    assert s.frame().func == "worker_entry" and not api.focus.loaded
+    api.follow_task(None)

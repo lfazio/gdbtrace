@@ -265,6 +265,27 @@ def test_rtos_view(rtos_app):
     assert app.session.frame().func == "worker_step" and not app.follow_label.winfo_ismapped()
     assert regs_v.task_info.cget("text") == "" and app.session.register_owner is None
 
+    # menu « Go jusqu'à sa reprise » : consumer reprend là où elle attendait, puis Next sur
+    # consumer suivie et suspendue de nouveau
+    stops = app.session.stop_count
+    v.tasks.focus(cons)
+    v._go_task()
+    assert "Go jusqu'à la reprise de « consumer »" in app.status.get()
+    assert pump(app, lambda: app.session.stop_count > stops and app.session.state == "stopped"
+                and app.task_label.cget("text") == "tâche : consumer")
+    assert app.session.breakpoints() == []
+    run_to(app, "worker_step")
+    cons = next(i for i in v.tasks.get_children() if v.tasks.item(i, "text") == "consumer")
+    v.tasks.focus(cons)
+    v._follow()
+    from gdbtrace.views.console import ConsoleView
+    con = app.views.show(ConsoleView)
+    app.over()
+    assert pump(app, lambda: app.session.state == "stopped" and app.current_frame is not None
+                and (app.current_frame.func, app.current_frame.line) == ("consumer_task", 213))
+    assert "« consumer » est suspendue" in con.out.get("1.0", "end")
+    v._unfollow()
+
     # breakpoint limité à une tâche (menu de la vue) : producer appelle aussi vTaskDelay
     worker = v.snap.task("worker")
     bp = v.break_for_task("vTaskDelay", worker)

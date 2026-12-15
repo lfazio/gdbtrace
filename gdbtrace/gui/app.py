@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import sys
@@ -746,6 +747,23 @@ class App:
                         else "Contexte du cœur")
         self.refresh_all()
         self.update_status()
+
+    def go_task(self, task, frame: int = 0) -> None:
+        """Vue RTOS › Go jusqu'à sa reprise : Go jusqu'à ce que `task` reprenne (frame 0 : là où
+        elle est suspendue), breakpoint masqué conditionné par la tâche courante."""
+        if not self._need("stopped"):
+            self.status.set("Arrêter la cible d'abord (Break)")
+            return
+
+        def go() -> str:                        # gdb répond tout de suite : Go sans attente
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.api.go_task(task.tcb, frame)
+            return out.getvalue()
+        text = self.safe(go)
+        if text:
+            self.write_console(text, "gdb")
+            self.status.set(text.strip())
 
     def _update_security(self) -> None:
         """TrustZone : état sécurisé / non sécurisé du cœur arrêté (`self.security`, pour la

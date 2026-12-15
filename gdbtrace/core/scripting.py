@@ -1628,6 +1628,23 @@ class ScriptAPI:
             if self.s.state == "stopped":
                 focus.follow(*before)
 
+    def go_task(self, task: str | int | None = None, frame: int = 0) -> None:
+        """Go jusqu'à ce que la tâche `task` du RTOS reprenne (nom, ou adresse de son bloc de
+        contrôle ; None : la tâche suivie) : `frame=0` là où elle est suspendue, `frame=k` à son
+        retour dans la frame k de sa pile (la tâche courante : k ≥ 1). Breakpoint masqué,
+        conditionné par la tâche courante, retiré à la reprise suivante ; n'attend pas l'arrêt
+        (`wait()`)."""
+        self._need_stopped()
+        layout = self._rtos_layout()
+        if task is None:
+            if not self.focus.following:
+                raise ValueError("aucune tâche suivie : go_task(nom de la tâche)")
+            task = self.focus.task.tcb
+        t = self._find_task(task)
+        pc, cond, f = self.focus.resume_target(layout, t, frame)
+        print(f"Go jusqu'à la reprise de « {t.name} » dans {f.func or hex(pc)} (frame {frame})")
+        self.s.go_break(pc, cond)
+
     def task(self, name: str) -> list:
         """Contexte d'une tâche : registres et pile d'appels (cible arrêtée)."""
         t = self._find_task(name)

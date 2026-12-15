@@ -289,6 +289,19 @@ mais avec son firmware de test.
   sans source = noyau). `follow_task`, `in_task` (API), paramètre `task` des outils MCP
   `backtrace` / `registers` / `evaluate`, portées Locales / Registres des frames de tâche du DAP ;
   vue RTOS : double-clic ou menu « Suivre cette tâche », `App.follow_label`.
+  `-data-list-register-values` rend les valeurs **déroulées de la frame choisie** :
+  `read_registers_raw` lit toujours la frame 0 (`--thread T --frame 0`), sinon les « registres
+  réels » gardés seraient ceux d'une appelante. Reprise d'une tâche (`go_task(tâche, frame=k)`,
+  `resume_target`, MCP `go` avec `task`, menu « Go jusqu'à sa reprise ») : breakpoint masqué
+  (`Session._hidden_break`, matériel si le FPB l'atteint ; `go_break` : retiré à la reprise
+  suivante) au pc de la frame k, condition `current_expr == bloc de contrôle` (et `$sp >=` celui
+  de la frame pour k ≥ 1). Un pas sur la tâche suivie suspendue (`Session._task_step` →
+  `TaskFocus.step`) : Go jusqu'à sa reprise dans la frame choisie (ou la première hors du noyau),
+  puis `-exec-next` / `-exec-step` pour finir la ligne ; Finish : l'appelante ; Step.asm : frame
+  0 ; une seule reprise vue de l'extérieur (`Session.run_to`, `_looping`), annoncée par
+  `Session.say` (flux « action »). DAP : un pas sur le fil d'une tâche fait de même, suivi levé
+  avant la reprise (`keep=False`). `next` de gdb sur un appel bloquant de la tâche courante reste
+  dans la tâche (identifiant de frame = sp) : vérifié pour les quatre RTOS.
   - RIOT (`riot.py`, démo `examples/riot` sur micro:bit, Cortex-M0) : `sched_threads[pid]` →
     `thread_t` (pid contrôlé), `sched_active_thread` (NULL : `sched_arch_idle`, pas de thread
     idle) ; pile de `stack_start` au `thread_t` (placé en haut), motif de DEVELHELP (chaque mot =

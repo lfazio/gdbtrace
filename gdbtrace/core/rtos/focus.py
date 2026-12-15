@@ -20,8 +20,15 @@ relit le noyau ; la tâche suivie est la courante → rien à charger (registres
 suspendue → son contexte est rechargé ; disparue → suivi levé (`note`). Avec OpenOCD `--rtos`
 (la tâche est un thread de gdb), son thread est sélectionné et aucun registre n'est écrit.
 
-Pas de GUI ici : `App` (vues), `ScriptAPI` (`follow_task`, `in_task`), le MCP et le DAP s'en
-servent. Une seule `TaskFocus` par session (`TaskFocus.of`).
+Reprendre une tâche (`resume_target`, `go_task`) : breakpoint masqué au pc d'une frame de sa
+pile (0 : où elle est suspendue, k : à son retour dans la frame k), conditionné par « la tâche
+courante est elle » (et sp au-dessus de celui de la frame : récursion). Un pas demandé sur la
+tâche suivie suspendue (`step`, appelé par `Session.step*`) en est un : gdb ne fait pas avancer
+une tâche qui ne tourne pas. `next` sur un appel bloquant de la tâche courante reste, lui, dans
+la tâche (gdb compare l'identifiant de frame, qui contient le sp) : vérifié pour les quatre RTOS.
+
+Pas de GUI ici : `App` (vues), `ScriptAPI` (`follow_task`, `in_task`, `go_task`), le MCP et le
+DAP s'en servent. Une seule `TaskFocus` par session (`TaskFocus.of`).
 """
 from __future__ import annotations
 
@@ -31,6 +38,26 @@ from .model import Task
 
 #: registres flottants sauvés par le RTOS avec le contexte d'une tâche (EXC_RETURN.FType = 0)
 FPU_CONTEXT = tuple(f"s{i}" for i in range(16, 32))
+
+#: pas demandé sur une tâche suspendue : nom affiché, commande qui finit la ligne à l'arrivée
+STEPS = {"step": ("Step", "-exec-step"), "step_over": ("Next", "-exec-next"),
+         "step_out": ("Finish", None), "step_asm": ("Step.asm", None)}
+
+
+def resume_point(session, layout, level: int):
+    """pc et sp de la frame `level` du contexte dans le cœur (frame factice du bas retirée), sp
+    tel qu'au retour dans cette frame : (pc, sp, frame)."""
+    from . import drop_exit_frames
+    frames = drop_exit_frames(session, layout, session.backtrace())
+    if not 0 <= level < len(frames):
+        raise ValueError(f"frame {level} hors de la pile ({len(frames)} frames)")
+    prev = session.selected_frame_level()
+    session.select_frame(level)
+    try:
+        sp = int(session.evaluate("(unsigned long)$sp").split()[0], 0)
+    finally:
+        session.select_frame(prev)
+    return frames[level].pc, sp, frames[level]
 
 
 def _core_names(session) -> tuple[str, ...]:
@@ -182,6 +209,60 @@ class TaskFocus:
         if level:
             self.s.select_frame(level)
         return level
+
+    # ------------------------------------------------------------------ reprise
+    def resume_target(self, layout, task: Task, level: int = 0):
+        """Où et quand `task` revient dans la frame `level` de sa pile (0 : là où elle est
+        suspendue ; tâche courante : frame ≥ 1, son retour dans une appelante) : (pc, condition
+        gdb, frame). Condition : `task` est la tâche courante, et pour une frame appelante, sp au
+        moins celui de la frame (un appel récursif plus profond ne compte pas)."""
+        from . import current_expr, task_registers
+        s = self.s
+        with self.real():
+            if task.current:
+                if level == 0:
+                    raise ValueError(f"« {task.name} » est la tâche courante, pas suspendue "
+                                     "(frame ≥ 1 : jusqu'à son retour dans une frame appelante)")
+                pc, sp, frame = resume_point(s, layout, level)
+            else:
+                with registers_loaded(s, task_registers(layout, task, s.read_memory)):
+                    pc, sp, frame = resume_point(s, layout, level)
+        cond = f"(unsigned long)({current_expr(layout)}) == {task.tcb:#x}"
+        if level:
+            cond += f" && (unsigned long)$sp >= {sp:#x}"
+        return pc, cond, frame
+
+    def step(self, kind: str, keep: bool = True) -> dict:
+        """Step / Next / Finish / Step.asm (`kind` : clé de `STEPS`) sur la tâche suivie,
+        suspendue : Go jusqu'à sa reprise, annoncé dans la console. Step et Next : jusqu'à la
+        frame choisie (ou la première hors du noyau), puis la ligne finie par gdb ; Finish :
+        jusqu'à l'appelante de la frame choisie ; Step.asm : sa prochaine instruction (frame 0).
+        Une seule reprise vue de l'extérieur (`Session.run_to`). `keep` faux : suivi levé avant
+        la reprise (pas demandé sur un fil de tâche du DAP). Rend l'arrêt final."""
+        from . import kernel_frame, user_frame
+        s, task, layout = self.s, self.task, self.layout
+        what, cmd = STEPS[kind]
+        frames = self.frames()
+        sel = min(s.selected_frame_level(), len(frames) - 1)
+        if kind == "step_out":
+            level = sel + 1
+            if level >= len(frames):
+                raise RuntimeError(f"Finish : la frame {sel} est la dernière de la pile de "
+                                   f"« {task.name} »")
+        elif kind == "step_asm":
+            level = 0
+        elif not kernel_frame(s, layout, frames[sel]):
+            level = sel
+        else:
+            level = user_frame(s, layout, frames) or 0
+        pc, cond, frame = self.resume_target(layout, task, level)
+        then = cmd if cmd and not kernel_frame(s, layout, frame) else None
+        s.say(f"{what} : « {task.name} » est suspendue, Go jusqu'à sa reprise dans "
+              f"{frame.func or hex(pc)} (frame {level})" + (", puis la ligne finie" if then else ""))
+        if not keep:
+            self.follow(None, None)
+        return s.run_to(pc, cond, then=then, extra={"what": what, "task": task.name},
+                        reason="function-finished" if kind == "step_out" else "end-stepping-range")
 
     def _load(self, regs: dict[str, int]) -> None:
         s = self.s

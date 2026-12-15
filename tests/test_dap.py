@@ -294,10 +294,21 @@ def test_freertos_tasks_as_threads(rtos_elf, tmp_path):
         regs = {v["name"]: v["value"]
                 for v in c.ok("variables", variablesReference=scopes["Registres"])["variables"]}
         assert {"pc", "sp", "r4"} <= set(regs), regs
-        r = c.request("next", threadId=tasks["consumer"])
-        assert not r["success"] and "tâche du RTOS" in r["message"]
         top = c.ok("stackTrace", threadId=st["threadId"])["stackFrames"][0]
         assert top["name"] == "worker_step"                 # registres réels rendus
+        # next sur le fil d'une tâche suspendue : Go jusqu'à sa reprise, puis la ligne finie
+        # (sans le breakpoint de worker_step, qui arrêterait la reprise avant)
+        c.ok("setFunctionBreakpoints", breakpoints=[])
+        assert c.request("next", threadId=tasks["consumer"])["success"]
+        st = c.event("stopped")
+        top = c.ok("stackTrace", threadId=st["threadId"])["stackFrames"][0]
+        assert (top["name"], top["line"]) == ("consumer_task", 213), top
+        names = [t["name"] for t in c.ok("threads")["threads"]]
+        assert not any(n.startswith("tâche consumer") for n in names), names   # courante
+        assert c.request("next", threadId=st["threadId"])["success"]    # suivi levé : pas du cœur
+        st = c.event("stopped")
+        top = c.ok("stackTrace", threadId=st["threadId"])["stackFrames"][0]
+        assert (top["name"], top["line"]) == ("consumer_task", 214), top
     finally:
         c.close()
 

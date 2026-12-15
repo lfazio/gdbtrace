@@ -388,6 +388,14 @@ def test_rtos_tools(client, rtos_elf):
     arg = int(c("evaluate", expression="cmd.arg", task="producer").split("=")[1].split()[0])
     assert arg == 3 * seq
     assert "producer_task" not in c("backtrace")          # contexte du cœur rendu
+    # Go jusqu'à la reprise d'une tâche, puis jusqu'à son retour dans producer_task
+    out = c("go", task="producer")
+    assert "Go jusqu'à la reprise de « producer »" in out and "arrêt" in out
+    assert "*producer" in c("rtos")
+    assert "consumer_task (frame 1)" in c("go", task="consumer", frame=1)
+    assert "*consumer" in c("rtos") and "#0" in c("backtrace")
+    assert c("backtrace").split("#1")[0].count("consumer_task") == 1   # frame 0 : consumer_task
+    assert "tâche courante" in c("go", ok=False, task="consumer")
     # breakpoint limité à une tâche : producer appelle aussi vTaskDelay
     bp = c("break", location="vTaskDelay", task="worker")
     assert "pxCurrentTCB" in bp
