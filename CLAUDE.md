@@ -30,6 +30,7 @@ make -C examples/multicore-an521 # deux Cortex-M33 (QEMU mps2-an521, --core cpu1
 make -C examples/riscv           # RISC-V rv32imac (QEMU virt) : demo.elf (fautes, CLINT), freertos.elf
 tools/fetch_riot.sh              # sources de RIOT 2026.10 dans .cache/riot (sinon test_riot ignoré)
 make -C examples/riot            # démo RIOT : riot.elf (micro:bit, QEMU -M microbit ; BOARD=… pour une carte)
+make -C examples/threadx         # démo ThreadX : threadx.elf (QEMU mps2-an385) ; noyau v6.4.2 dans le dépôt
 .venv/bin/python -m gdbtrace examples/firmware/demo.elf               # GUI sur QEMU
 .venv/bin/python -m gdbtrace examples/firmware/demo.elf --etm-sim     # + trace ETM simulée
 .venv/bin/python -m gdbtrace fw.elf --batch --script s.py             # sans GUI
@@ -284,6 +285,17 @@ mais avec son firmware de test.
     horodaté en µs, fréquence déclarée par `gdbtrace_task_log_hz` (`TaskLogReader.hz`,
     `TraceManager.task_clock_label`). Une fonction retirée par `--gc-sections` garde sa DWARF à
     l'adresse 0 : gdb la donne parfois pour un code voisin (frame intermédiaire mal nommée).
+  - ThreadX (`threadx.py`, démo `examples/threadx`, noyau v6.4.2 sans `txe_*`, port
+    cortex_m3/gnu) : listes circulaires des créés (`_tx_<sorte>_created_ptr` / `_count`),
+    identifiants contrôlés (« THRD »…) ; `tx_thread_suspend_control_block` = objet attendu ;
+    `_tx_thread_current_ptr` NULL quand l'ordonnanceur attend ; états = constantes de tx_api.h ;
+    piles à 0xEF ; objets : queues, sémaphores, mutex (détenteur), drapeaux, pools ; contexte
+    sous `tx_thread_stack_ptr` : EXC_RETURN, s16-s31 (FPU), r4-r11, cadre matériel ; frame sous
+    `_tx_thread_shell_entry` retirée. `tx_thread_stack_highest_ptr` (TX_ENABLE_STACK_CHECKING)
+    n'est que le SP le plus bas vu avant PendSV : la marque au motif 0xEF descend plus bas.
+    Démo : `TX_ENABLE_EXECUTION_CHANGE_NOTIFY` (`_tx_execution_thread_enter` → ITM 31 et
+    `gdbtrace_task_log`, cycles, `gdbtrace_task_log_hz` = 25 MHz), SysTick et
+    `_tx_initialize_low_level` en C.
 - Caches L1 (`core/caches.py`, jalon 28 ; M7, M55, M85 d'après CPUID, jamais lus ailleurs :
   zone réservée de l'ARMv6-M) : géométrie par CSSELR → CCSIDR (écriture sondée comme
   MPU_RNR), CCR ; maintenance (ICIALLU, DC*SW par set/voie, DC*MVAC par ligne). Mesuré sur la

@@ -25,9 +25,9 @@ import importlib
 from .model import Incoherent, KernelObject, RtosSnapshot, Task  # noqa: F401 - interface publique
 
 #: noms des RTOS, dans l'ordre de la détection
-KINDS = ("freertos", "riot")
+KINDS = ("freertos", "riot", "threadx")
 #: libellés (menus, configuration), sans importer les modules
-LABELS = {"freertos": "FreeRTOS", "riot": "RIOT"}
+LABELS = {"freertos": "FreeRTOS", "riot": "RIOT", "threadx": "ThreadX"}
 
 
 def backend(kind: str):
