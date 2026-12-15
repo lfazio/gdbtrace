@@ -41,3 +41,17 @@ def test_dispatch_by_layout_kind():
     assert rtos.namer(L, lambda a, n: bytes(mem[a:a + n]))(0x40) == "worker"
     assert rtos.context_registers(L)[-1] == "xpsr"
     assert rtos.task_switch_hook("freertos")
+
+
+def test_environment_report_lists_the_rtos_demos(monkeypatch):
+    """Bilan (outil MCP check) : démos ThreadX, RIOT et Zephyr, et comment récupérer leurs
+    sources ; dtc pour la démo Zephyr."""
+    from conftest import ROOT
+
+    from gdbtrace.mcp import environment_report
+    monkeypatch.chdir(ROOT)
+    text = "\n".join(environment_report()[0])
+    assert "dtc" in text
+    for elf in ("examples/threadx/threadx.elf", "examples/riot/riot.elf", "examples/zephyr/zephyr.elf"):
+        assert elf in text, elf
+    assert "tools/fetch_riot.sh" in text or "✓ examples/riot/riot.elf" in text

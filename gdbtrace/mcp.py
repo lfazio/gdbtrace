@@ -364,6 +364,7 @@ _PROGRAMS = (
     ("qemu-system-riscv32", "cible RISC-V (QEMU virt ; apt qemu-system-misc)"),
     ("riscv64-unknown-elf-gcc", "construction de la démo RISC-V (make -C examples/riscv ; apt "
                                 "gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf)"),
+    ("dtc", "construction de la démo Zephyr (apt device-tree-compiler ; aussi cmake et ninja)"),
 )
 _MODULES = (
     ("capstone", "trace ETM et MTB (désassemblage du code tracé)"),
@@ -375,6 +376,9 @@ _DEMOS = (
     ("examples/firmware/demo.elf", "make -C examples/firmware"),
     ("examples/freertos/freertos.elf", "make -C examples/freertos"),
     ("examples/riscv/demo.elf", "make -C examples/riscv"),
+    ("examples/threadx/threadx.elf", "make -C examples/threadx"),
+    ("examples/riot/riot.elf", "tools/fetch_riot.sh puis make -C examples/riot"),
+    ("examples/zephyr/zephyr.elf", "tools/fetch_zephyr.sh puis make -C examples/zephyr"),
 )
 
 

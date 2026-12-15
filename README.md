@@ -6,8 +6,10 @@ agent (serveur MCP) et par VS Code, nvim-dap ou Emacs (adaptateur DAP) ; rapport
 l'intégration continue.
 
 - **Débogage** : run-control, breakpoints à condition, compteur ou action, Go.Till et
-  Step.Till, variables, mémoire, registres, périphériques (SVD), fautes décodées, FreeRTOS,
-  programmes de l'hôte et leurs threads.
+  Step.Till, variables, mémoire, registres, périphériques (SVD), fautes décodées, RTOS
+  (FreeRTOS, RIOT, ThreadX, Zephyr : tâches, piles et débordements, objets du noyau, contexte
+  d'une tâche, breakpoint limité à une tâche, temps des tâches), programmes de l'hôte et leurs
+  threads.
 - **Trace et mesures** : ITM/SWO, profil, trace de données du DWT, ETM (v3 et v4), MTB, timing
   par fonction et par chemin d'appel, distribution des durées, couverture de code, chrono et
   compteurs sans trace ; captures enregistrées sur disque et relues à mémoire bornée ; retour
@@ -34,6 +36,7 @@ les pages modifiées.
 sudo apt install python3-tk gdb-multiarch openocd qemu-system-arm gcc-arm-none-eabi
 python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'     # dev inclut capstone (trace ETM)
 sudo apt install qemu-system-misc gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf   # RISC-V
+sudo apt install device-tree-compiler cmake ninja-build      # démo Zephyr (tools/fetch_zephyr.sh)
 ```
 
 ## Démarrage rapide
@@ -43,6 +46,9 @@ make -C examples/firmware                                        # firmware de d
 .venv/bin/python -m gdbtrace examples/firmware/demo.elf          # QEMU mps2-an385, sans matériel
 .venv/bin/python -m gdbtrace examples/firmware/demo.elf --etm-sim   # + trace ETM simulée
 make -C examples/riscv && .venv/bin/python -m gdbtrace examples/riscv/demo.elf --etm-sim   # RISC-V
+make -C examples/threadx && .venv/bin/python -m gdbtrace examples/threadx/threadx.elf      # ThreadX
+tools/fetch_riot.sh && make -C examples/riot && .venv/bin/python -m gdbtrace examples/riot/riot.elf --machine microbit
+tools/fetch_zephyr.sh && make -C examples/zephyr && .venv/bin/python -m gdbtrace examples/zephyr/zephyr.elf
 .venv/bin/python -m gdbtrace fw.elf --openocd configs/nucleo-f746zg.cfg   # sonde, OpenOCD
 .venv/bin/python -m gdbtrace --config configs/nucleo-f446re.yaml # session décrite en YAML
 .venv/bin/python -m gdbtrace fw.elf --batch --script s.py        # sans interface
@@ -54,9 +60,9 @@ Les autres commandes (STM32N6, Cortex-M0, ETM par SWO, MTB, programmes de l'hôt
 
 ## État
 
-28 jalons, du run-control à la trace ETMv4, aux CMSIS-Packs, à TrustZone, aux puces à
-plusieurs cœurs, au retour arrière, à l'intégration (DAP, JUnit), à RISC-V, aux caches et aux
-option bytes ; le détail et ce qui reste à valider sur carte :
+29 jalons, du run-control à la trace ETMv4, aux CMSIS-Packs, à TrustZone, aux puces à
+plusieurs cœurs, au retour arrière, à l'intégration (DAP, JUnit), à RISC-V, aux caches, aux
+option bytes et aux RTOS RIOT, ThreadX et Zephyr ; le détail et ce qui reste à valider sur carte :
 [Jalons](https://github.com/lfazio/gdbtrace/wiki/Jalons).
 
 ## Tests
