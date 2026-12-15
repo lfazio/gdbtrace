@@ -31,6 +31,8 @@ make -C examples/riscv           # RISC-V rv32imac (QEMU virt) : demo.elf (faute
 tools/fetch_riot.sh              # sources de RIOT 2026.10 dans .cache/riot (sinon test_riot ignoré)
 make -C examples/riot            # démo RIOT : riot.elf (micro:bit, QEMU -M microbit ; BOARD=… pour une carte)
 make -C examples/threadx         # démo ThreadX : threadx.elf (QEMU mps2-an385) ; noyau v6.4.2 dans le dépôt
+tools/fetch_zephyr.sh            # Zephyr v4.5.0 + CMSIS dans .cache/zephyr (dtc, cmake, ninja, west)
+make -C examples/zephyr          # démo Zephyr : zephyr.elf (mps2/an385, arm-none-eabi-gcc : gnuarmemb)
 .venv/bin/python -m gdbtrace examples/firmware/demo.elf               # GUI sur QEMU
 .venv/bin/python -m gdbtrace examples/firmware/demo.elf --etm-sim     # + trace ETM simulée
 .venv/bin/python -m gdbtrace fw.elf --batch --script s.py             # sans GUI
@@ -296,6 +298,14 @@ mais avec son firmware de test.
     Démo : `TX_ENABLE_EXECUTION_CHANGE_NOTIFY` (`_tx_execution_thread_enter` → ITM 31 et
     `gdbtrace_task_log`, cycles, `gdbtrace_task_log_hz` = 25 MHz), SysTick et
     `_tx_initialize_low_level` en C.
+  - Zephyr (`zephyr.py`, démo `examples/zephyr`, sources dans `.cache/zephyr`) : il faut
+    CONFIG_THREAD_MONITOR (`_kernel.threads`, `next_thread` ; sans lui : dit), NAME,
+    STACK_INFO, INIT_STACKS (0xAA) ; `_kernel.cpus[0].current` (le thread idle quand le cœur
+    dort) ; états = bits de `base.thread_state` ; `base.pended_on` = file d'attente de l'objet ;
+    objets statiques par les sections itérables (`_k_sem_list_start`…, nommés par leur symbole) :
+    sémaphores, mutex (détenteur), files de messages ; registres d'un thread suspendu dans
+    `callee_saved` (r4-r11, psp), cadre matériel à psp. Démo : CONFIG_TRACING_USER
+    (`sys_trace_thread_switched_in_user` → `gdbtrace_task_log`, `k_cycle_get_32`).
 - Caches L1 (`core/caches.py`, jalon 28 ; M7, M55, M85 d'après CPUID, jamais lus ailleurs :
   zone réservée de l'ARMv6-M) : géométrie par CSSELR → CCSIDR (écriture sondée comme
   MPU_RNR), CCR ; maintenance (ICIALLU, DC*SW par set/voie, DC*MVAC par ligne). Mesuré sur la

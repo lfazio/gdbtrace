@@ -23,3 +23,4 @@ examples/flashalgo/*.pack
 vscode/gdbtrace/*.vsix
 vscode/gdbtrace/node_modules/
 examples/riot/bin/
+examples/zephyr/build/
