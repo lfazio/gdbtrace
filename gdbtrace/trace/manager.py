@@ -207,18 +207,29 @@ class TraceManager:
     # ------------------------------------------------------------------ temps des tâches en RAM
     def setup_task_log(self, symbols) -> None:
         """Anneau `gdbtrace_task_log` du firmware (temps des tâches sans ITM), d'après l'ELF."""
-        from .tasktrace import TASK_LOG_SYMBOL, TaskLogReader
-        obj = (getattr(symbols, "objects", None) or {}).get(TASK_LOG_SYMBOL)
+        from .tasktrace import TASK_LOG_HZ_SYMBOL, TASK_LOG_SYMBOL, TaskLogReader
+        objects = getattr(symbols, "objects", None) or {}
+        obj, hz = objects.get(TASK_LOG_SYMBOL), objects.get(TASK_LOG_HZ_SYMBOL)
         with self._task_log_lock:
-            self.task_log = TaskLogReader(obj[0]) if obj else None
+            self.task_log = TaskLogReader(obj[0], hz[0] if hz else None) if obj else None
 
     def task_clock_hz(self, cpu_hz: int | None) -> int | None:
-        """Fréquence des horodatages du temps des tâches : celle du cœur (ITM, SysTick), ou
+        """Fréquence des horodatages du temps des tâches : celle que déclare le firmware pour son
+        journal en RAM (`gdbtrace_task_log_hz`, démo RIOT : µs), celle du cœur (ITM, SysTick), ou
         celle de mtime pour le journal en RAM d'un RISC-V (QEMU virt : 10 MHz)."""
+        if self.task_log_active and self.task_log.hz:
+            return self.task_log.hz
         if self.riscv and self.task_log_active:
             from ..core.chrono import MTIME_HZ
             return MTIME_HZ
         return cpu_hz
+
+    def task_clock_label(self) -> str:
+        """Horloge des horodatages du journal en RAM, en clair."""
+        log = self.task_log
+        if log is not None and log.hz:
+            return "horloge du firmware, " + f"{log.hz:,}".replace(",", " ") + " Hz"
+        return "mtime" if self.riscv else "SysTick"
 
     @property
     def task_log_active(self) -> bool:

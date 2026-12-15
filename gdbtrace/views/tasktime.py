@@ -161,7 +161,8 @@ class TaskTimeView(View):
         elif ram:
             lost = tm.task_log.lost
             self.info.configure(text=(f"{sink.switches} changements de tâche sur {conv(sink.span):,.1f} {unit} — "
-                                      f"journal en RAM (SysTick) ; sans trace des exceptions, temps net = brut"
+                                      f"journal en RAM ({tm.task_clock_label()}) ; sans trace des "
+                                      f"exceptions, temps net = brut"
                                       + (f" — {lost} changements perdus (anneau dépassé)" if lost else ""))
                                 .replace(",", " "))
         elif not rows:

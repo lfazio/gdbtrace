@@ -28,6 +28,8 @@ make -C examples/flashalgo       # algorithmes de flash de test (FLM, .stldr) et
 make -C examples/tz-an505        # TrustZone (QEMU mps2-an505) : secure.elf + nonsecure.elf (--qemu-load)
 make -C examples/multicore-an521 # deux Cortex-M33 (QEMU mps2-an521, --core cpu1=2)
 make -C examples/riscv           # RISC-V rv32imac (QEMU virt) : demo.elf (fautes, CLINT), freertos.elf
+tools/fetch_riot.sh              # sources de RIOT 2026.10 dans .cache/riot (sinon test_riot ignoré)
+make -C examples/riot            # démo RIOT : riot.elf (micro:bit, QEMU -M microbit ; BOARD=… pour une carte)
 .venv/bin/python -m gdbtrace examples/firmware/demo.elf               # GUI sur QEMU
 .venv/bin/python -m gdbtrace examples/firmware/demo.elf --etm-sim     # + trace ETM simulée
 .venv/bin/python -m gdbtrace fw.elf --batch --script s.py             # sans GUI
@@ -271,6 +273,17 @@ mais avec son firmware de test.
   l'interrompue. Débordement de pile (`model.stack_overflow`, `RtosSnapshot.overflows`) : moins
   de 16 octets au motif de remplissage au fond, ou SP hors de la pile (pas celui, périmé, de la
   tâche courante en marche) ; ligne rouge et avertissement de la vue RTOS, `tasks()`.
+  - RIOT (`riot.py`, démo `examples/riot` sur micro:bit, Cortex-M0) : `sched_threads[pid]` →
+    `thread_t` (pid contrôlé), `sched_active_thread` (NULL : `sched_arch_idle`, pas de thread
+    idle) ; pile de `stack_start` au `thread_t` (placé en haut), motif de DEVELHELP (chaque mot =
+    son adresse) ; contexte sous `thread_t.sp` : r8-r11, r4-r7 (ARMv6-M) ou r4-r11 (+ s16-s31),
+    EXC_RETURN, cadre matériel ; mutex globaux listés par gdb (`info variables -t ^mutex_t$`),
+    leurs files d'attente parcourues (`rq_entry`), `owner` avec `core_mutex_priority_inheritance` ;
+    file de messages de chaque thread (`msg_init_queue`). Démo : `ztimer_no_periph_rtt` (QEMU
+    microbit n'émule pas le RTC du nRF51), crochet `sched_register_cb` → `gdbtrace_task_log`
+    horodaté en µs, fréquence déclarée par `gdbtrace_task_log_hz` (`TaskLogReader.hz`,
+    `TraceManager.task_clock_label`). Une fonction retirée par `--gc-sections` garde sa DWARF à
+    l'adresse 0 : gdb la donne parfois pour un code voisin (frame intermédiaire mal nommée).
 - Caches L1 (`core/caches.py`, jalon 28 ; M7, M55, M85 d'après CPUID, jamais lus ailleurs :
   zone réservée de l'ARMv6-M) : géométrie par CSSELR → CCSIDR (écriture sondée comme
   MPU_RNR), CCR ; maintenance (ICIALLU, DC*SW par set/voie, DC*MVAC par ligne). Mesuré sur la

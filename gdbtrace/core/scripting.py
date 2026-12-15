@@ -1403,7 +1403,7 @@ class ScriptAPI:
             return rows
         if self.trace.task_log_active:
             lost = self.trace.task_log.lost
-            clock = "mtime" if self.trace.riscv else "SysTick"
+            clock = self.trace.task_clock_label()
             print(f"journal des tâches en RAM ({clock}) : sans trace des exceptions, temps net = brut"
                   + (f" ; {lost} changements perdus (anneau dépassé)" if lost else ""))
         if not tt.timestamps:

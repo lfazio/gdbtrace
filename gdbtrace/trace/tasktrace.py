@@ -29,6 +29,8 @@ from .itm import ExceptionTrace, Instrumentation, LocalTimestamp, Packet
 TASK_PORT = 31
 TASK_LOG_SYMBOL = "gdbtrace_task_log"
 TASK_LOG_MAGIC = 0x47544C31          # « GTL1 »
+#: fréquence des horodatages du journal, déclarée par le firmware (sinon celle du cœur)
+TASK_LOG_HZ_SYMBOL = "gdbtrace_task_log_hz"
 _HEADER = 12                         # magic, size, head
 
 
@@ -220,8 +222,11 @@ class TaskLogReader:
     plus). Un anneau dépassé entre deux lectures perd ses plus vieilles entrées (`lost`) ; un
     nombre d'entrées qui recule signale une cible redémarrée (`restarted`)."""
 
-    def __init__(self, addr: int):
+    def __init__(self, addr: int, hz_addr: int | None = None):
         self.addr = addr
+        #: `gdbtrace_task_log_hz` du firmware : fréquence de ses horodatages (lue une fois)
+        self.hz_addr = hz_addr
+        self.hz: int | None = None
         self.head = 0                # entrées déjà lues
         self.lost = 0
         self.read_entries = 0
@@ -235,6 +240,8 @@ class TaskLogReader:
         magic, size, head = (int.from_bytes(hdr[i:i + 4], "little") for i in (0, 4, 8))
         if magic != TASK_LOG_MAGIC or not size:
             return []                # ordonnanceur pas encore démarré
+        if self.hz_addr is not None and self.hz is None:
+            self.hz = int.from_bytes(read(self.hz_addr, 4), "little") or None
         if head < self.head:         # cible redémarrée : la mesure repart
             self.head, self._last, self._epoch = 0, None, 0
             self.restarted = True

@@ -653,9 +653,10 @@ def drop_exit_frames(session, frames: list) -> list:
     return frames
 
 
-def task_backtrace(session, regs: dict[str, int]) -> list:
+def task_backtrace(session, regs: dict[str, int], drop=None) -> list:
     """Pile d'appels d'une tâche : charge ses registres dans gdb le temps de dérouler la pile,
-    puis restaure **toujours** les registres d'origine. Cible arrêtée uniquement."""
+    puis restaure **toujours** les registres d'origine. Cible arrêtée uniquement. `drop(session,
+    frames)` retire la frame factice de fin de tâche (défaut : celle de FreeRTOS)."""
     if session.state != "stopped":
         raise RuntimeError("la cible doit être arrêtée")
     names = RISCV_CORE_REGS if getattr(session, "riscv", False) else CORE_REGS
@@ -664,7 +665,7 @@ def task_backtrace(session, regs: dict[str, int]) -> list:
         for r in names:
             if r in regs:
                 session.write_register(r, regs[r])
-        return drop_exit_frames(session, session.backtrace())
+        return (drop or drop_exit_frames)(session, session.backtrace())
     finally:
         for r in names:
             session.write_register(r, saved[r])

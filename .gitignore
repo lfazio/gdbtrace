@@ -22,3 +22,4 @@ examples/flashalgo/*.pack
 # extension VS Code empaquetée
 vscode/gdbtrace/*.vsix
 vscode/gdbtrace/node_modules/
+examples/riot/bin/

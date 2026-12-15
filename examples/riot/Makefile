@@ -1,0 +1,21 @@
+# Démo RIOT de GdbTrace : threads, messages, mutex, journal des changements de thread.
+# Sources de RIOT : tools/fetch_riot.sh (dans .cache/riot). Par défaut, carte micro:bit
+# (nRF51822, Cortex-M0), émulée par QEMU (-M microbit) ; BOARD=nucleo-f446re… pour une carte.
+APPLICATION = gdbtrace-riot
+BOARD ?= microbit
+RIOTBASE ?= $(CURDIR)/../../.cache/riot
+# noms et piles des threads (thread_t.name, stack_start, stack_size ; piles remplies)
+DEVELHELP ?= 1
+QUIET ?= 1
+USEMODULE += ztimer_msec ztimer_usec sched_cb core_msg core_mutex
+# ztimer_msec sur periph_timer (TIMER), pas sur le RTC du nRF51 : QEMU microbit ne l'émule pas
+USEMODULE += ztimer_no_periph_rtt
+# détenteur des mutex (mutex_t.owner), montré par GdbTrace
+USEMODULE += core_mutex_priority_inheritance
+CFLAGS += -O1 -g3 -fno-inline-functions-called-once
+include $(RIOTBASE)/Makefile.include
+
+# ELF à un nom fixe pour la carte par défaut (tests/test_riot.py : examples/riot/riot.elf)
+all: riot.elf
+riot.elf: $(ELFFILE)
+	cp $(ELFFILE) $@
