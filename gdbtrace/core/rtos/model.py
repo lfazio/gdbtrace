@@ -83,6 +83,32 @@ class RtosSnapshot:
     def current(self) -> Task | None:
         return next((t for t in self.tasks if t.current), None)
 
+    @property
+    def overflows(self) -> list[Task]:
+        """Tâches dont la pile a débordé (`Task.stack_overflow`)."""
+        return [t for t in self.tasks if t.stack_overflow]
+
+
+#: octets du fond de pile qui doivent garder le motif de remplissage (comme le contrôle de pile
+#: de FreeRTOS, méthode 2 : les 16 derniers octets)
+STACK_GUARD = 16
+
+
+def stack_overflow(task: Task, check_sp: bool = True, guard: int = STACK_GUARD) -> str | None:
+    """Débordement de pile d'une tâche, avec sa raison, ou None. Pile descendante de
+    `stack_base` (bas) à `stack_end` (dernier mot) ; `stack_free_min` : octets du fond encore au
+    motif de remplissage ; `stack_top` : SP (réel pour la tâche courante arrêtée, sauvegardé
+    sinon). `check_sp` faux : SP inconnu (tâche courante, cible en marche), non contrôlé."""
+    if task.stack_free_min is not None and task.stack_free_min < guard:
+        return (f"fond de pile écrasé ({task.stack_free_min} octet(s) au motif de remplissage, "
+                f"{guard} attendus)")
+    sp = task.stack_top if check_sp else None
+    if task.stack_base and sp is not None and sp < task.stack_base:
+        return f"sp {sp:#010x} sous le bas de la pile ({task.stack_base:#010x})"
+    if task.stack_end is not None and sp is not None and sp > task.stack_end + 4:
+        return f"sp {sp:#010x} au-dessus du haut de la pile ({task.stack_end + 4:#010x})"
+    return None
+
 
 class Incoherent(Exception):
     """Structures du noyau incohérentes (lues pendant une modification)."""

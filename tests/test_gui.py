@@ -246,6 +246,33 @@ def test_rtos_view(rtos_app):
     assert app.session.frame().func == "worker_step"           # registres restaurés
     wins[0].destroy()
 
+    # breakpoint limité à une tâche (menu de la vue) : producer appelle aussi vTaskDelay
+    worker = v.snap.task("worker")
+    bp = v.break_for_task("vTaskDelay", worker)
+    assert bp is not None and "pxCurrentTCB" in (bp.condition or "")
+    for _ in range(2):
+        stops = app.session.stop_count               # un nouvel arrêt, pas celui d'avant le Go
+        app.go()
+        assert pump(app, lambda: app.session.stop_count > stops and app.session.state == "stopped"
+                    and app.current_frame is not None and app.current_frame.func == "vTaskDelay")
+        assert pump(app, lambda: app.task_label.cget("text") == "tâche : worker")
+    app.session.delete_break(bp.number)
+
+    # débordement de pile : fond de la pile de sleeper écrasé, ligne en rouge, barre d'état
+    sleeper = v.snap.task("sleeper")
+    saved = app.session.read_memory(sleeper.stack_base, 16)
+    app.session.write_memory(sleeper.stack_base, b"\0" * 8)
+    try:
+        v.refresh()
+        row = f"{sleeper.tcb:x}"
+        assert "overflow" in v.tasks.item(row, "tags")
+        assert v.tasks.item(row, "values")[6].startswith("DÉBORDEMENT DE PILE")
+        assert "Débordement de pile : tâche « sleeper »" in app.status.get()
+    finally:
+        app.session.write_memory(sleeper.stack_base, saved)
+    v.refresh()
+    assert "overflow" not in v.tasks.item(f"{sleeper.tcb:x}", "tags")
+
     # en marche : mise à jour par le canal live
     tick0 = v.snap.tick
     app.go()

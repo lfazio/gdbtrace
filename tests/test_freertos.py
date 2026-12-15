@@ -123,6 +123,27 @@ def test_states_from_tcbs_when_lists_never_read_coherently():
     assert "hors des listes" in fr.snapshot(L, mem.read, prev=prev).incoherent
 
 
+def test_stack_overflow_synthetic():
+    """Débordement de pile : fond de la pile écrasé (motif de remplissage), SP sauvegardé hors
+    de la pile ; le SP sauvegardé de la tâche courante, périmé en marche, n'est pas contrôlé."""
+    L = tiny_layout()
+    assert fr.snapshot(L, build(Mem(), L).read).overflows == []
+    mem = build(Mem(), L)
+    mem.b[A + 0x400:A + 0x404] = b"\0\0\0\0"                # fond de la pile de A écrasé
+    snap = fr.snapshot(L, mem.read)
+    assert [t.tcb for t in snap.overflows] == [A]
+    assert "fond de pile écrasé (0 octet" in snap.overflows[0].stack_overflow
+    mem = build(Mem(), L)
+    mem.w(B + L.tcb_top, B + 0x400 - 8)                        # SP sauvegardé de B sous sa pile
+    snap = fr.snapshot(L, mem.read)
+    assert [t.tcb for t in snap.overflows] == [B] and "sous le bas" in snap.overflows[0].stack_overflow
+    mem = build(Mem(), L)
+    mem.w(A + L.tcb_top, A + 0x400 - 8)                        # A courante : SP inconnu en marche
+    assert fr.snapshot(L, mem.read).overflows == []
+    snap = fr.snapshot(L, mem.read, current_sp=A + 0x400 - 8)  # arrêtée : SP réel contrôlé
+    assert [t.tcb for t in snap.overflows] == [A]
+
+
 def test_current_task_between_two_lists():
     """La tâche courante sortie de la liste prête, pas encore dans celle des délais (vTaskDelay,
     ordonnanceur suspendu, interrompue par un SysTick entre uxListRemove et vListInsert) :
@@ -321,3 +342,43 @@ def test_live_snapshots_while_running(rtos):
     finally:
         poller.stop()
         lm.close()
+
+
+@needs_qemu
+def test_task_breakpoint_and_stack_overflow(rtos_session, capsys):
+    """Breakpoint limité à une tâche (condition sur pxCurrentTCB) : producer appelle aussi
+    vTaskDelay, l'arrêt n'a lieu que dans worker. Débordement de pile signalé : fond de la pile
+    de sleeper écrasé par le débogueur, puis rendu."""
+    from gdbtrace.core.scripting import ScriptAPI
+    s = rtos_session
+    if s.state == "running":
+        s.halt()
+        s.wait_stopped(5)
+    api = ScriptAPI(s, s.target.live_memory())
+    try:
+        assert api.rtos().overflows == []
+        with pytest.raises(KeyError, match="tâche inconnue"):
+            api.break_("vTaskDelay", task="personne")
+        bp = api.break_("vTaskDelay", task="worker")
+        try:
+            for _ in range(4):
+                s.go()
+                s.wait_stopped(5)
+                assert s.frame().func == "vTaskDelay" and api.rtos().current.name == "worker"
+        finally:
+            api.delete(bp.number)
+        sleeper = api.rtos().task("sleeper")
+        saved = s.read_memory(sleeper.stack_base, 16)
+        s.write_memory(sleeper.stack_base, b"\0" * 8)
+        try:
+            snap = api.rtos()
+            assert [t.name for t in snap.overflows] == ["sleeper"]
+            assert "fond de pile écrasé" in snap.task("sleeper").stack_overflow
+            capsys.readouterr()
+            api.tasks()
+            assert "!! débordement de pile : sleeper" in capsys.readouterr().out
+        finally:
+            s.write_memory(sleeper.stack_base, saved)
+        assert api.rtos().overflows == []
+    finally:
+        api.live.close()

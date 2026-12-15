@@ -120,9 +120,10 @@ TOOLS = [
     _tool("break", "Poser un breakpoint", "Pose un breakpoint. `location` : fonction, "
           "fichier:ligne ou *adresse ; `condition` (expression C) ; `count` : arrêt au Nᵉ "
           "passage ; `log` : message à chaque passage ({expr}, {expr:hex}…), la cible repart ; "
-          "`hardware` ; `temporary`.",
+          "`hardware` ; `temporary` ; `task` : seulement quand cette tâche du RTOS tourne (nom, "
+          "voir l'outil rtos).",
           {"location": _S, "condition": _S, "count": _I, "log": _S, "hardware": _B,
-           "temporary": _B}, ("location",)),
+           "temporary": _B, "task": _S}, ("location",)),
     _tool("watch", "Poser un watchpoint", "Pose un watchpoint sur une expression (variable) : "
           "`access` = write (défaut), read ou rw (lecture et écriture).",
           {"expression": _S, "access": {"type": "string", "enum": ["write", "read", "rw"]}},
@@ -234,13 +235,14 @@ TOOLS = [
           {"name": _S, "svd": _S, "force": _B}),
     _tool("threads", "Threads", "Threads (programme natif, ou tâches RTOS exposées par le "
           "serveur) ; `select` : nom ou numéro du thread qui devient courant.", {"select": _S}),
-    _tool("rtos", "Tâches RTOS", "Tâches FreeRTOS : état, priorité, pile utilisée, CPU, objet "
-          "attendu.", read_only=True),
-    _tool("task", "Contexte d'une tâche", "Registres et pile d'appels d'une tâche FreeRTOS "
+    _tool("rtos", "Tâches RTOS", "Tâches du RTOS (FreeRTOS, RIOT, ThreadX, Zephyr) : état, "
+          "priorité, pile utilisée, CPU, objet attendu ; débordements de pile signalés.",
+          read_only=True),
+    _tool("task", "Contexte d'une tâche", "Registres et pile d'appels d'une tâche du RTOS "
           "suspendue, par son nom (cible arrêtée).", {"name": _S}, ("name",), read_only=True),
-    _tool("queues", "Objets du noyau", "Queues, sémaphores et mutex FreeRTOS du registre "
-          "(vQueueAddToRegistry) : remplissage, détenteur, tâches en attente.", read_only=True),
-    _tool("task_times", "Temps par tâche", "Temps par tâche FreeRTOS : activations, brut, net "
+    _tool("queues", "Objets du noyau", "Objets du noyau du RTOS (FreeRTOS : registre des queues, "
+          "vQueueAddToRegistry) : remplissage, détenteur, tâches en attente.", read_only=True),
+    _tool("task_times", "Temps par tâche", "Temps par tâche du RTOS : activations, brut, net "
           "(sans les exceptions), part du temps, tranches ; par l'ITM (port 31) ou le journal en "
           "RAM `gdbtrace_task_log`. `top` lignes (défaut 20) ; `unit` : us (défaut) ou cycles.",
           {"top": _I, "unit": _S}, read_only=True),
@@ -702,9 +704,10 @@ class GdbTraceMcp:
 
     # --- breakpoints
     def tool_break(self, location: str, condition: str | None = None, count: int | None = None,
-                   log: str | None = None, hardware: bool = False, temporary: bool = False) -> str:
+                   log: str | None = None, hardware: bool = False, temporary: bool = False,
+                   task: str | None = None) -> str:
         bp = self.api.break_(location, hw=hardware, temporary=temporary, condition=condition,
-                             count=count, log=log)
+                             count=count, log=log, task=task)
         return f"breakpoint {_bp_text(bp)}"
 
     def tool_watch(self, expression: str, access: str = "write") -> str:

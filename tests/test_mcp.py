@@ -380,6 +380,12 @@ def test_rtos_tools(client, rtos_elf):
     q = c("queues")
     assert "cmd_queue" in q and "data_mutex" in q
     assert "inconnue" in c("task", ok=False, name="personne")
+    # breakpoint limité à une tâche : producer appelle aussi vTaskDelay
+    bp = c("break", location="vTaskDelay", task="worker")
+    assert "pxCurrentTCB" in bp
+    c("go")
+    assert "vTaskDelay" in c("status") and "*worker" in c("rtos")
+    assert "inconnue" in c("break", ok=False, location="vTaskDelay", task="personne")
 
 
 @pytest.mark.skipif(not (shutil.which("cc") and shutil.which("gdb-multiarch")),

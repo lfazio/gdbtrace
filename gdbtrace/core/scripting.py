@@ -1521,6 +1521,8 @@ class ScriptAPI:
             mark = "*" if t.current else " "
             print(f"{mark}{t.name:<11} {t.state:<10} {t.priority:>4}  {stack:>11}  {pct:>5}  "
                   f"{cpu:>6}  {t.waiting_on or ''}")
+        for t in snap.overflows:
+            print(f"!! débordement de pile : {t.name} : {t.stack_overflow}")
         return snap.tasks
 
     def threads(self) -> list:
@@ -1662,12 +1664,33 @@ class ScriptAPI:
     # breakpoints
     def break_(self, loc: str, hw: bool = False, temporary: bool = False,
                condition: str | None = None, count: int | None = None, log: str | None = None,
-               action: Callable[[StopRecord], object] | None = None, stop: bool = False):
+               action: Callable[[StopRecord], object] | None = None, stop: bool = False,
+               task: str | int | None = None):
         """Break.Set. `count` : arrêt au Nᵉ passage ; `log` : message à chaque passage
         (`{expr}`, `{expr:hex}`…), la cible repart ; `action(arret)` : fonction appelée à chaque
-        passage, cible arrêtée (vrai : arrêt, texte : journalisé) ; `stop` : arrêt après l'action."""
+        passage, cible arrêtée (vrai : arrêt, texte : journalisé) ; `stop` : arrêt après l'action ;
+        `task` : seulement quand cette tâche du RTOS tourne (nom, ou adresse de son bloc de
+        contrôle), condition ajoutée à `condition`. Dans une interruption, la tâche courante est
+        celle qui a été interrompue."""
+        if task is not None:
+            condition = self._task_condition(task, condition)
         return self.s.break_(loc, hw=hw, temporary=temporary, condition=condition, count=count,
                              log=log, action=_record_action(action), stop=stop)
+
+    def _task_condition(self, task: str | int, condition: str | None) -> str:
+        """Condition gdb « la tâche courante est `task` » (bloc de contrôle résolu maintenant)."""
+        layout = self._rtos_layout()
+        if isinstance(task, int):
+            tcb = task
+        else:
+            snap = self.rtos()
+            t = snap.task(task)
+            if t is None:
+                raise KeyError(f"tâche inconnue : {task} (tâches : "
+                               + ", ".join(x.name for x in snap.tasks) + ")")
+            tcb = t.tcb
+        expr = f"(unsigned long)({rtosmod.current_expr(layout)}) == {tcb:#x}"
+        return f"({expr}) && ({condition})" if condition else expr
 
     def break_options(self, num, **options) -> None:
         """Change `condition`, `count`, `log`, `action` ou `stop` d'un breakpoint ou d'un

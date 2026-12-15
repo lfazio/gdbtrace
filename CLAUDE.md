@@ -260,6 +260,17 @@ mais avec son firmware de test.
   tracé, sans instruction connue. FreeRTOS : port « RISCV » (cadre de portContext.h, 31 mots),
   ra initial à 0 (frame factice retirée par `drop_exit_frames`), journal des tâches horodaté
   par mtime (`TraceManager.task_clock_hz`) ; `examples/freertos/main.c` partagé (`__riscv`).
+- RTOS (`core/rtos/`, jalon 29) : registre `core/rtos/__init__.py` (`KINDS`, `LABELS`, `detect`,
+  `layout_for`) et aiguillage d'après `layout.kind` ; chaque module (`freertos`, …) suit le
+  contrat décrit en tête (`layout_from_session`, `snapshot`, `task_context`, `namer`,
+  `current_task_reader`, `current_expr`…) ; modèle commun `core/rtos/model.py` (`Task`,
+  `KernelObject`, `RtosSnapshot`). Les consommateurs (API, MCP, DAP, vues RTOS / Profil /
+  Temps des tâches, `--os`, `OS_VIEWS`, boîte de dialogue) ne passent que par le registre.
+  Breakpoint par tâche : `break_(…, task=)` (MCP `break`, menu de la vue RTOS) ajoute la
+  condition `current_expr == bloc de contrôle` ; dans une interruption, la tâche courante est
+  l'interrompue. Débordement de pile (`model.stack_overflow`, `RtosSnapshot.overflows`) : moins
+  de 16 octets au motif de remplissage au fond, ou SP hors de la pile (pas celui, périmé, de la
+  tâche courante en marche) ; ligne rouge et avertissement de la vue RTOS, `tasks()`.
 - Caches L1 (`core/caches.py`, jalon 28 ; M7, M55, M85 d'après CPUID, jamais lus ailleurs :
   zone réservée de l'ARMv6-M) : géométrie par CSSELR → CCSIDR (écriture sondée comme
   MPU_RNR), CCR ; maintenance (ICIALLU, DC*SW par set/voie, DC*MVAC par ligne). Mesuré sur la

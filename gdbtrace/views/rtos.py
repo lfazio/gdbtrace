@@ -54,7 +54,12 @@ class RtosView(View):
         bold = (self.mono.actual("family"), self.mono.actual("size"), "bold")
         self.tasks.tag_configure("current", font=bold)
         self.tasks.tag_configure("stackwarn", background="#ffd8d8")
+        self.tasks.tag_configure("overflow", background="#ff9090")
         self.tasks.bind("<Double-1>", self._open_context)
+        self.menu = tk.Menu(self, tearoff=False)
+        self.menu.add_command(label="Contexte de la tâche", command=self._open_context)
+        self.menu.add_command(label="Breakpoint, cette tâche seulement…", command=self._task_break)
+        self.tasks.bind("<Button-3>", self._popup)
 
         self.objects = self._tree(of, [("kind", "Type", 120), ("fill", "État", 110),
                                        ("wsend", "Attente envoi", 120),
@@ -63,6 +68,7 @@ class RtosView(View):
 
         self.layout = None                       # disposition du RTOS (core/rtos)
         self.snap: rtosmod.RtosSnapshot | None = None
+        self._warned: set[tuple[int, str]] = set()   # débordements déjà signalés
         self._status("")
 
     @staticmethod
@@ -140,13 +146,15 @@ class RtosView(View):
             if t.current and not self.stopped:
                 stack = "~" + stack   # SP de la tâche courante inconnu en marche
             tags = [t.state] + (["current"] if t.current else []) + \
-                   (["stackwarn"] if pct is not None and pct > 90 else [])
+                   (["overflow"] if t.stack_overflow else
+                    ["stackwarn"] if pct is not None and pct > 90 else [])
             self.tasks.insert("", "end", iid=f"{t.tcb:x}", text=t.name, tags=tags, values=(
                 t.state, _fmt_prio(t), stack,
                 f"{pct:.0f} %" if pct is not None else "?",
                 f"{t.stack_free_min} o" if t.stack_free_min is not None else "?",
                 f"{t.cpu:.1f} %" if t.cpu is not None else "",
-                t.waiting_on or "", f"{t.tcb:08x}"))
+                f"DÉBORDEMENT DE PILE : {t.stack_overflow}" if t.stack_overflow else t.waiting_on or "",
+                f"{t.tcb:08x}"))
         if sel and self.tasks.exists(sel):
             self.tasks.focus(sel)
             self.tasks.selection_set(sel)
@@ -163,6 +171,18 @@ class RtosView(View):
                 f"{o.handle:08x}"))
         self._status("")
         self.app.set_current_task(snap.current.name if snap.current else None)
+        self._warn_overflows(snap)
+
+    def _warn_overflows(self, snap: rtosmod.RtosSnapshot) -> None:
+        """Débordement de pile : barre d'état et console, une fois par tâche et par raison."""
+        for t in snap.overflows:
+            key = (t.tcb, t.stack_overflow)
+            if key in self._warned:
+                continue
+            self._warned.add(key)
+            msg = f"Débordement de pile : tâche « {t.name} » : {t.stack_overflow}"
+            self.app.status.set(msg)
+            self.app.write_console(msg + "\n", "err")
 
     def on_program_changed(self) -> None:
         self.on_disconnected()
@@ -171,6 +191,7 @@ class RtosView(View):
         if self.app.poller:
             self.app.poller.unsubscribe(self)
         self.layout = self.snap = None
+        self._warned.clear()
         self.tasks.delete(*self.tasks.get_children())
         self.objects.delete(*self.objects.get_children())
         self.app.set_current_task(None)
@@ -183,16 +204,45 @@ class RtosView(View):
 
     # ------------------------------------------------------------------ contexte d'une tâche
     def _open_context(self, _e=None) -> None:
-        iid = self.tasks.focus()
-        if not iid or self.snap is None:
-            return
-        task = next((t for t in self.snap.tasks if f"{t.tcb:x}" == iid), None)
+        task = self._selected_task()
         if task is None:
             return
         if not self.stopped:
             self.app.status.set("Arrêter la cible pour afficher le contexte d'une tâche")
             return
         self.app.safe(self.show_context, task)
+
+    def _popup(self, e) -> None:
+        iid = self.tasks.identify_row(e.y)
+        if iid:
+            self.tasks.focus(iid)
+            self.tasks.selection_set(iid)
+            self.menu.tk_popup(e.x_root, e.y_root)
+
+    def _selected_task(self) -> rtosmod.Task | None:
+        iid = self.tasks.focus()
+        if not iid or self.snap is None:
+            return None
+        return next((t for t in self.snap.tasks if f"{t.tcb:x}" == iid), None)
+
+    def _task_break(self) -> None:
+        """Breakpoint qui n'arrête que dans la tâche choisie (condition sur la tâche courante)."""
+        from tkinter import simpledialog
+        task = self._selected_task()
+        if task is None:
+            return
+        loc = simpledialog.askstring("Breakpoint", f"Emplacement (fonction, fichier:ligne, *adresse), "
+                                     f"arrêt seulement dans « {task.name} » :", parent=self)
+        if loc:
+            self.break_for_task(loc.strip(), task)
+
+    def break_for_task(self, loc: str, task: rtosmod.Task):
+        """Pose le breakpoint `loc` limité à `task` (par l'API de script : même condition)."""
+        bp = self.app.safe(lambda: self.app.api.break_(loc, task=task.tcb))
+        if bp is not None:
+            self.app.status.set(f"Breakpoint {bp.number} : {loc}, tâche « {task.name} » seulement")
+            self.app.breakpoints_changed()
+        return bp
 
     def show_context(self, task: rtosmod.Task) -> "TaskContextWindow":
         regs, frames = rtosmod.task_context(self.session, self.layout, task)

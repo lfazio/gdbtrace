@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from ..gdb_backend import GdbError
 from .model import Incoherent, KernelObject, Reader, RtosSnapshot, Task  # noqa: F401 - réexportés
 from .model import read_cstr as _read_cstr
+from .model import stack_overflow
 from .model import u as _u
 
 #: contrat du registre (core/rtos/__init__.py)
@@ -447,6 +448,8 @@ def _snapshot(L, read, prev, current_sp, scan_stacks, collect) -> RtosSnapshot:
         if t.current and current_sp is not None and t.stack_end is not None:
             t.stack_top = current_sp
             t.stack_used = t.stack_end + 4 - current_sp
+        # SP de la tâche courante inconnu en marche (sans current_sp) : pxTopOfStack est périmé
+        t.stack_overflow = stack_overflow(t, check_sp=not t.current or current_sp is not None)
 
     objects = _objects(L, read, objects_raw, tasks)
     # nom de l'objet attendu : une tâche bloquée sur un sémaphore/mutex attend en « réception »
