@@ -30,9 +30,11 @@ make -C examples/multicore-an521 # deux Cortex-M33 (QEMU mps2-an521, --core cpu1
 make -C examples/riscv           # RISC-V rv32imac (QEMU virt) : demo.elf (fautes, CLINT), freertos.elf
 tools/fetch_riot.sh              # sources de RIOT 2026.10 dans .cache/riot (sinon test_riot ignoré)
 make -C examples/riot            # démo RIOT : riot.elf (micro:bit, QEMU -M microbit ; BOARD=… pour une carte)
-make -C examples/threadx         # démo ThreadX : threadx.elf (QEMU mps2-an385), threadx-m4f.elf (an386) ; noyau v6.4.2 dans le dépôt
-tools/fetch_zephyr.sh            # Zephyr v4.5.0 + CMSIS dans .cache/zephyr (dtc, cmake, ninja, west)
+make -C examples/riot BOARD=nucleo-f446re   # riot-nucleo-f446re.elf (thread fpu) ; BOARD=nucleo-f072rb : riot-nucleo-f072rb.elf
+make -C examples/threadx         # démo ThreadX : threadx.elf (QEMU mps2-an385), threadx-m4f.elf (an386), threadx-nucleo-f446.elf ; noyau v6.4.2 dans le dépôt
+tools/fetch_zephyr.sh            # Zephyr v4.5.0 + CMSIS dans .cache/zephyr (dtc, cmake, ninja, west) ; --stm32 : + hal_stm32
 make -C examples/zephyr          # démo Zephyr : zephyr.elf (mps2/an385, arm-none-eabi-gcc : gnuarmemb), zephyr-m4f.elf (mps2/an386, fpu.conf)
+make -C examples/zephyr nucleo   # zephyr-nucleo-f446re.elf (nucleo.conf : FPU partagée, CONFIG_DEBUG_THREAD_INFO ; hal_stm32)
 .venv/bin/python -m gdbtrace examples/firmware/demo.elf               # GUI sur QEMU
 .venv/bin/python -m gdbtrace examples/firmware/demo.elf --etm-sim     # + trace ETM simulée
 .venv/bin/python -m gdbtrace fw.elf --batch --script s.py             # sans GUI
@@ -82,7 +84,12 @@ paramétrée par carte (`-k g070`, `-k f072`), `examples/nucleo-g070` / `nucleo-
 sans trace, run-control et chrono éprouvés dans `extra`, temps des tâches par le journal en
 RAM ; `tests/test_board_f446.py`, Nucleo-F446RE,
 `examples/nucleo-f446` flashé, ETMv3 par SWO en start/stop sur `worker_step`, plus un filtre
-par plage en batch comparé à OpenCSD). Chaque test sur carte lance la session de sa
+par plage en batch comparé à OpenCSD ; `tests/test_board_rtos.py`, démos RIOT (F446, F072),
+ThreadX et Zephyr (F446) par `configs/<carte>-<rtos>.yaml` avec `rtos: auto`, paramétré par
+démo (`-k riot-f446`…) : vues RTOS et Temps des tâches (journal en RAM), suivi, `go_task`,
+breakpoint par tâche, contexte FPU, threads d'OpenOCD comparés aux nôtres (`OPENOCD_EXACT` : ce
+qu'OpenOCD 0.12 lit juste), firmware de test habituel reflashé à la fin, `boards.reflash`).
+Chaque test sur carte lance la session de sa
 configuration (`--config configs/<carte>.yaml`) ; `tests/test_config.py` vérifie qu'elle
 redonne exactement les arguments de la session de test. Options : `--boards=auto|require|skip` (`tests/boards.py` trouve la sonde par
 `/sys` puis l'IDCODE, lu par OpenOCD ou ST-LINK_gdbserver). Le GUI tourne par le vrai
@@ -289,6 +296,10 @@ mais avec son firmware de test.
   sans source = noyau). `follow_task`, `in_task` (API), paramètre `task` des outils MCP
   `backtrace` / `registers` / `evaluate`, portées Locales / Registres des frames de tâche du DAP ;
   vue RTOS : double-clic ou menu « Suivre cette tâche », `App.follow_label`.
+  OpenOCD `--rtos` : contexte quand même le nôtre (OpenOCD 0.12 relit faux r4-r11 de RIOT, tout
+  ThreadX v6, le sp de Zephyr à FPU partagée), écrit dans le thread de l'arrêt
+  (`Session.select_core_thread`, `on_core_thread` : seul thread aux registres du cœur ; une
+  écriture de registre y va au cœur quel que soit le thread), thread choisi avant remis.
   `-data-list-register-values` rend les valeurs **déroulées de la frame choisie** :
   `read_registers_raw` lit toujours la frame 0 (`--thread T --frame 0`), sinon les « registres
   réels » gardés seraient ceux d'une appelante. Reprise d'une tâche (`go_task(tâche, frame=k)`,
@@ -312,7 +323,8 @@ mais avec son firmware de test.
   CONFIG_FPU_SHARING) : tâche `fpu` (`examples/common/gdbtrace_fpu.c`, s16-s31 chargés en
   assembleur autour de l'appel bloquant `gdbtrace_fpu_blocking`) ; `conftest.check_fpu_task` compare
   le contexte lu au relevé fait quand elle tournait, puis à celui que le RTOS remet (`go_task`).
-  RIOT : mémoire synthétique seulement (pas de carte RIOT à FPU sous QEMU).
+  RIOT : mémoire synthétique sous QEMU (pas de carte RIOT à FPU), thread `fpu` sur la F446
+  (`MODULE_CORTEXM_FPU`, test sur carte).
   - RIOT (`riot.py`, démo `examples/riot` sur micro:bit, Cortex-M0) : `sched_threads[pid]` →
     `thread_t` (pid contrôlé), `sched_active_thread` (NULL : `sched_arch_idle`, pas de thread
     idle) ; pile de `stack_start` au `thread_t` (placé en haut), motif de DEVELHELP (chaque mot =
@@ -675,8 +687,9 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   disque (`boards.record_on_board`, `replay_checks` : F746 et F446 en SWO, N6 en ETR).
   Matrice jalon × carte : `Documentations/Jalons.md`. Un
   firmware recompilé déplace `worker_step` : `etm-stop` de `nucleo-f446re.yaml` est son
-  `bx lr` (vérifié par le test). Non validé sur sonde
-  réelle : `--rtos`, port de trace parallèle, MTB (dont le sens de
+  `bx lr` (vérifié par le test). Prêts, pas encore passés : démos RIOT, ThreadX et Zephyr sur
+  carte et `--rtos` (`tests/test_board_rtos.py`). Non validé sur sonde
+  réelle : port de trace parallèle, MTB (dont le sens de
   l'adresse source d'une entrée d'exception : prise comme adresse de retour). ETMv4 : M7 (ETMv4.0, par SWO) et M55 (ETMv4.5, par l'ETR d'un
   STM32N6), cycle-accurate et horodatage compris ; la branche d'un BF* (v8.1-M) n'est pas
   suivie.

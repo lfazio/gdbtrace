@@ -539,6 +539,19 @@ def run_gui(argv: list[str], name: str, ready, cleanup=None, extra=None) -> dict
     return result
 
 
+def reflash(spec: BoardSpec, firmware: str, serial: str) -> None:
+    """Remet sur la carte son firmware de test habituel (examples/<firmware>, ELF du même nom),
+    après un test qui en a flashé un autre (démos RTOS) : session --batch, programmation et
+    vérification seules, le programme laissé en marche."""
+    folder = os.path.join(ROOT, "examples", firmware)
+    subprocess.run(["make", "-s", "-C", folder], check=True)
+    r = subprocess.run([sys.executable, "-m", "gdbtrace", os.path.join(folder, f"{firmware}.elf"),
+                        "--openocd", os.path.join(ROOT, spec.openocd_cfg), "--program", "--go",
+                        "--batch"], capture_output=True, text=True, timeout=300, cwd=ROOT,
+                       env={**os.environ, "STLINK_SERIAL": serial, "PYTHONPATH": ROOT})
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+
+
 # ====================================================================== trace sur disque
 RECORD_SCRIPT = r'''
 import json, time

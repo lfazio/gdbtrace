@@ -20,7 +20,11 @@ SRCS = startup.c main.c $(wildcard $(T)/common/src/tx_*.c) $(wildcard $(P)/src/*
 M4F_CFLAGS = $(subst -mcpu=cortex-m3,-mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard,$(CFLAGS)) \
           -DGDBTRACE_FPU_TASK
 
-all: threadx.elf threadx-m4f.elf
+# threadx-nucleo-f446.elf : Nucleo-F446RE (M4F à 16 MHz sur HSI, flash), démarrage de cette démo
+# et carte mémoire de ../nucleo-f446 ; thread « fpu » aussi (configs/nucleo-f446re-threadx.yaml).
+F446_CFLAGS = $(M4F_CFLAGS) -DCPU_HZ=16000000u
+
+all: threadx.elf threadx-m4f.elf threadx-nucleo-f446.elf
 
 threadx.elf: $(SRCS) ../firmware/link.ld
 	$(CC) $(CFLAGS) $(LDFLAGS) $(SRCS) -o $@ -lc -lgcc
@@ -28,5 +32,9 @@ threadx.elf: $(SRCS) ../firmware/link.ld
 threadx-m4f.elf: $(SRCS) ../common/gdbtrace_fpu.c ../common/gdbtrace_fpu.h ../firmware/link.ld
 	$(CC) $(M4F_CFLAGS) $(LDFLAGS) $(SRCS) ../common/gdbtrace_fpu.c -o $@ -lc -lgcc
 
+threadx-nucleo-f446.elf: $(SRCS) ../common/gdbtrace_fpu.c ../common/gdbtrace_fpu.h ../nucleo-f446/link.ld
+	$(CC) $(F446_CFLAGS) $(subst ../firmware/link.ld,../nucleo-f446/link.ld,$(LDFLAGS)) \
+	    $(SRCS) ../common/gdbtrace_fpu.c -o $@ -lc -lgcc
+
 clean:
-	rm -f threadx.elf threadx-m4f.elf
+	rm -f threadx.elf threadx-m4f.elf threadx-nucleo-f446.elf

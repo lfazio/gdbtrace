@@ -340,12 +340,10 @@ def context_registers(layout: ZephyrLayout | None) -> list[str]:
 
 
 def task_context(session, layout: ZephyrLayout, task: Task) -> tuple[dict[str, int], list]:
-    """(registres, frames) d'un thread, cible arrêtée : le courant par les registres du cœur ;
-    avec OpenOCD `--rtos`, par son thread gdb ; sinon relu dans son k_thread et sur sa pile."""
+    """(registres, frames) d'un thread, cible arrêtée : le courant par les registres du cœur,
+    les autres relus dans leur k_thread et sur leur pile (avec OpenOCD `--rtos` aussi)."""
     if task.current:
-        return dict(session.registers()), drop_exit_frames(session, session.backtrace())
-    thread = session.thread_for(task.name)
-    if thread is not None:
-        return session.thread_context(thread)
+        with session.on_core_thread():
+            return dict(session.registers()), drop_exit_frames(session, session.backtrace())
     regs = task_registers(layout, task, session.read_memory)
     return regs, task_backtrace(session, regs, drop=drop_exit_frames)

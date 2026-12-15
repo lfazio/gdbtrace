@@ -1,0 +1,18 @@
+# Configuration GdbTrace : Nucleo-F446RE (Cortex-M4F), démo ThreadX à 16 MHz (HSI)
+# (make -C examples/threadx : threadx-nucleo-f446.elf, thread « fpu » en plus), par OpenOCD,
+# threads de ThreadX montrés aussi à gdb (rtos: auto ; OpenOCD 0.12 relit mal leurs registres,
+# les vues de GdbTrace ne s'en servent pas). Sans trace : la vue Temps des tâches lit le journal
+# en RAM. C'est la session du test sur carte (tests/test_board_rtos.py -k threadx-f446).
+# Plusieurs sondes : STLINK_SERIAL=<numéro>.
+gdbtrace: 1
+nom: Nucleo-F446RE (ThreadX)
+cible:
+  elf: ../examples/threadx/threadx-nucleo-f446.elf
+  svd: STM32F446.svd
+  cpu-hz: 16000000
+  programmer: true
+serveur:
+  type: openocd
+  openocd: [nucleo-f446re.cfg]
+  rtos: auto
+os: threadx

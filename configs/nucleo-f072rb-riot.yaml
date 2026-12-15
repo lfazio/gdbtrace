@@ -1,0 +1,17 @@
+# Configuration GdbTrace : Nucleo-F072RB (STM32F072RB, Cortex-M0), démo RIOT à 48 MHz
+# (make -C examples/riot BOARD=nucleo-f072rb), par OpenOCD, threads de RIOT montrés aussi à gdb
+# (rtos: auto). Ni ITM, ni SWO, ni ETM sur ce cœur : la vue Temps des tâches lit le journal en
+# RAM. C'est la session du test sur carte (tests/test_board_rtos.py -k riot-f072). Plusieurs
+# sondes : STLINK_SERIAL=<numéro>.
+gdbtrace: 1
+nom: Nucleo-F072RB (RIOT)
+cible:
+  elf: ../examples/riot/riot-nucleo-f072rb.elf
+  svd: STM32F0x2.svd
+  cpu-hz: 48000000
+  programmer: true
+serveur:
+  type: openocd
+  openocd: [nucleo-f072rb.cfg]
+  rtos: auto
+os: riot

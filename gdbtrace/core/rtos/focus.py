@@ -18,7 +18,10 @@ Tant qu'un contexte est chargé, écrire un registre est refusé (`Session.regis
 Le suivi survit aux arrêts, comme un thread choisi dans gdb : à l'arrêt suivant, `ensure()`
 relit le noyau ; la tâche suivie est la courante → rien à charger (registres réels) ;
 suspendue → son contexte est rechargé ; disparue → suivi levé (`note`). Avec OpenOCD `--rtos`
-(la tâche est un thread de gdb), son thread est sélectionné et aucun registre n'est écrit.
+(chaque tâche est aussi un thread de gdb), le contexte est quand même le nôtre : OpenOCD 0.12 le
+relit faux pour ThreadX v6, RIOT et Zephyr à FPU partagée (tests/test_board_rtos.py). Il est
+écrit dans le thread de l'arrêt (`Session.select_core_thread`), le seul qui porte les registres
+du cœur ; le thread choisi avant est remis avec les registres réels.
 
 Reprendre une tâche (`resume_target`, `go_task`) : breakpoint masqué au pc d'une frame de sa
 pile (0 : où elle est suspendue, k : à son retour dans la frame k), conditionné par « la tâche
@@ -111,12 +114,14 @@ def restore_registers(session, saved: dict[str, int]) -> None:
 
 @contextlib.contextmanager
 def registers_loaded(session, regs: dict[str, int]):
-    """Contexte `regs` dans le cœur le temps du bloc, registres réels **toujours** remis."""
-    saved = load_registers(session, regs)
-    try:
-        yield
-    finally:
-        restore_registers(session, saved)
+    """Contexte `regs` dans le cœur le temps du bloc (thread de l'arrêt : OpenOCD `-rtos`),
+    registres réels **toujours** remis."""
+    with session.on_core_thread():
+        saved = load_registers(session, regs)
+        try:
+            yield
+        finally:
+            restore_registers(session, saved)
 
 
 class TaskFocus:
@@ -131,8 +136,7 @@ class TaskFocus:
         self.saved: dict[str, int] | None = None
         #: SP de la tâche courante réelle (PSP) quand un contexte est chargé : instantané du noyau
         self.real_task_sp: int | None = None
-        #: OpenOCD --rtos : thread de gdb de la tâche, et celui qui était sélectionné avant
-        self.thread: str | None = None
+        #: OpenOCD --rtos : thread de gdb choisi avant celui de l'arrêt (remis avec les registres)
         self._prev_thread: str | None = None
         self._checked = -1                  # stop_count du dernier ensure()
         #: dernier changement subi (tâche disparue…), à dire par l'appelant
@@ -147,8 +151,8 @@ class TaskFocus:
 
     @property
     def loaded(self) -> bool:
-        """Un contexte de tâche est-il chargé (registres écrits, ou thread de gdb choisi) ?"""
-        return self.saved is not None or self.thread is not None
+        """Un contexte de tâche est-il chargé (registres écrits dans le cœur) ?"""
+        return self.saved is not None
 
     @property
     def following(self) -> bool:
@@ -159,7 +163,6 @@ class TaskFocus:
         if self.task is None:
             return ""
         how = ("registres relus sur sa pile" if self.saved is not None
-               else "thread du serveur gdb" if self.thread is not None
                else "tâche courante, registres du cœur" if self._checked == self.s.stop_count
                else "contexte rechargé à la prochaine lecture")
         return f"Tâche suivie : « {self.task.name} » — {how}"
@@ -191,12 +194,6 @@ class TaskFocus:
             return None
         self.task = t
         if t.current:
-            return t
-        thread = s.thread_for(t.name)
-        if thread is not None:              # OpenOCD --rtos : gdb connaît la tâche
-            self._prev_thread = s.current_thread()
-            s.select_thread(thread)
-            self.thread = thread
             return t
         self._load(task_registers(self.layout, t, s.read_memory))
         self.select_user_frame()
@@ -300,26 +297,31 @@ class TaskFocus:
     def _load(self, regs: dict[str, int]) -> None:
         s = self.s
         real_psp = None
+        self._prev_thread = s.select_core_thread()
         if "psp" in s.register_names():
             real_psp = s.read_registers_raw(["psp"]).get("psp")
-        self.saved = load_registers(s, regs)
+        try:
+            self.saved = load_registers(s, regs)
+        except Exception:
+            prev, self._prev_thread = self._prev_thread, None
+            s.reselect_thread(prev)
+            raise
         self.real_task_sp = real_psp if real_psp is not None else self.saved.get("sp")
         s.register_owner = f"tâche suivie « {self.task.name} »"
 
     def release(self) -> None:
         """Remet le contexte réel du cœur (le suivi continue : rechargé à l'arrêt suivant)."""
         s = self.s
-        if self.thread is not None:
-            prev = self._prev_thread
-            self.thread = self._prev_thread = None
-            if prev:
-                s.select_thread(prev)
         if self.saved is None:
             return
         saved, self.saved = self.saved, None
+        prev, self._prev_thread = self._prev_thread, None
         s.register_owner = None
         self.real_task_sp = None
-        restore_registers(s, saved)
+        try:
+            restore_registers(s, saved)
+        finally:
+            s.reselect_thread(prev)
 
     @contextlib.contextmanager
     def real(self):

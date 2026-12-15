@@ -170,6 +170,29 @@ static void *hog(void *arg)
     return NULL;
 }
 
+#ifdef MODULE_CORTEXM_FPU
+/* fpu (prio 6, cartes à FPU : nucleo-f446re) : s16-s31 chargés, attend 20 ms -> Sleeping
+ * (contexte FPU sauvé par isr_pendsv ; fpu.c, ../common/gdbtrace_fpu.c). Placé ici pour ne pas
+ * décaler les lignes des threads, citées par les tests. */
+#include "../common/gdbtrace_fpu.h"
+
+static char fpu_stack[STACK];
+
+static void fpu_block(uint32_t ms)
+{
+    ztimer_sleep(ZTIMER_MSEC, ms);
+}
+
+static void *fpu(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        gdbtrace_fpu_round(fpu_block, 20);
+    }
+    return NULL;
+}
+#endif
+
 __attribute__((noinline)) static void provoke_fault(void)
 {
     *(volatile uint32_t *)0xFFFFFFF0u = 1u;         /* écriture hors de toute mémoire */
@@ -186,6 +209,9 @@ int main(void)
     thread_create(worker_stack, sizeof(worker_stack), 6, 0, worker, NULL, "worker");
     thread_create(sleeper_stack, sizeof(sleeper_stack), 8, 0, sleeper, NULL, "sleeper");
     thread_create(hog_stack, sizeof(hog_stack), 9, 0, hog, NULL, "hog");
+#ifdef MODULE_CORTEXM_FPU
+    thread_create(fpu_stack, sizeof(fpu_stack), 6, 0, fpu, NULL, "fpu");
+#endif
     for (;;) {
         if (fault_kind) {
             provoke_fault();

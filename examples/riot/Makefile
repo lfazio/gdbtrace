@@ -15,7 +15,9 @@ USEMODULE += core_mutex_priority_inheritance
 CFLAGS += -O1 -g3 -fno-inline-functions-called-once
 include $(RIOTBASE)/Makefile.include
 
-# ELF à un nom fixe pour la carte par défaut (tests/test_riot.py : examples/riot/riot.elf)
-all: riot.elf
-riot.elf: $(ELFFILE)
+# ELF à un nom fixe : riot.elf pour la carte par défaut (tests/test_riot.py), riot-<carte>.elf
+# sinon (configs/nucleo-f446re-riot.yaml…)
+RIOT_ELF = $(if $(filter microbit,$(BOARD)),riot.elf,riot-$(BOARD).elf)
+all: $(RIOT_ELF)
+$(RIOT_ELF): $(ELFFILE)
 	cp $(ELFFILE) $@

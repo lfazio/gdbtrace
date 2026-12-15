@@ -1,6 +1,6 @@
 /*
- * Démo ThreadX de GdbTrace (QEMU mps2-an385, Cortex-M3, 25 MHz, tick de 1 ms ; mps2-an386 :
- * Cortex-M4F, thread « fpu » en plus).
+ * Démo ThreadX de GdbTrace (QEMU mps2-an385, Cortex-M3, 25 MHz, tick de 1 ms ; Cortex-M4F avec
+ * un thread « fpu » en plus : QEMU mps2-an386, et Nucleo-F446RE à 16 MHz).
  *
  *   consumer (prio 3) : attend cmd_queue                         -> file (cmd_queue)
  *   producer (prio 4) : envoie un message toutes les 10 ms         -> délai
@@ -12,13 +12,15 @@
  *
  * Changements de thread (TX_ENABLE_EXECUTION_CHANGE_NOTIFY) : _tx_execution_thread_enter écrit
  * le thread entrant sur le port ITM 31 et dans `gdbtrace_task_log` (même format que la démo
- * FreeRTOS), horodaté en cycles (SysTick et ticks), `gdbtrace_task_log_hz` = 25 MHz.
+ * FreeRTOS), horodaté en cycles (SysTick et ticks), `gdbtrace_task_log_hz` = CPU_HZ.
  */
 #include <stdint.h>
 
 #include "tx_api.h"
 
-#define CPU_HZ        25000000u
+#ifndef CPU_HZ
+#define CPU_HZ        25000000u                     /* nucleo-f446 : 16 MHz (HSI), Makefile */
+#endif
 #define TICK_HZ       1000u
 #define STACK         1024u
 

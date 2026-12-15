@@ -641,16 +641,13 @@ def task_context(session, layout: FreeRtosLayout, task: Task) -> tuple[dict[str,
     """(registres, frames) d'une tâche, cible arrêtée.
 
     - tâche courante : registres réels du cœur ;
-    - avec OpenOCD `--rtos`, gdb connaît les tâches comme threads : on sélectionne le thread
-      (chemin non testé faute de sonde) ;
     - sinon : contexte relu sur la pile de la tâche, pile d'appels par chargement
-      temporaire de ses registres (toujours restaurés).
+      temporaire de ses registres (toujours restaurés). Avec OpenOCD `--rtos` aussi (gdb
+      connaît alors les tâches comme threads) : registres du thread de l'arrêt (focus.py).
     """
     if task.current:
-        return dict(session.registers()), drop_exit_frames(session, session.backtrace())
-    thread = session.thread_for(task.name)
-    if thread is not None:
-        return session.thread_context(thread)
+        with session.on_core_thread():
+            return dict(session.registers()), drop_exit_frames(session, session.backtrace())
     regs = task_registers(layout, task, session.read_memory)
     return regs, task_backtrace(session, regs)
 

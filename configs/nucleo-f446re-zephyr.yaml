@@ -1,0 +1,18 @@
+# Configuration GdbTrace : Nucleo-F446RE (Cortex-M4F), démo Zephyr à 96 MHz
+# (tools/fetch_zephyr.sh --stm32, puis make -C examples/zephyr nucleo : FPU partagée, thread
+# « fpu », CONFIG_DEBUG_THREAD_INFO), par OpenOCD, threads de Zephyr montrés aussi à gdb
+# (rtos: auto). Sans trace : la vue Temps des tâches lit le journal en RAM. C'est la session du
+# test sur carte (tests/test_board_rtos.py -k zephyr-f446). Plusieurs sondes :
+# STLINK_SERIAL=<numéro>.
+gdbtrace: 1
+nom: Nucleo-F446RE (Zephyr)
+cible:
+  elf: ../examples/zephyr/zephyr-nucleo-f446re.elf
+  svd: STM32F446.svd
+  cpu-hz: 96000000
+  programmer: true
+serveur:
+  type: openocd
+  openocd: [nucleo-f446re.cfg]
+  rtos: auto
+os: zephyr

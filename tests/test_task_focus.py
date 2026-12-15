@@ -2,6 +2,7 @@
 arrêté — pile, locales, registres, expressions —, registres réels rendus avant toute reprise."""
 import os
 import subprocess
+import types
 
 import pytest
 from conftest import ROOT, needs_qemu, source_line
@@ -35,6 +36,88 @@ def test_register_write_refused_while_a_task_context_is_loaded():
         s.write_register("r0", 1)
     with pytest.raises(RuntimeError, match="lecture seule"):
         s.set_var("$pc", "0")
+
+
+class _RtosServerGdb:
+    """gdb devant un OpenOCD `-rtos` (0.12) : un thread par tâche ; seul celui de l'arrêt (1)
+    porte les registres du cœur, les autres sont relus sur leur pile ; une écriture de registre
+    va au cœur quel que soit le thread choisi (pas de set_reg pour ces RTOS)."""
+    NAMES = ["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+             "sp", "lr", "pc", "xpsr"]
+
+    def __init__(self):
+        self.core = {n: 0x100 + i for i, n in enumerate(self.NAMES)}
+        self.stacked = {"2": {n: 0x200 + i for i, n in enumerate(self.NAMES)},
+                        "3": {n: 0x300 + i for i, n in enumerate(self.NAMES)}}
+        self.current = "3"                  # choisi par l'utilisateur (vue Threads)
+        self.log = []
+
+    def regs(self, thread):
+        return self.core if thread == "1" else self.stacked[thread]
+
+    def command(self, cmd, timeout=None):
+        self.log.append(cmd)
+        words = cmd.split()
+        if words[0] == "-thread-info":
+            return {"current-thread-id": self.current,
+                    "threads": [{"id": t} for t in ("1", "2", "3")]}
+        if words[0] == "-thread-select":
+            self.current = words[1]
+            return {}
+        if words[0] == "-data-list-register-values":
+            thread = words[words.index("--thread") + 1] if "--thread" in words else self.current
+            nums = [int(w) for w in words[words.index("r") + 1:]]
+            regs = self.regs(thread)
+            return {"register-values": [{"number": str(k), "value": hex(regs[self.NAMES[k]])}
+                                        for k in nums]}
+        if words[0] == "-data-write-register-values":
+            pairs = words[2:]
+            for k, v in zip(pairs[::2], pairs[1::2]):
+                self.core[self.NAMES[int(k)]] = int(v, 16)
+            return {}
+        raise AssertionError(cmd)
+
+    def console(self, cmd):
+        self.log.append(cmd)
+        return ""
+
+
+def _rtos_server_session():
+    s = Session()
+    s.gdb = _RtosServerGdb()
+    s._reg_names = list(_RtosServerGdb.NAMES)
+    s.state = "stopped"
+    s.stop_reason = {"reason": "breakpoint-hit", "thread-id": "1"}
+    return s
+
+
+def test_context_written_in_the_thread_of_the_stop():
+    """OpenOCD `--rtos` : le contexte d'une tâche est écrit dans le thread de l'arrêt (le seul
+    dont les registres sont ceux du cœur), le thread choisi avant est remis avec les registres
+    réels ; une seule tâche suivie, chargée puis relâchée."""
+    s = _rtos_server_session()
+    gdb = s.gdb
+    real = dict(gdb.core)
+    task = {n: 0x900 + i for i, n in enumerate(_RtosServerGdb.NAMES[:16])}   # sans xpsr
+    with focusmod.registers_loaded(s, task):
+        assert gdb.current == "1"
+        assert s.read_registers_raw(["pc", "sp", "r4"]) == {
+            "pc": task["pc"], "sp": task["sp"], "r4": task["r4"]}
+    assert gdb.current == "3" and gdb.core == real
+
+    f = focusmod.TaskFocus.of(s)
+    f.task = types.SimpleNamespace(name="worker")
+    f._load(task)
+    assert gdb.current == "1" and gdb.core["pc"] == task["pc"] and f.loaded
+    f.release()
+    assert gdb.current == "3" and gdb.core == real and not f.loaded
+
+    # un seul thread (QEMU, OpenOCD sans -rtos) : aucune sélection
+    gdb.current = "1"
+    gdb.log.clear()
+    with focusmod.registers_loaded(s, task):
+        pass
+    assert not any(c.startswith("-thread-select") for c in gdb.log)
 
 
 def _funcs(frames):

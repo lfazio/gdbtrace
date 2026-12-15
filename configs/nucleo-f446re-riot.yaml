@@ -1,0 +1,18 @@
+# Configuration GdbTrace : Nucleo-F446RE (Cortex-M4F), démo RIOT à 180 MHz
+# (make -C examples/riot BOARD=nucleo-f446re, thread « fpu » en plus), par OpenOCD. rtos: auto :
+# OpenOCD montre aussi les threads de RIOT à gdb (vue Threads) ; les vues RTOS, Pile et
+# Registres d'une tâche suivie gardent la lecture de GdbTrace. Sans trace : la vue Temps des
+# tâches lit le journal en RAM. C'est la session du test sur carte
+# (tests/test_board_rtos.py -k riot-f446). Plusieurs sondes : STLINK_SERIAL=<numéro>.
+gdbtrace: 1
+nom: Nucleo-F446RE (RIOT)
+cible:
+  elf: ../examples/riot/riot-nucleo-f446re.elf
+  svd: STM32F446.svd
+  cpu-hz: 180000000
+  programmer: true
+serveur:
+  type: openocd
+  openocd: [nucleo-f446re.cfg]
+  rtos: auto
+os: riot

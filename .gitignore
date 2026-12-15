@@ -25,3 +25,4 @@ vscode/gdbtrace/node_modules/
 examples/riot/bin/
 examples/zephyr/build/
 examples/zephyr/build-an386/
+examples/zephyr/build-nucleo-f446re/

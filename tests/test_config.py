@@ -163,7 +163,23 @@ BOARD_ARGV = {   # sessions des tests sur carte, avant les configurations (ELF, 
                            "--var-trace", "produced:write"],
     "nucleo-f072rb.yaml": ["examples/nucleo-f072/nucleo-f072.elf", "--openocd", "configs/nucleo-f072rb.cfg",
                            "--program", "--cpu-hz", "8000000"],
+    # démos RTOS sur carte (tests/test_board_rtos.py) : threads montrés aussi à gdb par OpenOCD
+    "nucleo-f446re-riot.yaml": ["examples/riot/riot-nucleo-f446re.elf", "--openocd",
+                                "configs/nucleo-f446re.cfg", "--rtos", "auto", "--program",
+                                "--cpu-hz", "180000000"],
+    "nucleo-f072rb-riot.yaml": ["examples/riot/riot-nucleo-f072rb.elf", "--openocd",
+                                "configs/nucleo-f072rb.cfg", "--rtos", "auto", "--program",
+                                "--cpu-hz", "48000000"],
+    "nucleo-f446re-threadx.yaml": ["examples/threadx/threadx-nucleo-f446.elf", "--openocd",
+                                   "configs/nucleo-f446re.cfg", "--rtos", "auto", "--program",
+                                   "--cpu-hz", "16000000"],
+    "nucleo-f446re-zephyr.yaml": ["examples/zephyr/zephyr-nucleo-f446re.elf", "--openocd",
+                                  "configs/nucleo-f446re.cfg", "--rtos", "auto", "--program",
+                                  "--cpu-hz", "96000000"],
 }
+#: OS de chaque session sur carte (FreeRTOS sauf les démos RTOS)
+BOARD_OS = {"nucleo-f446re-riot.yaml": "riot", "nucleo-f072rb-riot.yaml": "riot",
+            "nucleo-f446re-threadx.yaml": "threadx", "nucleo-f446re-zephyr.yaml": "zephyr"}
 
 
 def _normal(args: dict) -> dict:
@@ -191,7 +207,7 @@ def test_example_configs(name, monkeypatch):
         board = vars(build_parser().parse_args(BOARD_ARGV[name]))
         board["elf"] = os.path.join(ROOT, board["elf"])
         assert _normal(vars(args)) == _normal(board)
-        assert args.os == "freertos" and args.svd.endswith(".svd")
+        assert args.os == BOARD_OS.get(name, "freertos") and args.svd.endswith(".svd")
 
 
 # ====================================================================== batch

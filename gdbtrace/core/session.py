@@ -186,6 +186,7 @@ class Session:
         self.focus: str | None = None            # non-stop : thread suivi (celui des vues)
         self.thread_states: dict[str, str] = {}  # non-stop : état de chaque thread
         self.stop_reason: dict = {}
+        self.extra_processes = 0                 # inférieurs ajoutés (add_process)
         #: programme natif terminé : code de sortie (None : tué par un signal, ou pas fini)
         self.exit_code: int | None = None
         self._stopped = threading.Event()
@@ -1924,6 +1925,7 @@ class Session:
             self.gdb.console("inferior 1")
         self.gdb.command("-gdb-set schedule-multiple on")
         self.gdb.command("-gdb-set scheduler-locking step")   # un pas n'avance que le cœur choisi
+        self.extra_processes += 1
         thread = self.inferior_thread(inf)
         if thread is None:
             raise GdbError(f"processus {number} attaché sans thread : le serveur ne l'a pas")
@@ -1946,28 +1948,43 @@ class Session:
         return Frame(pc=_int(f["addr"]), func=f.get("func"), file=f.get("file"),
                      fullname=f.get("fullname"), line=int(f["line"]) if f.get("line") else None)
 
-    def thread_for(self, task_name: str) -> str | None:
-        """Identifiant du thread gdb correspondant à une tâche, ou None (pas de support RTOS
-        côté serveur : QEMU, ou OpenOCD sans `-rtos`)."""
-        threads = self.threads()
-        if len(threads) <= 1:
+    def select_core_thread(self) -> str | None:
+        """Serveur qui montre les tâches d'un RTOS comme threads (OpenOCD `-rtos`) : seul le
+        thread de l'arrêt porte les registres du cœur ; ceux des autres sont relus par le
+        serveur sur leur pile (et une écriture de registre y va quand même au cœur). Avant de
+        lire ou d'écrire le contexte du cœur, ce thread redevient le courant de gdb. Rend le
+        thread choisi avant (à remettre), ou None si rien n'a changé (un seul thread, non-stop,
+        plusieurs processus)."""
+        if self.non_stop or self.extra_processes:
             return None
-        pattern = re.compile(rf"(^|\W){re.escape(task_name)}(\W|$)")
-        for t in threads:
-            text = " ".join(str(t.get(k, "")) for k in ("name", "details", "target-id"))
-            if pattern.search(text):
-                return t.get("id")
-        return None
-
-    def thread_context(self, thread_id: str) -> tuple[dict[str, int], list[Frame]]:
-        """Registres et pile d'appels d'un thread, puis retour au thread courant."""
-        current = self.gdb.command("-thread-info").get("current-thread-id")
-        self.gdb.command(f"-thread-select {thread_id}")
+        core = self.stop_reason.get("thread-id")
+        if not core:
+            return None
+        cur = self.current_thread()
+        if not cur or cur == str(core):
+            return None
         try:
-            return dict(self.registers()), self.backtrace()
+            self.gdb.command(f"-thread-select {core}")
+        except GdbError:                          # thread disparu (reconnexion…)
+            return None
+        return cur
+
+    def reselect_thread(self, previous: str | None) -> None:
+        """Remet le thread courant de gdb rendu par `select_core_thread` (None : rien)."""
+        if previous is not None:
+            try:
+                self.gdb.command(f"-thread-select {previous}")
+            except GdbError:
+                pass
+
+    @contextlib.contextmanager
+    def on_core_thread(self):
+        """Thread de gdb qui porte les registres du cœur le temps du bloc (`select_core_thread`)."""
+        previous = self.select_core_thread()
+        try:
+            yield
         finally:
-            if current:
-                self.gdb.command(f"-thread-select {current}")
+            self.reselect_thread(previous)
 
     def symbol_at(self, addr: int) -> str:
         out = self.cli(f"info symbol {addr:#x}").strip()
