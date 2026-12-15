@@ -69,6 +69,8 @@ class RegistersView(View):
 
     def __init__(self, master, app, **kw):
         super().__init__(master, app, **kw)
+        # tâche suivie (vue RTOS) : ses registres, relus sur sa pile ; en-tête montré alors
+        self.task_info = ttk.Label(self, text="", foreground="#6a3d9a")
         self.tree = ttk.Treeview(self, columns=("hex", "dec", "info"), show="tree headings",
                                  selectmode="browse")
         self.tree.heading("#0", text="Reg")
@@ -93,6 +95,13 @@ class RegistersView(View):
         if not self.stopped:
             return
         from ..core.arch import RISCV_CORE, RISCV_CSR
+        focus = getattr(self.session, "task_focus", None)
+        label = focus.label() if focus is not None and focus.following else ""
+        self.task_info.configure(text=label)
+        if label and not self.task_info.winfo_ismapped():
+            self.task_info.pack(side="top", fill="x", padx=4, before=self.tree)
+        elif not label and self.task_info.winfo_ismapped():
+            self.task_info.pack_forget()
         regs = self.session.registers()
         by_lower = {n.lower(): n for n, _ in regs}
         riscv = getattr(self.app, "riscv", False)

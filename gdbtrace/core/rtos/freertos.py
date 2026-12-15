@@ -26,6 +26,9 @@ NAME = "freertos"
 LABEL = "FreeRTOS"
 #: la démo écrit le TCB entrant (traceTASK_SWITCHED_IN) : vue Temps des tâches
 TASK_SWITCH_HOOK = True
+#: sources du noyau (frames du noyau, tâche suivie) : répertoires du fichier de ces fonctions
+#: (le noyau et son port, qui peut être ailleurs : nucleo-f746/FreeRTOS-port)
+KERNEL_SOURCES = (("vTaskSwitchContext", 0), ("xPortPendSVHandler", 0))
 
 MAX_TASKS = 256
 FILL_BYTE = 0xA5          # tskSTACK_FILL_BYTE
@@ -657,18 +660,6 @@ def task_backtrace(session, regs: dict[str, int], drop=None) -> list:
     """Pile d'appels d'une tâche : charge ses registres dans gdb le temps de dérouler la pile,
     puis restaure **toujours** les registres d'origine. Cible arrêtée uniquement. `drop(session,
     frames)` retire la frame factice de fin de tâche (défaut : celle de FreeRTOS)."""
-    if session.state != "stopped":
-        raise RuntimeError("la cible doit être arrêtée")
-    names = RISCV_CORE_REGS if getattr(session, "riscv", False) else CORE_REGS
-    saved = {r: session.register(r) for r in names}
-    try:
-        for r in names:
-            if r in regs:
-                session.write_register(r, regs[r])
+    from .focus import registers_loaded
+    with registers_loaded(session, regs):
         return (drop or drop_exit_frames)(session, session.backtrace())
-    finally:
-        for r in names:
-            session.write_register(r, saved[r])
-        session.cli("flushregs")
-        if session.register("pc") != saved["pc"] or session.register("sp") != saved["sp"]:
-            raise RuntimeError("registres non restaurés après la pile d'appels de la tâche")

@@ -999,6 +999,7 @@ class ScriptAPI:
         gdb, monde None."""
         from .security import world_backtrace
         self._need_stopped()
+        self._ensure_focus()
         frames = world_backtrace(self.s, secure_read=self._secure_read())
         if not quiet:
             self._print_stack(frames)
@@ -1571,12 +1572,65 @@ class ScriptAPI:
             print(f"{o.name:<12} {o.kind:<20} {extra:<16} {waiting}")
         return objs
 
+    def _find_task(self, task: str | int) -> rtosmod.Task:
+        """Tâche par son nom ou l'adresse de son bloc de contrôle (cible arrêtée)."""
+        snap = self.rtos()
+        t = (next((x for x in snap.tasks if x.tcb == task), None) if isinstance(task, int)
+             else snap.task(task))
+        if t is None:
+            raise KeyError(f"tâche inconnue : {task if isinstance(task, str) else hex(task)} "
+                           "(tâches : " + ", ".join(x.name for x in snap.tasks) + ")")
+        return t
+
+    @property
+    def focus(self):
+        """Tâche suivie de la session (core/rtos/focus.py)."""
+        from .rtos.focus import TaskFocus
+        return TaskFocus.of(self.s)
+
+    def _ensure_focus(self) -> None:
+        """Contexte de la tâche suivie rechargé à la première lecture après un arrêt."""
+        focus = self.s.task_focus
+        if focus is not None and focus.following:
+            focus.ensure()
+            if focus.note:
+                print(focus.note)
+                focus.note = ""
+
+    def follow_task(self, task: str | int | None = None, quiet: bool = False):
+        """TASK.Select : suit une tâche du RTOS (nom, ou adresse de son bloc de contrôle).
+        Registres, pile d'appels, locales, expressions et source portent sur son contexte (ses
+        registres sauvés, chargés dans le cœur arrêté), d'un arrêt à l'autre ; la tâche
+        courante a ses registres réels. Toute reprise remet d'abord les registres réels ; écrire
+        un registre est refusé tant qu'un contexte de tâche est chargé. None : retour au
+        contexte du cœur. Rend la tâche suivie."""
+        self._need_stopped()
+        if task is None:
+            self.focus.follow(None, None)
+            if not quiet:
+                print("contexte du cœur")
+            return None
+        t = self.focus.follow(self._rtos_layout(), self._find_task(task))
+        if not quiet:
+            print(self.focus.label())
+        return t
+
+    @contextlib.contextmanager
+    def in_task(self, task: str | int):
+        """Contexte d'une tâche le temps d'un bloc (`with gdbtrace.in_task("worker"): …`), puis
+        le suivi d'avant (ou le contexte du cœur)."""
+        focus = self.focus
+        before = (focus.layout, focus.task)
+        self.follow_task(task, quiet=True)
+        try:
+            yield focus.task
+        finally:
+            if self.s.state == "stopped":
+                focus.follow(*before)
+
     def task(self, name: str) -> list:
         """Contexte d'une tâche : registres et pile d'appels (cible arrêtée)."""
-        snap = self.rtos()
-        t = snap.task(name)
-        if t is None:
-            raise KeyError(f"tâche inconnue : {name}")
+        t = self._find_task(name)
         regs, frames = rtosmod.task_context(self.s, self._rtos, t)
         print(f"{t.name} ({t.state})  pc={regs.get('pc', 0):08x} sp={regs.get('sp', 0):08x}")
         for i, f in enumerate(frames):
@@ -1714,7 +1768,9 @@ class ScriptAPI:
 
     # données
     def eval(self, expr: str, fmt: str = "natural") -> str:
-        """Valeur d'une expression ; `fmt` : naturel, dec, hex, oct, bin, ascii (core/formats.py)."""
+        """Valeur d'une expression ; `fmt` : naturel, dec, hex, oct, bin, ascii (core/formats.py).
+        Tâche suivie (`follow_task`) : évaluée dans son contexte."""
+        self._ensure_focus()
         return self.s.format_value(expr, fmt)
 
     def var_watch(self, expr: str, fmt: str = "natural") -> str | None:
@@ -1727,6 +1783,7 @@ class ScriptAPI:
             self.on_var_watch(expr, fmt)
         value, why = None, "<cible en marche : évaluée au prochain arrêt>"
         if self.s.state == "stopped":
+            self._ensure_focus()
             try:
                 value = self.s.format_value(expr, fmt)
             except GdbError as exc:
@@ -1739,7 +1796,9 @@ class ScriptAPI:
     def write(self, addr: int, data: bytes) -> None: self.s.write_memory(addr, data)
     def u32(self, addr: int) -> int: return self.s.read_u32(addr)
     def w32(self, addr: int, v: int) -> None: self.s.write_u32(addr, v)
-    def reg(self, name: str) -> int: return self.s.register(name)
+    def reg(self, name: str) -> int:
+        self._ensure_focus()
+        return self.s.register(name)
     def addr(self, sym: str) -> int: return self.s.address_of(sym)
 
     def d(self, where: int | str, n: int = 64) -> None:
@@ -1748,21 +1807,27 @@ class ScriptAPI:
         print(hexdump(self.s.read_memory(addr, n), addr))
 
     def r(self) -> None:
-        """Register.view en texte."""
+        """Register.view en texte (tâche suivie : ses registres)."""
+        self._ensure_focus()
         regs = self.s.registers()
         for i in range(0, len(regs), 4):
             print("   ".join(f"{n:>5} {v:08x}" for n, v in regs[i:i + 4]))
 
     def bt(self) -> None:
         """Pile d'appels en texte ; TrustZone : à travers les deux mondes, chaque cadre avec
-        le sien (`stack()`)."""
+        le sien (`stack()`) ; tâche suivie : la sienne."""
         from .security import has_security
-        if has_security(self.s):
+        self._ensure_focus()
+        focus = self.s.task_focus
+        if has_security(self.s) and not (focus is not None and focus.loaded):
             self.stack()
             return
-        for i, f in enumerate(self.s.backtrace()):
+        frames = focus.frames() if focus is not None and focus.loaded else self.s.backtrace()
+        chosen = self.s.selected_frame_level() if focus is not None and focus.loaded else None
+        for i, f in enumerate(frames):
             loc = f"{f.file}:{f.line}" if f.file else ""
-            print(f"#{i} {f.pc:08x} {f.func or '??'} {loc}")
+            mark = "  <- frame choisie" if chosen and i == chosen else ""
+            print(f"#{i} {f.pc:08x} {f.func or '??'} {loc}{mark}")
 
     # mémoire en direct et périphériques
     def mem(self, addr: int, n: int) -> bytes:

@@ -140,15 +140,18 @@ TOOLS = [
     _tool("evaluate", "Évaluer une expression", "Évalue une expression C. Cible en marche : "
           "relit par le canal mémoire une variable à adresse fixe (globale, champ, élément de "
           "tableau) déjà évaluée une fois cible arrêtée. `format` : natural, hex, dec, oct, bin, "
-          "ascii.", {"expression": _S, "format": _S}, ("expression",), read_only=True),
+          "ascii. `task` : dans le contexte de cette tâche du RTOS (nom ; ses locales, cible "
+          "arrêtée).", {"expression": _S, "format": _S, "task": _S}, ("expression",), read_only=True),
     _tool("set", "Affecter une variable", "Affecte une valeur à une variable ou un registre "
           "(cible arrêtée).", {"expression": _S, "value": _S}, ("expression", "value")),
     _tool("type", "Type d'une expression", "Type d'une expression, typedefs résolus (champs "
           "d'une structure, énumérés), sa taille et son adresse.", {"expression": _S},
           ("expression",), read_only=True),
-    _tool("registers", "Registres", "Registres du cœur (thread courant).", read_only=True),
+    _tool("registers", "Registres", "Registres du cœur (thread courant) ; `task` : ceux d'une "
+          "tâche du RTOS suspendue (relus sur sa pile).", {"task": _S}, read_only=True),
     _tool("backtrace", "Pile d'appels", "Pile d'appels, avec les variables locales de la frame "
-          "courante.", read_only=True),
+          "courante ; `task` : celle d'une tâche du RTOS (nom), locales de la première frame de "
+          "son code (hors noyau).", {"task": _S}, read_only=True),
     _tool("disassemble", "Désassemblage", "Désassemble `location` : fonction ou "
           "fichier:ligne (toute la fonction), adresse (`count` instructions depuis elle) ou "
           "plage « début..fin » ; défaut : la fonction courante. « => » marque le PC ; `count` "
@@ -737,11 +740,15 @@ class GdbTraceMcp:
         return "\n".join(lines)
 
     # --- données
-    def tool_evaluate(self, expression: str, format: str = "natural") -> str:
+    def tool_evaluate(self, expression: str, format: str = "natural", task: str | None = None) -> str:
         from .core import live_vars
         from .core.formats import normalize
         api = self.api
         fmt = normalize(format)
+        if task:
+            self._stopped()
+            with api.in_task(task):
+                return f"{expression} = {api.eval(expression, fmt)} (tâche {task})"
         if api.s.state != "stopped":
             lay = self._layouts.get(expression)
             if api.live is None or lay is None:
@@ -786,11 +793,23 @@ class GdbTraceMcp:
         api.set(expression, value)
         return f"{expression} = {api.eval(expression)}"
 
-    def tool_registers(self) -> str:
+    def tool_registers(self, task: str | None = None) -> str:
+        if task:
+            self._stopped()
+            with self.api.in_task(task):
+                self.api.r()
+            return ""
         self.api.r()
         return ""
 
-    def tool_backtrace(self) -> str:
+    def tool_backtrace(self, task: str | None = None) -> str:
+        if task:
+            self._stopped()
+            with self.api.in_task(task):
+                return self._backtrace()
+        return self._backtrace()
+
+    def _backtrace(self) -> str:
         api = self.api
         api.bt()
         try:

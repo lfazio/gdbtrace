@@ -261,7 +261,9 @@ def test_step_back_by_the_trace(elf, tmp_path):
 @needs_qemu
 def test_freertos_tasks_as_threads(rtos_elf, tmp_path):
     """Démo FreeRTOS : les tâches qui ne tournent pas sont des threads, leur pile se lit (par
-    le contexte sauvé sur leur pile) ; avancer une tâche est refusé en le disant."""
+    le contexte sauvé sur leur pile), avec les locales et les registres de chaque frame (contexte
+    chargé le temps de la lecture, registres réels rendus) ; avancer une tâche est refusé en le
+    disant."""
     c = Client(tmp_path)
     try:
         c.ok("initialize", adapterID="gdbtrace")
@@ -277,10 +279,25 @@ def test_freertos_tasks_as_threads(rtos_elf, tmp_path):
         assert {"producer", "consumer", "IDLE"} <= set(tasks), threads
         frames = c.ok("stackTrace", threadId=tasks["consumer"])["stackFrames"]
         assert frames and any(f["name"] != "??" for f in frames)
+        # frame de producer_task (suspendue dans vTaskDelay) : `cmd`, structure dépliable
+        pframes = c.ok("stackTrace", threadId=tasks["producer"])["stackFrames"]
+        pf = next(f for f in pframes if f["name"] == "producer_task")
+        scopes = {s["name"]: s["variablesReference"]
+                  for s in c.ok("scopes", frameId=pf["id"])["scopes"]}
+        local = {v["name"]: v for v in c.ok("variables", variablesReference=scopes["Locales"])["variables"]}
+        assert "cmd" in local and local["cmd"]["variablesReference"], local
+        fields = {v["name"]: v["value"]
+                  for v in c.ok("variables", variablesReference=local["cmd"]["variablesReference"])["variables"]}
+        assert {"seq", "arg"} <= set(fields), fields
+        seq = c.ok("evaluate", expression="cmd.seq", frameId=pf["id"])["result"]
+        assert int(fields["arg"]) == 3 * int(seq)
+        regs = {v["name"]: v["value"]
+                for v in c.ok("variables", variablesReference=scopes["Registres"])["variables"]}
+        assert {"pc", "sp", "r4"} <= set(regs), regs
         r = c.request("next", threadId=tasks["consumer"])
-        assert not r["success"] and "tâche FreeRTOS" in r["message"]
+        assert not r["success"] and "tâche du RTOS" in r["message"]
         top = c.ok("stackTrace", threadId=st["threadId"])["stackFrames"][0]
-        assert top["name"] == "worker_step"
+        assert top["name"] == "worker_step"                 # registres réels rendus
     finally:
         c.close()
 

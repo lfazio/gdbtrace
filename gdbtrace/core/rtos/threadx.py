@@ -27,6 +27,8 @@ NAME = "threadx"
 LABEL = "ThreadX"
 #: la démo (examples/threadx) écrit le thread entrant (_tx_execution_thread_enter)
 TASK_SWITCH_HOOK = True
+#: sources du noyau : la racine de ThreadX (common/src, ports/…)
+KERNEL_SOURCES = (("_tx_thread_system_suspend", 2),)
 
 MAX_THREADS = 256
 MAX_OBJECTS = 256

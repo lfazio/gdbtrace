@@ -336,8 +336,8 @@ class GdbTraceDap:
                     self.api.core(k)
             return
         if thread >= TASK_BASE:
-            raise DapError("tâche FreeRTOS : sa pile se lit, mais seul le cœur avance (choisir "
-                           "le thread du cœur)")
+            raise DapError("tâche du RTOS : sa pile, ses locales et ses registres se lisent, "
+                           "mais seul le cœur avance (choisir le thread du cœur)")
         with contextlib.suppress(Exception):
             if str(thread) != self.s.current_thread():
                 self.s.select_thread(str(thread))
@@ -720,6 +720,13 @@ class GdbTraceDap:
                            "variablesReference": self._handle(lambda: self._locals(key, level))})
             scopes.append({"name": "Registres", "presentationHint": "registers", "expensive": False,
                            "variablesReference": self._handle(lambda: self._registers(key, level))})
+        elif key[0] == "tâche":                 # tâche du RTOS : son contexte chargé le temps de lire
+            scopes.append({"name": "Locales", "presentationHint": "locals", "expensive": False,
+                           "variablesReference": self._handle(
+                               lambda: self._task_scope(key, level, self._locals))})
+            scopes.append({"name": "Registres", "presentationHint": "registers", "expensive": False,
+                           "variablesReference": self._handle(
+                               lambda: self._task_scope(key, level, self._registers))})
         if self.api.device is not None:
             scopes.append({"name": f"Périphériques ({self.api.device.name})", "expensive": True,
                            "variablesReference": self._handle(self._peripherals)})
@@ -748,16 +755,36 @@ class GdbTraceDap:
         self._varobjs.append(vo["name"])
         return vo
 
-    def _children(self, varobj: str) -> list:
+    def _in_task(self, key):
+        """Contexte de la tâche d'une frame de tâche (fil TASK_BASE + k), sinon rien."""
+        if isinstance(key, tuple) and key[0] == "tâche":
+            tasks = self._tasks()
+            k = key[1] - TASK_BASE
+            if not 0 <= k < len(tasks):
+                raise DapError("tâche disparue (la cible a bougé)")
+            with contextlib.redirect_stdout(io.StringIO()):
+                return self.api.in_task(tasks[k].tcb)
+        return contextlib.nullcontext()
+
+    def _task_scope(self, key, level: int, fn) -> list:
+        """Locales ou registres d'une frame de tâche : son contexte chargé dans le cœur le temps
+        de la lecture (core/rtos/focus.py), le thread du cœur."""
+        with self._in_task(key):
+            return fn(self.s.current_thread() or "1", level, key)
+
+    def _children(self, varobj: str, ctx=None) -> list:
+        if ctx is not None:                     # objet variable créé dans le contexte d'une tâche
+            with self._in_task(ctx):
+                return self._children(varobj)
         out = []
         for c in self.s.var_children(varobj):
             num = int(c.get("numchild", 0) or 0)
-            ref = self._handle(lambda n=c["name"]: self._children(n)) if num else 0
+            ref = self._handle(lambda n=c["name"]: self._children(n, ctx)) if num else 0
             out.append({"name": c.get("exp", "?"), "value": c.get("value", ""),
                         "type": c.get("type", ""), "variablesReference": ref})
         return out
 
-    def _locals(self, thread: str, level: int) -> list:
+    def _locals(self, thread: str, level: int, ctx=None) -> list:
         res = self.s.gdb.command(f"-stack-list-variables --thread {thread} --frame {level} "
                                  "--simple-values")
         out = []
@@ -768,14 +795,14 @@ class GdbTraceDap:
                     vo = self._varobj(name, thread, level)
                     value = vo.get("value", "{…}")
                     if int(vo.get("numchild", 0) or 0):
-                        ref = self._handle(lambda n=vo["name"]: self._children(n))
+                        ref = self._handle(lambda n=vo["name"]: self._children(n, ctx))
                 except Exception:  # noqa: BLE001
                     value = "{…}"
             out.append({"name": name, "value": value, "type": v.get("type", ""),
                         "variablesReference": ref, "evaluateName": name})
         return out
 
-    def _registers(self, thread: str, level: int) -> list:
+    def _registers(self, thread: str, level: int, _ctx=None) -> list:
         names = self.s.register_names()
         res = self.s.gdb.command(f"-data-list-register-values --thread {thread} --frame {level} x")
         out = []
@@ -830,12 +857,18 @@ class GdbTraceDap:
             return {"result": self.s.cli(expr[6:]).rstrip(), "variablesReference": 0}
         self._stopped()
         key, level, _f = self._frame(args.get("frameId")) if args.get("frameId") else ("1", 0, None)
-        thread = key if isinstance(key, str) else None
+        task = isinstance(key, tuple) and key[0] == "tâche"
         try:
-            vo = self._varobj(expr, thread, level if thread is not None else None)
+            with self._in_task(key):
+                thread = key if isinstance(key, str) else self.s.current_thread() if task else None
+                vo = self._varobj(expr, thread, level if thread is not None else None)
+        except DapError:
+            raise
         except Exception as exc:  # noqa: BLE001
             raise DapError(str(exc)) from None
-        ref = self._handle(lambda n=vo["name"]: self._children(n)) if int(vo.get("numchild", 0) or 0) else 0
+        ctx = key if task else None
+        ref = (self._handle(lambda n=vo["name"]: self._children(n, ctx))
+               if int(vo.get("numchild", 0) or 0) else 0)
         return {"result": vo.get("value", ""), "type": vo.get("type", ""), "variablesReference": ref}
 
     def _python(self, code: str) -> str:

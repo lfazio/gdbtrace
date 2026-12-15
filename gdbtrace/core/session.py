@@ -191,6 +191,13 @@ class Session:
         self._stopped = threading.Event()
         self._listeners: list[EventFn] = []
         self._resume_hooks: list[Callable[[], None]] = []
+        #: remise des registres réels du cœur (tâche suivie, core/rtos/focus.py) : avant toute
+        #: reprise, reset, programmation, appel sur la cible et déconnexion
+        self._context_restorers: list[Callable[[], None]] = []
+        #: registres d'une tâche chargés dans le cœur : texte du refus d'une écriture de registre
+        self.register_owner: str | None = None
+        #: tâche suivie (core/rtos/focus.TaskFocus), créée à la demande
+        self.task_focus = None
         #: hooks d'écriture (avant chaque écriture mémoire du débogueur : cohérence des caches)
         self._write_hooks: list[Callable[[int, int], None]] = []
         #: plages écrites par gdb lui-même (`=memory-changed` : set var, Watch…) depuis la
@@ -332,6 +339,17 @@ class Session:
         else:
             self._resume_hooks.append(fn)
 
+    def add_context_restorer(self, fn: Callable[[], None]) -> None:
+        """fn() remet les registres réels du cœur quand un autre contexte y est chargé (tâche
+        suivie) : appelée avant toute reprise (avant les resume hooks), reset, programmation,
+        appel de fonctions sur la cible et déconnexion. Une erreur y est levée : reprendre la
+        cible avec les registres d'une tâche l'exécuterait dans un contexte faux."""
+        self._context_restorers.append(fn)
+
+    def restore_context(self) -> None:
+        for fn in list(self._context_restorers):
+            fn()
+
     def add_write_hook(self, fn: Callable[[int, int], None]) -> None:
         """fn(adresse, taille) est appelée avant chaque écriture mémoire du débogueur
         (`write_memory`) : ex. nettoyer et invalider les lignes de cache visées."""
@@ -398,6 +416,7 @@ class Session:
         self._run_resume_hooks()
 
     def _run_resume_hooks(self) -> None:
+        self.restore_context()
         for fn in list(self._resume_hooks):
             try:
                 fn()
@@ -582,6 +601,11 @@ class Session:
                     self.halt()
                 except (GdbError, TimeoutError):   # cible ou gdb qui ne répond plus : on ferme quand même
                     pass
+            if self.state == "stopped":         # une sonde laisse la cible : ses vrais registres
+                try:
+                    self.restore_context()
+                except Exception:  # noqa: BLE001 - gdb qui ne répond plus : on ferme quand même
+                    pass
             if getattr(self.target, "attach_pid", None) and self.state in ("stopped", "running"):
                 try:                            # processus attaché : il continue sans nous
                     if self.state == "running":
@@ -623,6 +647,7 @@ class Session:
         t0 = time.monotonic()
         if self.state == "running":
             self.halt()
+        self.restore_context()
         self.gdb.command(f'-file-exec-and-symbols "{elf}"')
         self.elf = elf
         for path, offset in self.extra_symbols:  # `file` oublie les symboles ajoutés
@@ -676,6 +701,7 @@ class Session:
         segments = read_image(spec)
         if self.state == "running":
             self.halt()
+        self.restore_context()
         if self.flash_loaders:
             from .flashalgo import split_segments
             if split_segments(segments, self.flash_loaders)[0]:
@@ -1096,6 +1122,8 @@ class Session:
         with self._lock:
             if self.state != "stopped":
                 raise GdbError("la cible doit être arrêtée")
+        self.restore_context()
+        with self._lock:
             self._looping, self._loop_first, self._halt_wanted = True, False, False
         ret = return_addr & ~1
         num = None
@@ -1236,6 +1264,7 @@ class Session:
         """Reset de la cible et arrêt au vecteur de reset (dépend du serveur gdb)."""
         if self.state == "running":
             self.halt()
+        self.restore_context()
         if self.target is not None:
             self.target.reset(self)
         else:
@@ -1537,7 +1566,11 @@ class Session:
     def task_sp(self) -> int:
         """SP de la tâche courante d'un RTOS sur Cortex-M : PSP. Les tâches tournent sur la pile
         de processus ; arrêtée dans une interruption, `sp` est la pile principale (MSP), et la
-        pile utilisée de la tâche paraissait négative. `sp` si le serveur n'expose pas `psp`."""
+        pile utilisée de la tâche paraissait négative. `sp` si le serveur n'expose pas `psp`.
+        Tâche suivie (contexte d'une autre tâche chargé) : le PSP réel, gardé au chargement."""
+        focus = self.task_focus
+        if focus is not None and focus.saved is not None and focus.real_task_sp is not None:
+            return focus.real_task_sp
         try:
             return self.register("psp")
         except GdbError:
@@ -1554,7 +1587,41 @@ class Session:
         return self._ptr_size
 
     def write_register(self, name: str, value: int) -> None:
+        if self.register_owner:
+            raise RuntimeError(f"{self.register_owner} : registres en lecture seule (revenir au "
+                               "cœur pour écrire un registre)")
         self.gdb.command(f"-data-evaluate-expression \"${name}={value}\"")
+
+    def _register_numbers(self, names) -> dict[str, int]:
+        nums = {}
+        for n in names:
+            try:
+                nums[n] = self._reg_names.index(n)
+            except ValueError:
+                raise GdbError(f"registre inconnu de gdb : {n}") from None
+        return nums
+
+    def read_registers_raw(self, names) -> dict[str, int]:
+        """Contenu brut des registres `names` (une commande) : les bits d'un registre flottant
+        (s16…), pas sa valeur convertie."""
+        nums = self._register_numbers(names)
+        if not nums:
+            return {}
+        by_num = {v: k for k, v in nums.items()}
+        res = self.gdb.command("-data-list-register-values r " + " ".join(map(str, nums.values())))
+        return {by_num[int(v["number"])]: _int(v["value"]) for v in res.get("register-values", [])
+                if int(v["number"]) in by_num}
+
+    def write_registers_raw(self, values: dict[str, int]) -> None:
+        """Écrit le contenu brut de plusieurs registres (une commande), puis vide le cache de
+        registres et de frames de gdb. Sans le verrou de `write_register` : réservé au
+        chargement d'un contexte (tâche suivie) et à sa remise."""
+        if not values:
+            return
+        nums = self._register_numbers(values)
+        args = " ".join(f"{nums[n]} {v & 0xFFFFFFFFFFFFFFFF:#x}" for n, v in values.items())
+        self.gdb.command(f"-data-write-register-values x {args}")
+        self.cli("flushregs")
 
     def read_memory(self, addr: int, length: int) -> bytes:
         res = self.gdb.command(f"-data-read-memory-bytes {addr:#x} {length}")
@@ -1582,6 +1649,9 @@ class Session:
         return self.gdb.command(f'-data-evaluate-expression "{escaped}"')["value"]
 
     def set_var(self, expr: str, value: str) -> None:
+        if self.register_owner and expr.lstrip().startswith("$"):
+            raise RuntimeError(f"{self.register_owner} : registres en lecture seule (revenir au "
+                               "cœur pour écrire un registre)")
         self.evaluate(f"{expr}={value}")
 
     def address_of(self, symbol: str) -> int:
@@ -1684,6 +1754,15 @@ class Session:
                 core=int(t["core"]) if str(t.get("core", "")).isdigit() else None,
                 frame=frame, current=t.get("id") == current))
         return out
+
+    def select_frame(self, level: int) -> None:
+        """La frame `level` (0 : la plus récente) devient la frame choisie : expressions,
+        locales et `frame()` portent sur elle jusqu'à la reprise suivante."""
+        self.gdb.command(f"-stack-select-frame {int(level)}")
+
+    def selected_frame_level(self) -> int:
+        f = self.gdb.command("-stack-info-frame").get("frame", {})
+        return int(f.get("level", 0) or 0)
 
     def current_thread(self) -> str | None:
         """Identifiant (global) du thread courant de gdb."""

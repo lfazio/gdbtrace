@@ -246,6 +246,25 @@ def test_rtos_view(rtos_app):
     assert app.session.frame().func == "worker_step"           # registres restaurés
     wins[0].destroy()
 
+    # tâche suivie (double-clic) : Registres, Pile et Source sur son contexte
+    from gdbtrace.views.data import StackView
+    from gdbtrace.views.registers import RegistersView
+    regs_v, stack_v = app.views.show(RegistersView), app.views.show(StackView)
+    v.tasks.focus(cons)
+    v._follow()
+    pump(app, lambda: False, timeout=0.1)
+    assert app.follow_label.cget("text") == "Suivie : consumer"
+    assert "« consumer » — registres relus sur sa pile" in regs_v.task_info.cget("text")
+    funcs = [stack_v.frames.item(i, "values")[2] for i in stack_v.frames.get_children()]
+    assert funcs == ["xQueueReceive", "consumer_task"]
+    assert stack_v.frames.focus() == "1" and app.current_frame.func == "consumer_task"
+    assert "cmd" in {stack_v.locals.item(i, "values")[0] for i in stack_v.locals.get_children()}
+    assert "followed" in v.tasks.item(cons, "tags")
+    v._unfollow()
+    pump(app, lambda: False, timeout=0.1)
+    assert app.session.frame().func == "worker_step" and not app.follow_label.winfo_ismapped()
+    assert regs_v.task_info.cget("text") == "" and app.session.register_owner is None
+
     # breakpoint limité à une tâche (menu de la vue) : producer appelle aussi vTaskDelay
     worker = v.snap.task("worker")
     bp = v.break_for_task("vTaskDelay", worker)

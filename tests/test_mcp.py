@@ -380,6 +380,14 @@ def test_rtos_tools(client, rtos_elf):
     q = c("queues")
     assert "cmd_queue" in q and "data_mutex" in q
     assert "inconnue" in c("task", ok=False, name="personne")
+    # contexte d'une tâche suspendue : pile et locales de son code, registres, expression
+    bt = c("backtrace", task="producer")
+    assert "producer_task" in bt and "frame choisie" in bt and "cmd" in bt
+    assert "pc" in c("registers", task="producer")
+    seq = int(c("evaluate", expression="cmd.seq", task="producer").split("=")[1].split()[0])
+    arg = int(c("evaluate", expression="cmd.arg", task="producer").split("=")[1].split()[0])
+    assert arg == 3 * seq
+    assert "producer_task" not in c("backtrace")          # contexte du cœur rendu
     # breakpoint limité à une tâche : producer appelle aussi vTaskDelay
     bp = c("break", location="vTaskDelay", task="worker")
     assert "pxCurrentTCB" in bp

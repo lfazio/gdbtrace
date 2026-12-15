@@ -276,6 +276,19 @@ mais avec son firmware de test.
   l'interrompue. Débordement de pile (`model.stack_overflow`, `RtosSnapshot.overflows`) : moins
   de 16 octets au motif de remplissage au fond, ou SP hors de la pile (pas celui, périmé, de la
   tâche courante en marche) ; ligne rouge et avertissement de la vue RTOS, `tasks()`.
+  Tâche suivie (`core/rtos/focus.py`, `TaskFocus`, jalon 30) : registres de la tâche suspendue
+  écrits dans le cœur arrêté (MI brut `-data-write-register-values`, puis `flushregs`) et
+  laissés là jusqu'à la reprise : vues, Watch, locales, `eval` la voient. Restauration
+  (`Session.add_context_restorer`) en tête des resume hooks et avant reset, programmation,
+  `target_calls`, déconnexion ; pc et sp relus, un échec refuse la reprise. Tant qu'elle est
+  chargée, `register_owner` refuse `write_register` / `set_var("$…")`, `task_sp()` rend la PSP
+  réelle et `rtosmod.task_context` passe par `focus.real()`. Suivi d'un arrêt à l'autre
+  (`ensure`, une fois par `stop_count`, avant le rafraîchissement des vues) : courante → rien
+  chargé ; disparue → suivi levé, dit (`note`). Frame choisie = la première hors du noyau
+  (`kernel_dirs` : répertoire de `KERNEL_SOURCES` de chaque module, N niveaux au-dessus ;
+  sans source = noyau). `follow_task`, `in_task` (API), paramètre `task` des outils MCP
+  `backtrace` / `registers` / `evaluate`, portées Locales / Registres des frames de tâche du DAP ;
+  vue RTOS : double-clic ou menu « Suivre cette tâche », `App.follow_label`.
   - RIOT (`riot.py`, démo `examples/riot` sur micro:bit, Cortex-M0) : `sched_threads[pid]` →
     `thread_t` (pid contrôlé), `sched_active_thread` (NULL : `sched_arch_idle`, pas de thread
     idle) ; pile de `stack_start` au `thread_t` (placé en haut), motif de DEVELHELP (chaque mot =

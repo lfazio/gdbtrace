@@ -55,9 +55,14 @@ class RtosView(View):
         self.tasks.tag_configure("current", font=bold)
         self.tasks.tag_configure("stackwarn", background="#ffd8d8")
         self.tasks.tag_configure("overflow", background="#ff9090")
-        self.tasks.bind("<Double-1>", self._open_context)
+        self.tasks.tag_configure("followed", background="#e4d8f4")
+        # double-clic : la tâche est suivie (Registres, Pile, Source… sur son contexte)
+        self.tasks.bind("<Double-1>", self._follow)
         self.menu = tk.Menu(self, tearoff=False)
-        self.menu.add_command(label="Contexte de la tâche", command=self._open_context)
+        self.menu.add_command(label="Suivre cette tâche", command=self._follow)
+        self.menu.add_command(label="Revenir au cœur", command=self._unfollow)
+        self.menu.add_command(label="Contexte dans une fenêtre", command=self._open_context)
+        self.menu.add_separator()
         self.menu.add_command(label="Breakpoint, cette tâche seulement…", command=self._task_break)
         self.tasks.bind("<Button-3>", self._popup)
 
@@ -138,6 +143,8 @@ class RtosView(View):
             self._status(f"(instantané ignoré : {snap.incoherent})")
             return
         self.snap = snap
+        focus = getattr(self.session, "task_focus", None) if self.session else None
+        followed = focus.task.tcb if focus is not None and focus.task is not None else None
         sel = self.tasks.focus()
         self.tasks.delete(*self.tasks.get_children())
         for t in snap.tasks:
@@ -147,7 +154,8 @@ class RtosView(View):
                 stack = "~" + stack   # SP de la tâche courante inconnu en marche
             tags = [t.state] + (["current"] if t.current else []) + \
                    (["overflow"] if t.stack_overflow else
-                    ["stackwarn"] if pct is not None and pct > 90 else [])
+                    ["stackwarn"] if pct is not None and pct > 90 else
+                    ["followed"] if t.tcb == followed else [])
             self.tasks.insert("", "end", iid=f"{t.tcb:x}", text=t.name, tags=tags, values=(
                 t.state, _fmt_prio(t), stack,
                 f"{pct:.0f} %" if pct is not None else "?",
@@ -203,6 +211,20 @@ class RtosView(View):
         super().destroy()
 
     # ------------------------------------------------------------------ contexte d'une tâche
+    def _follow(self, _e=None) -> str | None:
+        task = self._selected_task()
+        if task is None:
+            return None
+        if not self.stopped:
+            self.app.status.set("Arrêter la cible pour suivre une tâche")
+            return "break"
+        self.app.follow_task(task)
+        return "break"
+
+    def _unfollow(self) -> None:
+        if self.stopped:
+            self.app.follow_task(None)
+
     def _open_context(self, _e=None) -> None:
         task = self._selected_task()
         if task is None:

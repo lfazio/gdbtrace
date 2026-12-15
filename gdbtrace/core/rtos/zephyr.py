@@ -29,6 +29,8 @@ NAME = "zephyr"
 LABEL = "Zephyr"
 #: la démo (examples/zephyr) écrit le thread entrant (CONFIG_TRACING_USER)
 TASK_SWITCH_HOOK = True
+#: sources du noyau : la racine de Zephyr (kernel/, arch/, lib/…)
+KERNEL_SOURCES = (("z_thread_entry", 2),)
 
 MAX_THREADS = 256
 FILL_BYTE = 0xAA                          # CONFIG_INIT_STACKS

@@ -559,8 +559,11 @@ class StackView(View):
 
     def __init__(self, master, app, **kw):
         super().__init__(master, app, **kw)
+        # tâche suivie (vue RTOS) : son nom, montré seulement quand il y en a une
+        self.task_info = ttk.Label(self, text="", foreground="#6a3d9a")
         pw = ttk.PanedWindow(self, orient="vertical")
         pw.pack(fill="both", expand=True)
+        self._pw = pw
         top, bottom = ttk.Frame(pw), ttk.Frame(pw)
         pw.add(top, weight=1)
         pw.add(bottom, weight=1)
@@ -593,7 +596,20 @@ class StackView(View):
     def refresh(self) -> None:
         if not self.stopped:
             return
-        if getattr(self.app, "security", None) is not None:   # TrustZone : les deux mondes
+        focus = getattr(self.session, "task_focus", None)
+        label = focus.label() if focus is not None and focus.following else ""
+        self.task_info.configure(text=label)
+        if label and not self.task_info.winfo_ismapped():
+            self.task_info.pack(fill="x", padx=4, before=self._pw)
+        elif not label and self.task_info.winfo_ismapped():
+            self.task_info.pack_forget()
+        chosen = 0
+        if focus is not None and focus.loaded:              # tâche suivie : sa pile
+            from ..core.security import WorldFrame
+            worlds = [WorldFrame(f, None) for f in focus.frames()]
+            self.frames.configure(displaycolumns=NORMAL_STACK_COLUMNS)
+            chosen = self.session.selected_frame_level()
+        elif getattr(self.app, "security", None) is not None:   # TrustZone : les deux mondes
             from ..core.security import world_backtrace
             worlds = world_backtrace(self.session, self.app.security,
                                      secure_read=self.app.secure_read())
@@ -602,6 +618,7 @@ class StackView(View):
             from ..core.security import WorldFrame
             worlds = [WorldFrame(f, None) for f in self.session.backtrace()]
             self.frames.configure(displaycolumns=NORMAL_STACK_COLUMNS)
+            chosen = self.session.selected_frame_level()
         self.bt = [w.frame for w in worlds]
         self.frames.delete(*self.frames.get_children())
         for i, w in enumerate(worlds):
@@ -610,6 +627,9 @@ class StackView(View):
             loc = f"{os.path.basename(f.file)}:{f.line}" if f.file else ""
             self.frames.insert("", "end", iid=str(i), values=(i, f"{f.pc:08x}", f.func or "??", loc,
                                                               w.world or "", w.note))
+        if chosen and self.frames.exists(str(chosen)):     # frame choisie (locales ci-dessous)
+            self.frames.selection_set(str(chosen))
+            self.frames.focus(str(chosen))
         self.locals.delete(*self.locals.get_children())
         cur = {}
         for v in self.session.locals():
@@ -652,8 +672,13 @@ class StackView(View):
         self.formats.update(state.get("formats", {}))
 
     def _goto(self, _e) -> None:
+        """Double-clic : la frame devient la frame choisie (locales, Watch, expressions de la
+        console), et sa ligne s'affiche."""
         sel = self.frames.focus()
         if sel and int(sel) < len(self.bt):
             f = self.bt[int(sel)]
+            if self.stopped and getattr(self.app, "security", None) is None:
+                self.app.safe(self.session.select_frame, int(sel))
+                self.app.refresh_all()
             if f.fullname and f.line:
                 self.app.show_source(f.fullname, f.line)

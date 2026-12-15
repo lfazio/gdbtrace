@@ -1,6 +1,7 @@
 """Fenêtre principale de gdbtrace."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -279,6 +280,8 @@ class App:
         self.state_label.pack(side="left")
         # TrustZone : monde du cœur arrêté (S / NS), placé après l'état quand il y en a un
         self.secure_label = tk.Label(bar, width=4, text="", fg="white", bg="#aaaaaa")
+        # tâche suivie (vue RTOS) : les vues montrent son contexte (placé quand il y en a une)
+        self.follow_label = tk.Label(bar, text="", fg="white", bg="#6a3d9a")
         # plusieurs cœurs : le cœur que montrent les vues (placé quand il y en a plusieurs)
         self.core_var = tk.StringVar(self.root)
         self.core_box = ttk.Combobox(bar, textvariable=self.core_var, state="readonly", width=24)
@@ -697,13 +700,51 @@ class App:
         s = self.session
         if s is None or s.state != "stopped":
             return
+        focus = getattr(s, "task_focus", None)
+        if focus is None or not focus.loaded:   # registres réels (pas ceux d'une tâche suivie)
+            self._update_security()
+        self._ensure_task_focus()
         try:
             self.current_frame = s.frame()
         except Exception:  # noqa: BLE001
             self.current_frame = None
-        self._update_security()
         self._load_breakpoints()
         self.views.refresh_all()
+        self.update_status()
+
+    def _ensure_task_focus(self) -> None:
+        """Tâche suivie : son contexte rechargé après un arrêt (avant les vues) ; disparue ou
+        illisible : retour au cœur, dit."""
+        focus = getattr(self.session, "task_focus", None)
+        if focus is None or not focus.following:
+            return
+        try:
+            focus.ensure()
+        except Exception as exc:  # noqa: BLE001 - noyau illisible : contexte du cœur
+            name = focus.task.name if focus.task else "?"
+            try:
+                focus.follow(None, None)
+            except Exception:  # noqa: BLE001 - dit par report_error ci-dessous
+                pass
+            self.report_error(f"tâche suivie « {name} » : {exc} — retour au cœur")
+            return
+        if focus.note:
+            self.status.set(focus.note)
+            self.write_console(focus.note + "\n", "err")
+            focus.note = ""
+
+    def follow_task(self, task) -> None:
+        """Suit une tâche du RTOS (vue RTOS ; None : retour au cœur) : Registres, Pile, Source,
+        Désassemblage, Watch et la console portent sur son contexte, d'un arrêt à l'autre."""
+        if self.session is None or self.session.state != "stopped":
+            self.status.set("Suivre une tâche : arrêter la cible d'abord")
+            return
+        tcb = None if task is None else task.tcb
+        self.safe(lambda: self.api.follow_task(tcb, quiet=True))
+        focus = self.session.task_focus
+        self.status.set(focus.label() if focus is not None and focus.following
+                        else "Contexte du cœur")
+        self.refresh_all()
         self.update_status()
 
     def _update_security(self) -> None:
@@ -750,6 +791,14 @@ class App:
                 self.secure_label.pack(side="left", padx=(2, 0), after=self.state_label)
         elif self.secure_label.winfo_ismapped():
             self.secure_label.pack_forget()
+        focus = getattr(self.session, "task_focus", None) if self.session else None
+        if focus is not None and focus.following and state in ("stopped", "running"):
+            self.follow_label.configure(text=f"Suivie : {focus.task.name}",
+                                        bg="#6a3d9a" if state == "stopped" else "#aaaaaa")
+            if not self.follow_label.winfo_ismapped():
+                self.follow_label.pack(side="left", padx=(2, 0), after=self.state_label)
+        elif self.follow_label.winfo_ismapped():
+            self.follow_label.pack_forget()
         # LIVE vert : canal mémoire latéral disponible (vues rafraîchies en marche)
         self.live_label.configure(bg="#208020" if self.live is not None else "#aaaaaa")
         fr = self.current_frame
@@ -1170,7 +1219,9 @@ class App:
             if report is None:
                 if not fault.in_fault(self.session):
                     return
-                report = fault.analyze(self.session)
+                focus = self.session.task_focus     # registres réels, pas ceux d'une tâche suivie
+                with focus.real() if focus is not None else contextlib.nullcontext():
+                    report = fault.analyze(self.session)
         except Exception:  # noqa: BLE001 - registres illisibles : pas d'analyse
             return
         if not report.in_fault:

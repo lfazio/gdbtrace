@@ -30,6 +30,8 @@ NAME = "riot"
 LABEL = "RIOT"
 #: la démo (examples/riot) écrit le thread entrant (sched_register_cb) : vue Temps des tâches
 TASK_SWITCH_HOOK = True
+#: sources du noyau : toute la racine de RIOT (core/, cpu/, sys/ : ztimer, msg…)
+KERNEL_SOURCES = (("sched_run", 1),)
 
 MAX_THREADS = 64
 MUTEX_LOCKED = 0xFFFFFFFF                 # queue.next d'un mutex pris sans attente
