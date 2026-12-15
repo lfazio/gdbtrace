@@ -7,9 +7,10 @@ l'intégration continue.
 
 - **Débogage** : run-control, breakpoints à condition, compteur ou action, Go.Till et
   Step.Till, variables, mémoire, registres, périphériques (SVD), fautes décodées, RTOS
-  (FreeRTOS, RIOT, ThreadX, Zephyr : tâches, piles et débordements, objets du noyau, contexte
-  d'une tâche, breakpoint limité à une tâche, temps des tâches), programmes de l'hôte et leurs
-  threads.
+  (FreeRTOS, RIOT, ThreadX, Zephyr : tâches, piles et débordements, objets du noyau ; une tâche
+  suspendue suivie comme la courante, registres FPU compris — pile, locales, expressions —,
+  reprise d'une tâche, breakpoint limité à une tâche, temps des tâches), programmes de l'hôte
+  et leurs threads.
 - **Trace et mesures** : ITM/SWO, profil, trace de données du DWT, ETM (v3 et v4), MTB, timing
   par fonction et par chemin d'appel, distribution des durées, couverture de code, chrono et
   compteurs sans trace ; captures enregistrées sur disque et relues à mémoire bornée ; retour
@@ -60,9 +61,10 @@ Les autres commandes (STM32N6, Cortex-M0, ETM par SWO, MTB, programmes de l'hôt
 
 ## État
 
-29 jalons, du run-control à la trace ETMv4, aux CMSIS-Packs, à TrustZone, aux puces à
+30 jalons, du run-control à la trace ETMv4, aux CMSIS-Packs, à TrustZone, aux puces à
 plusieurs cœurs, au retour arrière, à l'intégration (DAP, JUnit), à RISC-V, aux caches, aux
-option bytes et aux RTOS RIOT, ThreadX et Zephyr ; le détail et ce qui reste à valider sur carte :
+option bytes, aux RTOS RIOT, ThreadX et Zephyr, et au débogage dans une tâche suspendue (démos
+RTOS sur Nucleo-F446RE et F072RB) ; le détail et ce qui reste à valider sur carte :
 [Jalons](https://github.com/lfazio/gdbtrace/wiki/Jalons).
 
 ## Tests

@@ -389,6 +389,14 @@ _DEMOS = (
     ("examples/zephyr/zephyr-m4f.elf", "tools/fetch_zephyr.sh puis make -C examples/zephyr "
                                        "(Cortex-M4F, --machine mps2-an386)"),
 )
+#: démos RTOS sur carte (configs/<carte>-<rtos>.yaml, tests/test_board_rtos.py)
+_BOARD_DEMOS = (
+    ("examples/riot/riot-nucleo-f446re.elf", "make -C examples/riot BOARD=nucleo-f446re"),
+    ("examples/riot/riot-nucleo-f072rb.elf", "make -C examples/riot BOARD=nucleo-f072rb"),
+    ("examples/threadx/threadx-nucleo-f446.elf", "make -C examples/threadx"),
+    ("examples/zephyr/zephyr-nucleo-f446re.elf", "tools/fetch_zephyr.sh --stm32 puis "
+                                                 "make -C examples/zephyr nucleo"),
+)
 
 
 def _first_line(cmd: list[str]) -> str:
@@ -439,6 +447,13 @@ def environment_report() -> tuple[list[str], bool]:
     if os.path.isdir("examples"):
         for elf, make in _DEMOS:
             lines.append(f"✓ {elf}" if os.path.isfile(elf) else f"✗ {elf} : à construire ({make})")
+        for elf, make in _BOARD_DEMOS:
+            lines.append(f"✓ {elf} (sur carte)" if os.path.isfile(elf) else
+                         f"✗ {elf} : démo sur carte, à construire ({make})")
+        if os.path.isdir(os.path.join(".cache", "zephyr", "zephyr")):
+            hal = os.path.isdir(os.path.join(".cache", "zephyr", "modules", "hal", "stm32"))
+            lines.append("✓ hal_stm32 (Zephyr sur Nucleo-F446RE)" if hal else
+                         "✗ hal_stm32 : absent — Zephyr sur carte STM32 (tools/fetch_zephyr.sh --stm32)")
     return lines, ok
 
 

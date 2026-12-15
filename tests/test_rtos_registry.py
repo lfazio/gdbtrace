@@ -1,4 +1,6 @@
 """Interface RTOS commune (core/rtos) : registre, détection, aiguillage, choix de l'OS."""
+import os
+
 import pytest
 
 from gdbtrace.core import rtos
@@ -45,8 +47,8 @@ def test_dispatch_by_layout_kind():
 
 
 def test_environment_report_lists_the_rtos_demos(monkeypatch):
-    """Bilan (outil MCP check) : démos ThreadX, RIOT et Zephyr, et comment récupérer leurs
-    sources ; dtc pour la démo Zephyr."""
+    """Bilan (outil MCP check) : démos ThreadX, RIOT et Zephyr (QEMU et sur carte), et comment
+    récupérer leurs sources ; dtc pour la démo Zephyr, hal_stm32 pour celle de la carte."""
     from conftest import ROOT
 
     from gdbtrace.mcp import environment_report
@@ -58,3 +60,8 @@ def test_environment_report_lists_the_rtos_demos(monkeypatch):
                 "examples/zephyr/zephyr-m4f.elf"):
         assert elf in text, elf
     assert "tools/fetch_riot.sh" in text or "✓ examples/riot/riot.elf" in text
+    for elf in ("riot-nucleo-f446re.elf", "riot-nucleo-f072rb.elf", "threadx-nucleo-f446.elf",
+                "zephyr-nucleo-f446re.elf"):
+        assert f"examples/{elf.split('-')[0]}/{elf}" in text, elf
+    if os.path.isdir(os.path.join(ROOT, ".cache", "zephyr", "zephyr")):
+        assert "hal_stm32" in text
