@@ -22,7 +22,7 @@ import re
 from dataclasses import dataclass, field
 
 from ..gdb_backend import GdbError
-from .freertos import CM3_SOFT, HW_FRAME, _armv6m, task_backtrace
+from .freertos import CM3_SOFT, HW_FRAME, _armv6m, fpu_registers, task_backtrace
 from .freertos import context_registers as _cm_context_registers
 from .model import Incoherent, KernelObject, Reader, RtosSnapshot, Task, read_cstr, stack_overflow, u
 
@@ -366,6 +366,8 @@ def task_registers(L: RiotLayout, task: Task, read: Reader) -> dict[str, int]:
     pos = top + 36 + (16 * 4 if fp_ctx else 0)
     hw = read(pos, 8 * 4)
     regs.update({n: u(hw, i * 4) for i, n in enumerate(HW_FRAME)})
+    if fp_ctx:                             # s16-s31 sous r4-r11 et EXC_RETURN
+        regs.update(fpu_registers(read, top + 36, pos))
     sp = pos + 32 + (18 * 4 if fp_ctx else 0)
     if regs["xpsr"] & (1 << 9):            # alignement 8 octets ajouté par le matériel
         sp += 4

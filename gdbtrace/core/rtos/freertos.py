@@ -54,6 +54,24 @@ RISCV_CORE_REGS = ["ra", "sp", "t0", "t1", "t2", "fp", "s1", "a0", "a1", "a2", "
 CPUID = 0xE000ED00
 ARMV6M = {0xC20, 0xC60}                 # Cortex-M0, M0+ (CPUID.PARTNO)
 HW_FRAME = ["r0", "r1", "r2", "r3", "r12", "lr", "pc", "xpsr"]
+#: contexte flottant d'une tâche (EXC_RETURN.FType = 0) : s0-s15 et FPSCR du cadre matériel
+#: étendu, s16-s31 rangés par le RTOS ; contenu brut (bits des flottants)
+FPU_REGS = [f"s{i}" for i in range(32)] + ["fpscr"]
+
+
+def fpu_registers(read: Reader, s16_at: int | None, frame_at: int) -> dict[str, int]:
+    """Contexte flottant d'une tâche dont le contexte a la FPU : s16-s31 rangés par le RTOS à
+    `s16_at` (None : non lus), s0-s15 et FPSCR dans le cadre matériel étendu commencé à
+    `frame_at` (après r0-r3, r12, lr, pc, xpsr ; remplis au plus tard par la sauvegarde de
+    s16-s31 du changement de contexte, qui force l'empilement paresseux)."""
+    regs = {}
+    if s16_at is not None:
+        hi = read(s16_at, 16 * 4)
+        regs.update({f"s{16 + i}": _u(hi, 4 * i) for i in range(16)})
+    lo = read(frame_at + 32, 17 * 4)
+    regs.update({f"s{i}": _u(lo, 4 * i) for i in range(16)})
+    regs["fpscr"] = _u(lo, 64)
+    return regs
 
 
 def detect(symbols) -> bool:
@@ -575,6 +593,8 @@ def task_registers(L: FreeRtosLayout, task: Task, read: Reader) -> dict[str, int
         pos, fp_frame = top + 32, False
     hw = read(pos, 8 * 4)
     regs.update({n: _u(hw, i * 4) for i, n in enumerate(HW_FRAME)})
+    if fp_frame:                         # s16-s31 sous r4-r11 et EXC_RETURN
+        regs.update(fpu_registers(read, top + 36, pos))
     sp = pos + 32 + (18 * 4 if fp_frame else 0)
     if regs["xpsr"] & (1 << 9):        # alignement 8 octets ajouté par le matériel
         sp += 4
@@ -588,10 +608,11 @@ TASK_EXIT_ARTIFACTS = {"prvTaskExitError", "pxPortInitialiseStack"}
 
 
 def context_registers(layout: FreeRtosLayout | None) -> list[str]:
-    """Registres montrés pour le contexte d'une tâche (vue RTOS), dans l'ordre."""
+    """Registres montrés pour le contexte d'une tâche (vue RTOS), dans l'ordre (s0-s31 et FPSCR
+    seulement si le contexte les porte)."""
     if layout is not None and layout.port == "RISCV":
         return ["pc", "ra", "sp"] + [r for r in RISCV_CORE_REGS if r not in ("pc", "ra", "sp")] + ["mstatus"]
-    return CORE_REGS + ["xpsr"]
+    return CORE_REGS + ["xpsr"] + FPU_REGS
 TASK_RETURN = "prvTaskExitError"      # portTASK_RETURN_ADDRESS : LR initial de chaque tâche
 
 

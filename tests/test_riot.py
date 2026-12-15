@@ -124,8 +124,15 @@ def test_context_layouts():
     mem.w(top + 32, 0xFFFFFFED)                      # EXC_RETURN avec contexte FPU
     for i in range(8):
         mem.w(top + 36 + 64 + 4 * i, 0x1000 + i)     # xPSR sans le bit 9 (pas de mot d'alignement)
+    hw = top + 36 + 64
+    for i in range(16):
+        mem.w(top + 36 + 4 * i, 0x3F800000 + i)      # s16-s31 (après EXC_RETURN)
+        mem.w(hw + 32 + 4 * i, 0x40000000 + i)       # s0-s15 du cadre matériel étendu
+    mem.w(hw + 32 + 64, 0x03000000)                  # FPSCR
     fp = riot.task_registers(riot.RiotLayout(armv6m=False), t, mem.read)
     assert fp["pc"] == 0x1006 and fp["sp"] == top + 36 + 64 + 32 + 72
+    assert (fp["s16"], fp["s31"], fp["s0"], fp["s15"]) == (0x3F800000, 0x3F80000F, 0x40000000, 0x4000000F)
+    assert fp["fpscr"] == 0x03000000 and "s0" not in m3
 
 
 # ====================================================================== démo sous QEMU

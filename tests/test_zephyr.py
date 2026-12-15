@@ -143,6 +143,25 @@ def stopped(z_session):
 
 @needs_zephyr
 @needs_qemu
+def test_fpu_context_of_a_suspended_thread(zephyr_elf):
+    """Cortex-M4F (QEMU mps2-an386, zephyr-m4f.elf, CONFIG_FPU_SHARING) : s16-s31 dans
+    arch.preempt_float, s0-s15 et FPSCR dans le cadre matériel étendu (arch.mode_exc_return)."""
+    from conftest import check_fpu_task
+
+    from gdbtrace.core.scripting import ScriptAPI
+    from gdbtrace.core.session import Session
+    from gdbtrace.core.target import QemuTarget, free_port
+    elf = os.path.join(Z_DIR, "zephyr-m4f.elf")
+    s = Session()
+    s.connect(elf, QemuTarget(elf=elf, machine="mps2-an386", gdb_port=free_port()))
+    try:
+        check_fpu_task(s, ScriptAPI(s))
+    finally:
+        s.disconnect()
+
+
+@needs_zephyr
+@needs_qemu
 def test_threads_and_objects(stopped):
     s, L = stopped
     assert rtos.detect(SymbolTable(Z_ELF)) == "zephyr" and L.kind == "zephyr"

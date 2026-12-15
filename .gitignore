@@ -24,3 +24,4 @@ vscode/gdbtrace/*.vsix
 vscode/gdbtrace/node_modules/
 examples/riot/bin/
 examples/zephyr/build/
+examples/zephyr/build-an386/

@@ -155,6 +155,27 @@ static void hog_entry(void *a, void *b, void *c)
     }
 }
 
+#ifdef GDBTRACE_FPU_TASK
+/* fpu (prio 5, zephyr-m4f.elf seulement) : s16-s31 chargés, attend 20 ms -> délai (contexte
+ * FPU sauvé par le noyau, CONFIG_FPU_SHARING ; ../common/gdbtrace_fpu.c). Placé ici pour ne pas
+ * décaler les lignes des threads, citées par les tests. */
+#include "../../common/gdbtrace_fpu.h"
+
+static void fpu_block(uint32_t ms)
+{
+    k_msleep((int32_t)ms);
+}
+
+static void fpu_entry(void *a, void *b, void *c)
+{
+    for (;;) {
+        gdbtrace_fpu_round(fpu_block, 20);
+    }
+}
+
+K_THREAD_DEFINE(fpu, STACK, fpu_entry, NULL, NULL, NULL, 5, K_FP_REGS, 0);
+#endif
+
 K_THREAD_DEFINE(consumer, STACK, consumer_entry, NULL, NULL, NULL, 3, 0, 0);
 K_THREAD_DEFINE(producer, STACK, producer_entry, NULL, NULL, NULL, 4, 0, 0);
 K_THREAD_DEFINE(worker, STACK, worker_entry, NULL, NULL, NULL, 4, 0, 0);

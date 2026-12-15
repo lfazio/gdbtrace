@@ -270,6 +270,30 @@ static void hog_task(void *arg)
     }
 }
 
+#ifdef GDBTRACE_FPU_TASK
+/* fpu (prio 2, freertos-m4f.elf seulement) : s16-s31 chargés, attend 20 ms -> Blocked
+ * (contexte FPU sauvé par le port ; ../common/gdbtrace_fpu.c). Placée ici pour ne pas décaler
+ * les lignes des tâches, citées par les tests. */
+#include "../common/gdbtrace_fpu.h"
+
+TaskHandle_t fpu_handle;
+
+static void fpu_block(uint32_t ms)
+{
+    vTaskDelay(pdMS_TO_TICKS(ms));
+}
+
+/* Des valeurs connues dans s16-s31 pendant chaque blocage : le contexte sauvé de la tâche
+ * suspendue doit les rendre (vues Registres, task_context, follow_task). */
+static void fpu_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        gdbtrace_fpu_round(fpu_block, 20);
+    }
+}
+#endif
+
 static void blink_cb(TimerHandle_t t)
 {
     (void)t;
@@ -309,6 +333,9 @@ int main(void)
     xTaskCreate(worker_task, "worker", 256, NULL, 2, &task_handles[ID_WORKER]);
     xTaskCreate(sleeper_task, "sleeper", 160, NULL, 1, &task_handles[ID_SLEEPER]);
     xTaskCreate(hog_task, "hog", 256, NULL, 1, &task_handles[ID_HOG]);
+#ifdef GDBTRACE_FPU_TASK
+    xTaskCreate(fpu_task, "fpu", 256, NULL, 2, &fpu_handle);
+#endif
 
     blink_timer = xTimerCreate("blink", pdMS_TO_TICKS(100), pdTRUE, NULL, blink_cb);
     xTimerStart(blink_timer, 0);

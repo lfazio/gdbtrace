@@ -1,5 +1,6 @@
 /*
- * Démo ThreadX de GdbTrace (QEMU mps2-an385, Cortex-M3, 25 MHz, tick de 1 ms).
+ * Démo ThreadX de GdbTrace (QEMU mps2-an385, Cortex-M3, 25 MHz, tick de 1 ms ; mps2-an386 :
+ * Cortex-M4F, thread « fpu » en plus).
  *
  *   consumer (prio 3) : attend cmd_queue                         -> file (cmd_queue)
  *   producer (prio 4) : envoie un message toutes les 10 ms         -> délai
@@ -230,6 +231,27 @@ static void hog_entry(ULONG arg)
     }
 }
 
+#ifdef GDBTRACE_FPU_TASK
+/* fpu (prio 5, threadx-m4f.elf seulement) : s16-s31 chargés, attend 20 ms -> délai (contexte
+ * FPU sauvé par le port ; ../common/gdbtrace_fpu.c). Placé ici pour ne pas décaler les lignes
+ * des threads, citées par les tests. */
+#include "../common/gdbtrace_fpu.h"
+
+static TX_THREAD fpu;
+
+static void fpu_block(uint32_t ticks)
+{
+    tx_thread_sleep(ticks);
+}
+
+static void fpu_entry(ULONG arg)
+{
+    for (;;) {
+        gdbtrace_fpu_round(fpu_block, 20);
+    }
+}
+#endif
+
 static void create(TX_THREAD *t, CHAR *name, VOID (*entry)(ULONG), UINT prio, ULONG size)
 {
     VOID *stack;
@@ -250,6 +272,9 @@ void tx_application_define(void *first_unused_memory)
     create(&waiter, "waiter", waiter_entry, 6, STACK);
     create(&sleeper, "sleeper", sleeper_entry, 8, 512);
     create(&hog, "hog", hog_entry, 9, STACK);
+#ifdef GDBTRACE_FPU_TASK
+    create(&fpu, "fpu", fpu_entry, 5, STACK);
+#endif
 }
 
 int main(void)

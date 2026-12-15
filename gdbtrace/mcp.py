@@ -380,10 +380,14 @@ _MODULES = (
 _DEMOS = (
     ("examples/firmware/demo.elf", "make -C examples/firmware"),
     ("examples/freertos/freertos.elf", "make -C examples/freertos"),
+    ("examples/freertos/freertos-m4f.elf", "make -C examples/freertos (Cortex-M4F, --machine mps2-an386)"),
     ("examples/riscv/demo.elf", "make -C examples/riscv"),
     ("examples/threadx/threadx.elf", "make -C examples/threadx"),
+    ("examples/threadx/threadx-m4f.elf", "make -C examples/threadx (Cortex-M4F, --machine mps2-an386)"),
     ("examples/riot/riot.elf", "tools/fetch_riot.sh puis make -C examples/riot"),
     ("examples/zephyr/zephyr.elf", "tools/fetch_zephyr.sh puis make -C examples/zephyr"),
+    ("examples/zephyr/zephyr-m4f.elf", "tools/fetch_zephyr.sh puis make -C examples/zephyr "
+                                       "(Cortex-M4F, --machine mps2-an386)"),
 )
 
 

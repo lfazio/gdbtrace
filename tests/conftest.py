@@ -124,6 +124,64 @@ def rtos_session(rtos_elf):
     s.disconnect()
 
 
+RTOS_M4F_ELF = os.path.join(RTOS_DIR, "freertos-m4f.elf")
+
+
+@pytest.fixture(scope="session")
+def rtos_m4f_elf(rtos_elf):
+    """Démo FreeRTOS sur Cortex-M4F (QEMU mps2-an386), tâche « fpu » : construite avec
+    freertos.elf (`make -C examples/freertos`)."""
+    return RTOS_M4F_ELF
+
+
+FPU_NAMES = [f"s{i}" for i in range(32)] + ["fpscr"]
+
+
+def check_fpu_task(s, api, stop_at: str = "worker_step") -> None:
+    """Contexte FPU d'une tâche suspendue (démos M4F, tâche « fpu », ../common/gdbtrace_fpu.c) :
+    s0-s31 et FPSCR relevés quand la tâche est la courante, à l'appel bloquant
+    (`gdbtrace_fpu_blocking`, s16-s31 chargés par gdbtrace_fpu_hold) ; une fois suspendue, son
+    contexte sauvé (task_context, in_task) doit les rendre, et le RTOS les remettre à sa
+    reprise (go_task : sp et pc calculés = réels)."""
+    from gdbtrace.core import rtos
+    b = s.break_("*gdbtrace_fpu_blocking")
+    s.go()
+    s.wait_stopped(10)
+    s.delete_break(b.number)
+    assert api.rtos().current.name == "fpu"
+    held = s.read_registers_raw(FPU_NAMES)
+    blocking = s.read_registers_raw(["pc"])["pc"]
+    rounds = int(s.evaluate("gdbtrace_fpu_rounds"))
+    assert float(s.evaluate("$s16")) == rounds + 4.0 and float(s.evaluate("$s31")) == rounds + 7.75
+    # la tâche bloquée, un autre arrêt
+    b = s.break_(stop_at)
+    s.go()
+    s.wait_stopped(10)
+    s.delete_break(b.number)
+    assert int(s.evaluate("gdbtrace_fpu_rounds")) == rounds      # le même blocage
+    t = api._find_task("fpu")
+    assert not t.current
+    regs, frames = rtos.task_context(s, api._rtos_layout(), t)
+    assert {n: regs.get(n) for n in FPU_NAMES} == held
+    # pile déroulée à travers gdbtrace_fpu_hold (assembleur, CFI) : sa frame se reconnaît à son
+    # adresse de retour (blx r2), pas à son nom — sans DWARF à elle, gdb peut lui donner celui
+    # d'une fonction retirée par --gc-sections dont la DWARF est restée à l'adresse 0 (Zephyr)
+    funcs = [f.func for f in frames]
+    assert frames[funcs.index("gdbtrace_fpu_round") - 1].pc == blocking + 2
+    real = s.read_registers_raw(FPU_NAMES + ["pc", "sp"])
+    with api.in_task("fpu"):
+        assert s.read_registers_raw(FPU_NAMES) == held
+        assert float(s.evaluate("$s16")) == rounds + 4.0
+    assert s.read_registers_raw(FPU_NAMES + ["pc", "sp"]) == real
+    # reprise : le RTOS remet le contexte que nous avons lu
+    api.go_task("fpu")
+    s.wait_stopped(10)
+    assert api.rtos().current.name == "fpu"
+    back = s.read_registers_raw(FPU_NAMES + ["pc", "sp"])
+    assert (back["pc"], back["sp"]) == (regs["pc"], regs["sp"])
+    assert {n: back[n] for n in FPU_NAMES} == held
+
+
 FAULTS_DIR = os.path.join(ROOT, "examples", "faults")
 
 

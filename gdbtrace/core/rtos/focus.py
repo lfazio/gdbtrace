@@ -36,21 +36,33 @@ import contextlib
 
 from .model import Task
 
-#: registres flottants sauvés par le RTOS avec le contexte d'une tâche (EXC_RETURN.FType = 0)
-FPU_CONTEXT = tuple(f"s{i}" for i in range(16, 32))
+#: registres flottants du contexte d'une tâche (EXC_RETURN.FType = 0) : s0-s15 et FPSCR du
+#: cadre matériel étendu, s16-s31 sauvés par le RTOS (`freertos.fpu_registers`)
+FPU_CONTEXT = tuple(f"s{i}" for i in range(32)) + ("fpscr",)
 
 #: pas demandé sur une tâche suspendue : nom affiché, commande qui finit la ligne à l'arrivée
 STEPS = {"step": ("Step", "-exec-step"), "step_over": ("Next", "-exec-next"),
          "step_out": ("Finish", None), "step_asm": ("Step.asm", None)}
 
 
-def resume_point(session, layout, level: int):
+def inlined_into(frames: list, level: int) -> bool:
+    """La frame `level - 1` est-elle une fonction développée en ligne dans la frame `level`
+    (même pc) ? Son retour dans `level` n'a alors pas d'adresse fixe."""
+    return 0 < level < len(frames) and frames[level].pc == frames[level - 1].pc
+
+
+def resume_point(session, layout, level: int, inline_ok: bool = False):
     """pc et sp de la frame `level` du contexte dans le cœur (frame factice du bas retirée), sp
-    tel qu'au retour dans cette frame : (pc, sp, frame)."""
+    tel qu'au retour dans cette frame : (pc, sp, frame). Une frame dont l'appelée y est
+    développée en ligne (même pc) est refusée, sauf `inline_ok` (Finish : le reste par gdb)."""
     from . import drop_exit_frames
     frames = drop_exit_frames(session, layout, session.backtrace())
     if not 0 <= level < len(frames):
         raise ValueError(f"frame {level} hors de la pile ({len(frames)} frames)")
+    if inlined_into(frames, level) and not inline_ok:
+        raise ValueError(f"frame {level} ({frames[level].func}) : {frames[level - 1].func} y est "
+                         f"développée en ligne, au même pc — son retour n'a pas d'adresse fixe "
+                         f"(Finish depuis la frame {level - 1}, ou une frame plus haute)")
     prev = session.selected_frame_level()
     session.select_frame(level)
     try:
@@ -211,7 +223,7 @@ class TaskFocus:
         return level
 
     # ------------------------------------------------------------------ reprise
-    def resume_target(self, layout, task: Task, level: int = 0):
+    def resume_target(self, layout, task: Task, level: int = 0, inline_ok: bool = False):
         """Où et quand `task` revient dans la frame `level` de sa pile (0 : là où elle est
         suspendue ; tâche courante : frame ≥ 1, son retour dans une appelante) : (pc, condition
         gdb, frame). Condition : `task` est la tâche courante, et pour une frame appelante, sp au
@@ -223,10 +235,10 @@ class TaskFocus:
                 if level == 0:
                     raise ValueError(f"« {task.name} » est la tâche courante, pas suspendue "
                                      "(frame ≥ 1 : jusqu'à son retour dans une frame appelante)")
-                pc, sp, frame = resume_point(s, layout, level)
+                pc, sp, frame = resume_point(s, layout, level, inline_ok)
             else:
                 with registers_loaded(s, task_registers(layout, task, s.read_memory)):
-                    pc, sp, frame = resume_point(s, layout, level)
+                    pc, sp, frame = resume_point(s, layout, level, inline_ok)
         cond = f"(unsigned long)({current_expr(layout)}) == {task.tcb:#x}"
         if level:
             cond += f" && (unsigned long)$sp >= {sp:#x}"
@@ -255,14 +267,35 @@ class TaskFocus:
             level = sel
         else:
             level = user_frame(s, layout, frames) or 0
-        pc, cond, frame = self.resume_target(layout, task, level)
+        pc, cond, frame = self.resume_target(layout, task, level, inline_ok=kind == "step_out")
         then = cmd if cmd and not kernel_frame(s, layout, frame) else None
+        after = ", puis la ligne finie" if then else ""
+        if kind == "step_out" and inlined_into(frames, level):
+            # l'appelée est développée en ligne dans l'appelante (même pc) : arrivé à ce pc,
+            # gdb finit lui-même les frames en ligne encore au-dessus de l'appelante
+            then = self._finish_inline(frames[level].func)
+            after = f", puis {frames[level - 1].func} (en ligne) finie"
         s.say(f"{what} : « {task.name} » est suspendue, Go jusqu'à sa reprise dans "
-              f"{frame.func or hex(pc)} (frame {level})" + (", puis la ligne finie" if then else ""))
+              f"{frame.func or hex(pc)} (frame {level}){after}")
         if not keep:
             self.follow(None, None)
         return s.run_to(pc, cond, then=then, extra={"what": what, "task": task.name},
                         reason="function-finished" if kind == "step_out" else "end-stepping-range")
+
+    def _finish_inline(self, caller: str | None):
+        """Commande à l'arrivée d'un Finish hors d'une fonction développée en ligne : rien si
+        gdb montre déjà l'appelante en frame 0 (pc au début du bloc en ligne), sinon
+        `-exec-finish` de la frame juste au-dessus d'elle (gdb sort de la fonction en ligne)."""
+        s = self.s
+
+        def decide() -> str | None:
+            now = s.backtrace()
+            i = next((k for k, f in enumerate(now) if f.func == caller), 0)
+            if i == 0:
+                return None
+            tid = s.current_thread()
+            return f"-exec-finish --thread {tid} --frame {i - 1}" if tid else "-exec-finish"
+        return decide
 
     def _load(self, regs: dict[str, int]) -> None:
         s = self.s

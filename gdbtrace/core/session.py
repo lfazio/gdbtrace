@@ -1151,7 +1151,8 @@ class Session:
                reason: str = "end-stepping-range") -> dict:
         """Une seule reprise vue de l'extérieur, comme Step.Till (`_looping` : un `running`, un
         `stopped`) : Go jusqu'à `addr` quand `condition` est vraie (breakpoint masqué), puis,
-        arrivé là, la commande MI `then` (« -exec-next » : finir la ligne). Un autre arrêt
+        arrivé là, la commande MI `then` (« -exec-next » : finir la ligne ; une fonction : la
+        commande décidée à l'arrivée, None pour s'arrêter là). Un autre arrêt
         (breakpoint, halt()) termine la séquence là où il a lieu ; sans arrivée en `timeout` s,
         la cible est interrompue (`error`). L'arrêt final porte `reason` (arrivée sans `then`)
         et `extra`. Rend l'arrêt final."""
@@ -1172,7 +1173,11 @@ class Session:
         rec, error = dict(self.stop_reason), None
         try:
             for cmd in ("-exec-continue", then):
-                if cmd is None:
+                if callable(cmd):
+                    cmd = cmd()
+                if cmd is None:                 # arrivée sans commande à la suite
+                    rec = {k: v for k, v in rec.items() if k not in ("bkptno", "disp")}
+                    rec["reason"] = reason
                     break
                 with self._lock:
                     if self._halt_wanted:
@@ -1196,9 +1201,6 @@ class Session:
                     break                       # arrêté ailleurs : la séquence s'arrête là
                 self._delete_hidden(num)
                 num = None
-                if then is None:
-                    rec = {k: v for k, v in rec.items() if k not in ("bkptno", "disp")}
-                    rec["reason"] = reason
         finally:
             with self._lock:
                 self._looping = self._loop_inflight = False

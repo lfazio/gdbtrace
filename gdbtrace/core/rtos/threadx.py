@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..gdb_backend import GdbError
-from .freertos import CM3_SOFT, HW_FRAME, task_backtrace
+from .freertos import CM3_SOFT, HW_FRAME, fpu_registers, task_backtrace
 from .freertos import context_registers as _cm_context_registers
 from .model import Incoherent, KernelObject, Reader, RtosSnapshot, Task, read_cstr, stack_overflow, u
 
@@ -345,6 +345,8 @@ def task_registers(L: ThreadXLayout, task: Task, read: Reader) -> dict[str, int]
     pos += 32
     hw = read(pos, 8 * 4)
     regs.update({n: u(hw, i * 4) for i, n in enumerate(HW_FRAME)})
+    if fp_ctx:                                          # s16-s31 juste après EXC_RETURN
+        regs.update(fpu_registers(read, top + 4, pos))
     sp = pos + 32 + (18 * 4 if fp_ctx else 0)
     if regs["xpsr"] & (1 << 9):                         # alignement 8 octets ajouté par le matériel
         sp += 4

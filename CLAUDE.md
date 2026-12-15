@@ -18,7 +18,7 @@ Le développement avance par jalons (page `Documentations/Jalons.md` du wiki). M
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'   # dev = pytest + capstone (ETM) + unicorn (retour arrière)
 make -C examples/firmware        # demo.elf (Cortex-M3, QEMU mps2-an385)
-make -C examples/freertos        # freertos.elf
+make -C examples/freertos        # freertos.elf ; freertos-m4f.elf (M4F, QEMU mps2-an386, tâche fpu)
 make -C examples/m0plus          # demo.elf Cortex-M0+ (QEMU -M microbit), tampon MTB réservé ; freertos.elf (port ARM_CM0)
 make -C examples/nucleo-n6       # firmware de test STM32N6 (M55, en RAM, boucles v8.1-M, tampon ETR)
 make -C examples/nucleo-g070     # firmware de test STM32G070RB (M0+, flash, sans ITM)
@@ -30,9 +30,9 @@ make -C examples/multicore-an521 # deux Cortex-M33 (QEMU mps2-an521, --core cpu1
 make -C examples/riscv           # RISC-V rv32imac (QEMU virt) : demo.elf (fautes, CLINT), freertos.elf
 tools/fetch_riot.sh              # sources de RIOT 2026.10 dans .cache/riot (sinon test_riot ignoré)
 make -C examples/riot            # démo RIOT : riot.elf (micro:bit, QEMU -M microbit ; BOARD=… pour une carte)
-make -C examples/threadx         # démo ThreadX : threadx.elf (QEMU mps2-an385) ; noyau v6.4.2 dans le dépôt
+make -C examples/threadx         # démo ThreadX : threadx.elf (QEMU mps2-an385), threadx-m4f.elf (an386) ; noyau v6.4.2 dans le dépôt
 tools/fetch_zephyr.sh            # Zephyr v4.5.0 + CMSIS dans .cache/zephyr (dtc, cmake, ninja, west)
-make -C examples/zephyr          # démo Zephyr : zephyr.elf (mps2/an385, arm-none-eabi-gcc : gnuarmemb)
+make -C examples/zephyr          # démo Zephyr : zephyr.elf (mps2/an385, arm-none-eabi-gcc : gnuarmemb), zephyr-m4f.elf (mps2/an386, fpu.conf)
 .venv/bin/python -m gdbtrace examples/firmware/demo.elf               # GUI sur QEMU
 .venv/bin/python -m gdbtrace examples/firmware/demo.elf --etm-sim     # + trace ETM simulée
 .venv/bin/python -m gdbtrace fw.elf --batch --script s.py             # sans GUI
@@ -299,9 +299,20 @@ mais avec son firmware de test.
   `TaskFocus.step`) : Go jusqu'à sa reprise dans la frame choisie (ou la première hors du noyau),
   puis `-exec-next` / `-exec-step` pour finir la ligne ; Finish : l'appelante ; Step.asm : frame
   0 ; une seule reprise vue de l'extérieur (`Session.run_to`, `_looping`), annoncée par
-  `Session.say` (flux « action »). DAP : un pas sur le fil d'une tâche fait de même, suivi levé
+  `Session.say` (flux « action »). Fonction développée en ligne dans son appelante (même pc :
+  `vPortSetBASEPRI` dans `vPortExitCritical`, `focus.inlined_into`) : `go_task(frame=k)` refusé
+  (le retour n'a pas d'adresse fixe) ; Finish va au pc commun puis `-exec-finish` décidé à
+  l'arrivée (`run_to(then=fonction)` : rien si gdb montre déjà l'appelante). DAP : un pas sur le fil d'une tâche fait de même, suivi levé
   avant la reprise (`keep=False`). `next` de gdb sur un appel bloquant de la tâche courante reste
   dans la tâche (identifiant de frame = sp) : vérifié pour les quatre RTOS.
+  Contexte FPU (EXC_RETURN.FType = 0) : s0-s15 et FPSCR dans le cadre matériel étendu, s16-s31
+  rangés par le RTOS (`freertos.fpu_registers`, contenu brut) ; chargés par `TaskFocus` comme
+  le reste. Démos M4F sous QEMU `mps2-an386` (`*-m4f.elf`, FreeRTOS par le port ARM_CM7 r0p1 de
+  `examples/nucleo-f746`, ThreadX par cortex_m3/gnu compilé avec la FPU, Zephyr par
+  CONFIG_FPU_SHARING) : tâche `fpu` (`examples/common/gdbtrace_fpu.c`, s16-s31 chargés en
+  assembleur autour de l'appel bloquant `gdbtrace_fpu_blocking`) ; `conftest.check_fpu_task` compare
+  le contexte lu au relevé fait quand elle tournait, puis à celui que le RTOS remet (`go_task`).
+  RIOT : mémoire synthétique seulement (pas de carte RIOT à FPU sous QEMU).
   - RIOT (`riot.py`, démo `examples/riot` sur micro:bit, Cortex-M0) : `sched_threads[pid]` →
     `thread_t` (pid contrôlé), `sched_active_thread` (NULL : `sched_arch_idle`, pas de thread
     idle) ; pile de `stack_start` au `thread_t` (placé en haut), motif de DEVELHELP (chaque mot =
@@ -330,8 +341,11 @@ mais avec son firmware de test.
     dort) ; états = bits de `base.thread_state` ; `base.pended_on` = file d'attente de l'objet ;
     objets statiques par les sections itérables (`_k_sem_list_start`…, nommés par leur symbole) :
     sémaphores, mutex (détenteur), files de messages ; registres d'un thread suspendu dans
-    `callee_saved` (r4-r11, psp), cadre matériel à psp. Démo : CONFIG_TRACING_USER
-    (`sys_trace_thread_switched_in_user` → `gdbtrace_task_log`, `k_cycle_get_32`).
+    `callee_saved` (r4-r11, psp), cadre matériel à psp, s16-s31 dans `arch.preempt_float`
+    (FPU_SHARING, cadre FPU d'après `arch.mode_exc_return`). Démo : CONFIG_TRACING_USER
+    (`sys_trace_thread_switched_in_user` → `gdbtrace_task_log`, `k_cycle_get_32`). Une fonction
+    sans DWARF (assembleur) en bas de la flash peut y porter le nom d'une fonction retirée par
+    `--gc-sections` (`inplace_realloc`) : reconnaître une frame par son adresse.
 - Caches L1 (`core/caches.py`, jalon 28 ; M7, M55, M85 d'après CPUID, jamais lus ailleurs :
   zone réservée de l'ARMv6-M) : géométrie par CSSELR → CCSIDR (écriture sondée comme
   MPU_RNR), CCR ; maintenance (ICIALLU, DC*SW par set/voie, DC*MVAC par ligne). Mesuré sur la

@@ -200,6 +200,24 @@ def test_task_contexts(stopped):
 
 
 @needs_qemu
+def test_fpu_context_of_a_suspended_thread(threadx_elf):
+    """Cortex-M4F (QEMU mps2-an386, threadx-m4f.elf) : EXC_RETURN, s16-s31, r4-r11 sauvés par le
+    port, s0-s15 et FPSCR dans le cadre matériel étendu."""
+    from conftest import check_fpu_task
+
+    from gdbtrace.core.scripting import ScriptAPI
+    from gdbtrace.core.session import Session
+    from gdbtrace.core.target import QemuTarget, free_port
+    elf = os.path.join(TX_DIR, "threadx-m4f.elf")
+    s = Session()
+    s.connect(elf, QemuTarget(elf=elf, machine="mps2-an386", gdb_port=free_port()))
+    try:
+        check_fpu_task(s, ScriptAPI(s))
+    finally:
+        s.disconnect()
+
+
+@needs_qemu
 def test_script_api_live_and_task_breakpoint(tx_session, capsys):
     from gdbtrace.core.scripting import ScriptAPI
     s = tx_session

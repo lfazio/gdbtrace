@@ -312,6 +312,26 @@ def test_script_api(rtos_session, capsys):
 
 
 @needs_qemu
+def test_fpu_context_of_a_suspended_task(rtos_m4f_elf):
+    """Cortex-M4F (QEMU mps2-an386, port ARM_CM7 r0p1) : s16-s31 sauvés par le port, s0-s15 et
+    FPSCR dans le cadre matériel étendu (EXC_RETURN.FType = 0)."""
+    from conftest import check_fpu_task
+
+    from gdbtrace.core.scripting import ScriptAPI
+    from gdbtrace.core.session import Session
+    from gdbtrace.core.target import QemuTarget, free_port
+    s = Session()
+    s.connect(rtos_m4f_elf, QemuTarget(elf=rtos_m4f_elf, machine="mps2-an386", gdb_port=free_port()))
+    try:
+        api = ScriptAPI(s)
+        check_fpu_task(s, api)
+        assert api._rtos_layout().port == "CM4F"
+        assert api._find_task("worker").state in ("Blocked", "Ready", "Running")
+    finally:
+        s.disconnect()
+
+
+@needs_qemu
 def test_live_snapshots_while_running(rtos):
     s, L = rtos
     lm = s.target.live_memory()

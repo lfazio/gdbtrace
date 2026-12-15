@@ -14,14 +14,15 @@ statiquement (K_SEM_DEFINE, K_MUTEX_DEFINE, K_MSGQ_DEFINE) : sections itérables
 
 Contexte d'un thread suspendu (Cortex-M) : r4-r11 et psp dans `callee_saved` (v1..v8, psp), le
 cadre matériel sur sa pile à psp (étendu si le thread utilisait la FPU : EXC_RETURN bit 4 à 0,
-`arch.mode_exc_return`).
+`arch.mode_exc_return`) ; s16-s31 alors rangés dans `arch.preempt_float` (CONFIG_FPU_SHARING,
+swap_helper.S).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
 from ..gdb_backend import GdbError
-from .freertos import CM3_SOFT, HW_FRAME, task_backtrace
+from .freertos import CM3_SOFT, HW_FRAME, fpu_registers, task_backtrace
 from .freertos import context_registers as _cm_context_registers
 from .model import Incoherent, KernelObject, Reader, RtosSnapshot, Task, stack_overflow, u
 
@@ -78,6 +79,7 @@ class ZephyrLayout:
     t_callee: int = 0                     # callee_saved.v1
     t_psp: int = 0                        # callee_saved.psp
     t_exc_return: int | None = None       # arch.mode_exc_return (FPU)
+    t_preempt_float: int | None = None    # arch.preempt_float : s16-s31 (CONFIG_FPU_SHARING)
     # _kernel
     threads: int | None = None            # &_kernel.threads
     current: int = 0                      # &_kernel.cpus[0].current
@@ -116,6 +118,7 @@ class ZephyrLayout:
         L.t_callee = off(T, "callee_saved.v1")
         L.t_psp = off(T, "callee_saved.psp")
         L.t_exc_return = opt(off, T, "arch.mode_exc_return")
+        L.t_preempt_float = opt(off, T, "arch.preempt_float")
         addr = session.address_of_expr
         L.threads = opt(addr, "_kernel.threads")
         L.current = addr("_kernel.cpus[0].current")
@@ -313,6 +316,9 @@ def task_registers(L: ZephyrLayout, task: Task, read: Reader) -> dict[str, int]:
     hw = read(psp, 8 * 4)
     regs.update({n: u(hw, i * 4) for i, n in enumerate(HW_FRAME)})
     fp_ctx = L.t_exc_return is not None and not tcb[L.t_exc_return] & 0x10
+    if fp_ctx:                                        # s16-s31 dans arch.preempt_float
+        s16 = task.tcb + L.t_preempt_float if L.t_preempt_float is not None else None
+        regs.update(fpu_registers(read, s16, psp))
     sp = psp + 32 + (18 * 4 if fp_ctx else 0)
     if regs["xpsr"] & (1 << 9):                       # alignement 8 octets ajouté par le matériel
         sp += 4

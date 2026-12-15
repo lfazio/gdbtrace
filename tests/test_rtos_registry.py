@@ -39,7 +39,8 @@ def test_dispatch_by_layout_kind():
     mem = bytearray(0x100)
     mem[0x40 + 52:0x40 + 60] = b"worker\0\0"
     assert rtos.namer(L, lambda a, n: bytes(mem[a:a + n]))(0x40) == "worker"
-    assert rtos.context_registers(L)[-1] == "xpsr"
+    names = rtos.context_registers(L)
+    assert names[names.index("pc") + 1] == "xpsr" and names[-1] == "fpscr"   # FPU si le contexte l'a
     assert rtos.task_switch_hook("freertos")
 
 
@@ -52,6 +53,8 @@ def test_environment_report_lists_the_rtos_demos(monkeypatch):
     monkeypatch.chdir(ROOT)
     text = "\n".join(environment_report()[0])
     assert "dtc" in text
-    for elf in ("examples/threadx/threadx.elf", "examples/riot/riot.elf", "examples/zephyr/zephyr.elf"):
+    for elf in ("examples/threadx/threadx.elf", "examples/riot/riot.elf", "examples/zephyr/zephyr.elf",
+                "examples/freertos/freertos-m4f.elf", "examples/threadx/threadx-m4f.elf",
+                "examples/zephyr/zephyr-m4f.elf"):
         assert elf in text, elf
     assert "tools/fetch_riot.sh" in text or "✓ examples/riot/riot.elf" in text

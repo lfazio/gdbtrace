@@ -4,9 +4,10 @@ import os
 import subprocess
 
 import pytest
-from conftest import ROOT, needs_qemu
+from conftest import ROOT, needs_qemu, source_line
 
 from gdbtrace.core import rtos
+from gdbtrace.core.rtos import focus as focusmod
 from gdbtrace.core.scripting import ScriptAPI
 from gdbtrace.core.session import Session
 
@@ -135,6 +136,28 @@ def _current(api):
     return api.rtos().current.name
 
 
+def _suspended(api, names=("worker", "consumer", "hog")):
+    """[(nom, frames)] des tâches suspendues (pas producer, dont la suite du test a besoin) :
+    leur pile dépend du moment de l'arrêt (worker, de même priorité que producer, peut avoir
+    été préemptée dans worker_task même)."""
+    out = []
+    for name in names:
+        if name != _current(api):
+            with api.in_task(name):
+                out.append((name, api.focus.frames()))
+    return out
+
+
+def _with_caller(api):
+    """Une tâche suspendue et la première frame k ≥ 1 de sa pile dont l'appelée n'y est pas
+    développée en ligne : (nom, k, fonction de la frame k)."""
+    for name, frames in _suspended(api):
+        k = next((k for k in range(1, len(frames)) if not focusmod.inlined_into(frames, k)), None)
+        if k is not None:
+            return name, k, frames[k].func
+    raise AssertionError("aucune tâche suspendue dans un appel")
+
+
 @needs_qemu
 def test_go_task_and_steps_of_a_suspended_task(rtos_session):
     """go_task : Go jusqu'à la reprise d'une tâche (breakpoint masqué, conditionné par la tâche
@@ -162,12 +185,12 @@ def test_go_task_and_steps_of_a_suspended_task(rtos_session):
     assert events == ["running", "stopped"]          # une seule reprise vue de l'extérieur
     assert "« consumer » est suspendue, Go jusqu'à sa reprise dans consumer_task" in said[-1]
     assert not api.focus.loaded and s.breakpoints() == []
-    # Finish sur worker depuis sa frame 0 : retour dans son appelante
-    api.follow_task("worker", quiet=True)
-    caller = api.focus.frames()[1].func
-    s.select_frame(0)
+    # Finish sur une tâche suspendue : retour dans l'appelante de la frame choisie
+    name, k, caller = _with_caller(api)
+    api.follow_task(name, quiet=True)
+    s.select_frame(k - 1)
     rec = api.out()
-    assert s.frame().func == caller and _current(api) == "worker"
+    assert s.frame().func == caller and _current(api) == name
     assert rec["reason"] == "function-finished"
     # Finish depuis la frame de la tâche elle-même : pas d'appelante
     api.follow_task("producer", quiet=True)
@@ -182,12 +205,41 @@ def test_go_task_and_steps_of_a_suspended_task(rtos_session):
     rec = api.over()
     assert "what" not in rec and _current(api) == "producer"
     api.follow_task(None)
-    # go_task(frame=1) d'une tâche suspendue : son retour dans la frame 1 de sa pile
-    with api.in_task("worker"):
-        caller = api.focus.frames()[1].func
-    api.go_task("worker", frame=1)
+    # go_task(frame=k) d'une tâche suspendue : son retour dans la frame k de sa pile
+    name, k, caller = _with_caller(api)
+    api.go_task(name, frame=k)
     api.wait(10)
-    assert s.frame().func == caller and _current(api) == "worker"
+    assert s.frame().func == caller and _current(api) == name
+
+
+@needs_qemu
+def test_finish_out_of_an_inlined_frame(rtos_session):
+    """Port ARM_CM3 : une tâche bloquée reprend dans vPortSetBASEPRI, développée en ligne dans
+    vPortExitCritical (même pc). go_task(frame=1) est refusé (le retour n'a pas d'adresse fixe) ;
+    Finish depuis la frame 0 va au pc commun, puis gdb finit la fonction en ligne."""
+    s = rtos_session
+    api = ScriptAPI(s)
+    said = []
+    s.on_event(lambda kind, data: said.append(data["text"]) if kind == "output"
+               and data.get("stream") == "action" else None)
+    # consumer (prio 3) vient de recevoir : producer a été préemptée dans xQueueGenericSend, à
+    # la sortie de sa section critique (BASEPRI remis, PendSV pris là)
+    bp = s.break_(f"main.c:{source_line('consumed += cmd.arg;', '../freertos/main.c')}")
+    s.go()
+    s.wait_stopped(10)
+    s.delete_break(bp.number)
+    name = "producer"
+    with api.in_task(name):
+        frames = api.focus.frames()
+    assert frames[0].func == "vPortSetBASEPRI" and frames[1].func == "vPortExitCritical"
+    with pytest.raises(ValueError, match="développée en ligne"):
+        api.go_task(name, frame=1)
+    api.follow_task(name, quiet=True)
+    s.select_frame(0)
+    rec = api.out()
+    assert (s.frame().func, _current(api)) == ("vPortExitCritical", name)
+    assert rec["reason"] == "function-finished" and rec["what"] == "Finish"
+    assert "puis vPortSetBASEPRI (en ligne) finie" in said[-1]
 
 
 # next de gdb sur un appel bloquant de la tâche courante : il revient dans la même tâche (gdb
@@ -195,16 +247,23 @@ def test_go_task_and_steps_of_a_suspended_task(rtos_session):
 def _demo(name):
     from test_riot import RIOT_ELF, needs_riot
     from test_zephyr import Z_ELF, needs_zephyr
-    return {
+    def line(text, demo):                            # lignes cherchées par leur texte
+        return source_line(text, f"../{demo}/main.c" if demo != "zephyr" else "../zephyr/src/main.c")
+    if name == "freertos":
         # ELF, machine, ligne de l'appel bloquant, nombre de next, fonction et ligne d'arrivée
-        "freertos": (os.path.join(ROOT, "examples", "freertos", "freertos.elf"), None,
-                     "main.c:239", 1, "worker_task", 235, ()),
-        "riot": (RIOT_ELF, "microbit", "main.c:134", 1, "worker", 129, (needs_riot,)),
-        "threadx": (os.path.join(TX_DIR, "threadx.elf"), None, "main.c:193", 1, "worker_entry",
-                    184, ()),
-        # k_msleep est en ligne : un next jusqu'à la ligne de l'appel, puis par-dessus
-        "zephyr": (Z_ELF, None, "main.c:124", 2, "worker_entry", 120, (needs_zephyr,)),
-    }[name]
+        return (os.path.join(ROOT, "examples", "freertos", "freertos.elf"), None,
+                f"main.c:{line('vTaskDelay(pdMS_TO_TICKS(5));', name)}", 1, "worker_task",
+                line("xSemaphoreTake(data_mutex, portMAX_DELAY);", name), ())
+    if name == "riot":                               # -O1 : arrivée sur le for (;;)
+        return (RIOT_ELF, "microbit", f"main.c:{line('ztimer_sleep(ZTIMER_MSEC, 5);', name)}", 1,
+                "worker", line("mutex_lock(&data_mutex);", name) - 1, (needs_riot,))
+    if name == "threadx":
+        return (os.path.join(TX_DIR, "threadx.elf"), None,
+                f"main.c:{line('tx_thread_sleep(5);', name)}", 1, "worker_entry",
+                line("tx_mutex_get(&data_mutex, TX_WAIT_FOREVER);", name), ())
+    # Zephyr : k_msleep est en ligne : un next jusqu'à la ligne de l'appel, puis par-dessus
+    return (Z_ELF, None, f"main.c:{line('record_stack(ID_WORKER);', name)}", 2, "worker_entry",
+            line("k_mutex_lock(&data_mutex, K_FOREVER);", name) - 1, (needs_zephyr,))
 
 
 
