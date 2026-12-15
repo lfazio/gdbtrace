@@ -14,11 +14,17 @@ de doute le snapshot est marqué `incoherent` et l'appelant garde le précédent
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable
 
 from ..gdb_backend import GdbError
+from .model import Incoherent, KernelObject, Reader, RtosSnapshot, Task  # noqa: F401 - réexportés
+from .model import read_cstr as _read_cstr
+from .model import u as _u
 
-Reader = Callable[[int, int], bytes]
+#: contrat du registre (core/rtos/__init__.py)
+NAME = "freertos"
+LABEL = "FreeRTOS"
+#: la démo écrit le TCB entrant (traceTASK_SWITCHED_IN) : vue Temps des tâches
+TASK_SWITCH_HOOK = True
 
 MAX_TASKS = 256
 FILL_BYTE = 0xA5          # tskSTACK_FILL_BYTE
@@ -61,13 +67,10 @@ def _armv6m(session) -> bool:
         return False
 
 
-def _u(data: bytes, off: int, size: int = 4) -> int:
-    return int.from_bytes(data[off:off + size], "little")
-
-
 # ====================================================================== disposition
 @dataclass
 class FreeRtosLayout:
+    kind: str = NAME
     ptr: int = 4
     # TCB_t
     tcb_size: int = 0
@@ -228,67 +231,6 @@ class FreeRtosLayout:
 
 
 # ====================================================================== instantané
-@dataclass
-class Task:
-    tcb: int
-    name: str
-    state: str                       # Running, Ready, Blocked, Suspended, Deleted
-    priority: int
-    base_priority: int | None
-    number: int | None
-    stack_base: int                  # pxStack (adresse basse)
-    stack_end: int | None            # pxEndOfStack (adresse haute), si connue
-    stack_top: int                   # pxTopOfStack (dernier SP sauvegardé)
-    stack_size: int | None           # octets
-    stack_used: int | None           # octets utilisés maintenant
-    stack_free_min: int | None       # octets jamais utilisés (high-water mark)
-    runtime: int | None
-    cpu: float | None = None         # % du temps CPU
-    waiting_on: str | None = None    # objet attendu (nom de queue, « délai »...)
-    list_name: str = ""
-    current: bool = False
-
-    @property
-    def stack_percent(self) -> float | None:
-        if self.stack_size and self.stack_free_min is not None:
-            return 100.0 * (self.stack_size - self.stack_free_min) / self.stack_size
-        return None
-
-
-@dataclass
-class KernelObject:
-    handle: int
-    name: str
-    kind: str
-    count: int                        # messages présents (ou valeur du sémaphore)
-    length: int
-    item_size: int
-    holder: str | None = None         # détenteur d'un mutex
-    waiting_send: list[str] = field(default_factory=list)
-    waiting_receive: list[str] = field(default_factory=list)
-
-
-@dataclass
-class RtosSnapshot:
-    tasks: list[Task]
-    objects: list[KernelObject]
-    current_tcb: int
-    tick: int | None
-    scheduler_running: bool | None
-    incoherent: str | None = None
-
-    def task(self, name: str) -> Task | None:
-        return next((t for t in self.tasks if t.name == name), None)
-
-    @property
-    def current(self) -> Task | None:
-        return next((t for t in self.tasks if t.current), None)
-
-
-class Incoherent(Exception):
-    """Structures du noyau incohérentes (lues pendant une modification)."""
-
-
 class _Mem:
     """Lectures d'un snapshot : têtes de listes lues en un bloc, TCB lus une seule fois.
 
@@ -346,14 +288,6 @@ def _walk(mem: _Mem, list_addr: int, item_off: int) -> list[int]:
     if len(out) != count:
         raise Incoherent(f"liste {list_addr:#x} : {len(out)} éléments au lieu de {count}")
     return out
-
-
-def _read_cstr(read: Reader, addr: int, maxlen: int = 32) -> str:
-    try:
-        raw = read(addr, maxlen)
-    except Exception:  # noqa: BLE001
-        return f"<{addr:#x}>"
-    return raw.split(b"\0", 1)[0].decode("latin-1")
 
 
 def _free_stack(read: Reader, base: int, limit: int) -> int:
@@ -653,6 +587,27 @@ def context_registers(layout: FreeRtosLayout | None) -> list[str]:
         return ["pc", "ra", "sp"] + [r for r in RISCV_CORE_REGS if r not in ("pc", "ra", "sp")] + ["mstatus"]
     return CORE_REGS + ["xpsr"]
 TASK_RETURN = "prvTaskExitError"      # portTASK_RETURN_ADDRESS : LR initial de chaque tâche
+
+
+def layout_from_session(session, symbols=None) -> FreeRtosLayout:
+    return FreeRtosLayout.from_session(session, symbols)
+
+
+def current_task_reader(layout: FreeRtosLayout) -> CurrentTaskReader:
+    return CurrentTaskReader(layout)
+
+
+def namer(layout: FreeRtosLayout, read: Reader):
+    """Nom d'une tâche depuis l'adresse de son TCB (`read` : gdb ou canal live)."""
+    def name_of(tcb: int) -> str | None:
+        raw = read(tcb + layout.tcb_name, layout.name_len)
+        return raw.split(b"\0", 1)[0].decode("latin-1") or None
+    return name_of
+
+
+def current_expr(layout: FreeRtosLayout) -> str:
+    """Expression gdb du TCB de la tâche courante."""
+    return "pxCurrentTCB"
 
 
 def task_context(session, layout: FreeRtosLayout, task: Task) -> tuple[dict[str, int], list]:

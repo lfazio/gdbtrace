@@ -27,7 +27,7 @@ from typing import Callable
 from . import svd
 from .gdb_backend import GdbError
 from .live import LiveMemory
-from .rtos import freertos
+from . import rtos as rtosmod
 from .session import Session
 
 
@@ -368,7 +368,7 @@ class ScriptAPI:
         self.live = live
         #: périphériques décrits par le SVD chargé (None sinon)
         self.device = device
-        self._rtos: freertos.FreeRtosLayout | None = None
+        self._rtos = None                       # disposition du RTOS (core/rtos), calculée à l'arrêt
         #: capture SWO/ITM (TraceManager), fournie par l'interface ou le mode batch
         self.trace = None
         #: table des symboles de l'ELF (chargée à la demande)
@@ -586,8 +586,8 @@ class ScriptAPI:
             task_of = None
             if per_task:
                 if self._rtos is None and was_stopped:
-                    self._rtos = freertos.FreeRtosLayout.from_session(self.s)
-                task_of = freertos.CurrentTaskReader(self._rtos) if self._rtos else None
+                    self._rtos = rtosmod.layout_for(self.s, self._symbols())
+                task_of = rtosmod.current_task_reader(self._rtos) if self._rtos else None
             sampler = PcSampler(self.live, prof, lambda: self.s.state == "running", task_of=task_of)
             sampler.start()
         try:
@@ -1360,19 +1360,18 @@ class ScriptAPI:
 
     # temps par tâche (changements de tâche tracés par l'ITM)
     def _task_namer(self) -> None:
-        """Noms des tâches relus dans les TCB (disposition FreeRTOS, calculée une fois cible
-        arrêtée ; lectures par gdb à l'arrêt, par le canal live en marche)."""
+        """Noms des tâches relus dans leurs blocs de contrôle (disposition du RTOS, calculée une
+        fois cible arrêtée ; lectures par gdb à l'arrêt, par le canal live en marche)."""
         tt = self.trace.tasktrace
         if tt.namer is not None:
             return
         if self._rtos is None and self.s.state == "stopped":
             try:
-                self._rtos = freertos.FreeRtosLayout.from_session(self.s)
+                self._rtos = rtosmod.layout_for(self.s, self._symbols())
             except GdbError:
-                return                              # pas de FreeRTOS : adresses des TCB
+                return                              # disposition illisible : adresses des TCB
         if self._rtos is not None:
-            from ..trace.tasktrace import freertos_namer
-            tt.namer = freertos_namer(self._rtos, self.mem)
+            tt.namer = rtosmod.namer(self._rtos, self.mem)
 
     def _poll_task_log(self) -> None:
         """Journal des tâches en RAM (s'il fait foi) : nouvelles entrées lues, par gdb à
@@ -1486,25 +1485,32 @@ class ScriptAPI:
             cfg.apply(self.s)
             print(cfg.summary())
 
-    # RTOS (FreeRTOS)
-    def rtos(self) -> freertos.RtosSnapshot:
-        """TASK : instantané du noyau (via gdb à l'arrêt, via le canal live en marche)."""
+    # RTOS (core/rtos : FreeRTOS, RIOT, ThreadX, Zephyr)
+    def _rtos_layout(self):
+        """Disposition du RTOS de l'ELF, demandée une fois à gdb (cible arrêtée)."""
         if self._rtos is None:
             if self.s.state != "stopped":
                 raise RuntimeError("arrêter la cible une première fois (disposition via gdb)")
             try:
-                self._rtos = freertos.FreeRtosLayout.from_session(self.s)
+                self._rtos = rtosmod.layout_for(self.s, self._symbols())
             except GdbError as exc:
-                raise RuntimeError(f"pas de FreeRTOS dans l'ELF ({exc})") from None
+                raise RuntimeError(f"disposition du RTOS illisible ({exc})") from None
+            if self._rtos is None:
+                raise RuntimeError("pas de RTOS reconnu dans l'ELF ("
+                                   + ", ".join(rtosmod.LABELS.values()) + ")")
+        return self._rtos
+
+    def rtos(self) -> rtosmod.RtosSnapshot:
+        """TASK : instantané du noyau (via gdb à l'arrêt, via le canal live en marche)."""
+        layout = self._rtos_layout()
         if self.s.state == "stopped":
-            return freertos.snapshot(self._rtos, self.s.read_memory,
-                                     current_sp=self.s.task_sp())
-        snap = freertos.snapshot(self._rtos, self.live_read, attempts=8)
+            return rtosmod.snapshot(layout, self.s.read_memory, current_sp=self.s.task_sp())
+        snap = rtosmod.snapshot(layout, self.live_read, attempts=8)
         if snap.incoherent:
             raise RuntimeError(f"instantané incohérent : {snap.incoherent}")
         return snap
 
-    def tasks(self) -> list[freertos.Task]:
+    def tasks(self) -> list[rtosmod.Task]:
         """TASK.List : affiche et retourne les tâches."""
         snap = self.rtos()
         print(f"{'tâche':<12} {'état':<10} {'prio':>4}  {'pile':>11}  {'max':>5}  {'CPU':>6}  attend")
@@ -1554,7 +1560,7 @@ class ScriptAPI:
         """Mode non-stop (--non-stop) : relance ce thread seul (numéro gdb ou nom)."""
         self.s.resume_thread(self._thread_id(which))
 
-    def queues(self) -> list[freertos.KernelObject]:
+    def queues(self) -> list[rtosmod.KernelObject]:
         """TASK.Objects : queues, sémaphores et mutex du registre."""
         objs = self.rtos().objects
         for o in objs:
@@ -1569,7 +1575,7 @@ class ScriptAPI:
         t = snap.task(name)
         if t is None:
             raise KeyError(f"tâche inconnue : {name}")
-        regs, frames = freertos.task_context(self.s, self._rtos, t)
+        regs, frames = rtosmod.task_context(self.s, self._rtos, t)
         print(f"{t.name} ({t.state})  pc={regs.get('pc', 0):08x} sp={regs.get('sp', 0):08x}")
         for i, f in enumerate(frames):
             print(f"  #{i} {f.pc:08x} {f.func or '??'} {f.file or ''}:{f.line or ''}")

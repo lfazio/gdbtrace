@@ -271,9 +271,7 @@ class TaskLogReader:
 
 
 def freertos_namer(layout, read: Callable[[int, int], bytes]) -> Callable[[int], str | None]:
-    """Nom d'une tâche FreeRTOS depuis l'adresse de son TCB (`read` : gdb ou canal live)."""
-    def namer(tcb: int) -> str | None:
-        raw = read(tcb + layout.tcb_name, layout.name_len)
-        name = raw.split(b"\0", 1)[0].decode("latin-1")
-        return name or None
-    return namer
+    """Nom d'une tâche depuis l'adresse de son bloc de contrôle (`read` : gdb ou canal live) ;
+    tout RTOS de `core/rtos` (le nom est resté)."""
+    from ..core import rtos as rtosmod
+    return rtosmod.namer(layout, read)

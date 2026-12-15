@@ -75,7 +75,7 @@ def test_svd_by_name(tmp_path, monkeypatch):
     ("couleur: rouge", "couleur : clé inconnue"),
     ("serveur: {type: jlink}", "serveur.type : « jlink » inconnu"),
     ("serveur: {type: openocd, stlink-ap: 1}", "serveur.stlink-ap : option du serveur stlink, pas de openocd"),
-    ("os: zephyr", "os : « zephyr » inconnu"),
+    ("os: nuttx", "os : « nuttx » inconnu"),
     ("os: pthread\nserveur: {type: openocd}", "--os pthread : un programme de l'hôte"),
     ("os: freertos\nserveur: {type: gdb}", "--os freertos : une cible Cortex-M"),
     ("trace: {swo-config: oui}", "trace.swo-config : true ou false attendu"),

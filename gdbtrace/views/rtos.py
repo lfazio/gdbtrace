@@ -1,4 +1,5 @@
-"""TASK.List / TASK.Objects : vue FreeRTOS (tâches, piles, objets du noyau), en direct.
+"""TASK.List / TASK.Objects : vue RTOS (tâches, piles, objets du noyau), en direct ; tout RTOS
+de `core/rtos` (FreeRTOS, RIOT, ThreadX, Zephyr).
 
 Cible arrêtée : lecture via gdb. En marche : le même parcours est exécuté dans le thread
 du LivePoller avec le canal mémoire latéral ; un instantané incohérent (listes modifiées
@@ -9,7 +10,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 
-from ..core.rtos import freertos as fr
+from ..core import rtos as rtosmod
 from ..gui.view_base import View
 
 STATE_COLORS = {"Running": "#107010", "Ready": "#000000", "Blocked": "#2050a0",
@@ -17,7 +18,7 @@ STATE_COLORS = {"Running": "#107010", "Ready": "#000000", "Blocked": "#2050a0",
 LIVE_ATTEMPTS = 4
 
 
-def _fmt_prio(t: fr.Task) -> str:
+def _fmt_prio(t: rtosmod.Task) -> str:
     if t.base_priority is not None and t.base_priority != t.priority:
         return f"{t.priority} (base {t.base_priority})"   # héritage de priorité (mutex)
     return str(t.priority)
@@ -60,8 +61,8 @@ class RtosView(View):
                                        ("wrecv", "Attente réception / prise", 160),
                                        ("handle", "Handle", 80)], ("Objet", 110), stretch="wrecv")
 
-        self.layout: fr.FreeRtosLayout | None = None
-        self.snap: fr.RtosSnapshot | None = None
+        self.layout = None                       # disposition du RTOS (core/rtos)
+        self.snap: rtosmod.RtosSnapshot | None = None
         self._status("")
 
     @staticmethod
@@ -86,8 +87,8 @@ class RtosView(View):
     def _ensure_layout(self) -> bool:
         if self.layout is not None:
             return True
-        if not fr.detect(self.app.symbols):
-            self._status("pas de FreeRTOS dans l'ELF")
+        if rtosmod.detect(self.app.symbols) is None:
+            self._status("pas de RTOS reconnu dans l'ELF (" + ", ".join(rtosmod.LABELS.values()) + ")")
             return False
         # disposition partagée avec le profilage par tâche ; calculée via gdb, cible arrêtée
         self.layout = self.app.rtos_layout()
@@ -95,7 +96,7 @@ class RtosView(View):
 
     def _status(self, extra: str) -> None:
         s = self.snap
-        txt = "FreeRTOS" if self.layout else "RTOS"
+        txt = rtosmod.label(self.layout) if self.layout else "RTOS"
         if s and not s.incoherent:
             txt += f" — {len(s.tasks)} tâches, tick {s.tick}"
             if s.scheduler_running is False:
@@ -107,7 +108,7 @@ class RtosView(View):
         if not self.stopped or not self._ensure_layout():
             return
         sp = self.session.task_sp()
-        snap = fr.snapshot(self.layout, self.session.read_memory, prev=self.snap, current_sp=sp)
+        snap = rtosmod.snapshot(self.layout, self.session.read_memory, prev=self.snap, current_sp=sp)
         self._show(snap)
 
     def on_running(self) -> None:
@@ -120,12 +121,12 @@ class RtosView(View):
         if self.live_var.get() and self.layout is not None:
             layout = self.layout
             poller.subscribe_job(
-                self, lambda read: fr.snapshot(layout, read, prev=self.snap, attempts=LIVE_ATTEMPTS),
+                self, lambda read: rtosmod.snapshot(layout, read, prev=self.snap, attempts=LIVE_ATTEMPTS),
                 self._show)
         else:
             poller.unsubscribe(self)
 
-    def _show(self, snap: fr.RtosSnapshot) -> None:
+    def _show(self, snap: rtosmod.RtosSnapshot) -> None:
         if snap.incoherent:
             # lu pendant un changement de contexte : on garde l'instantané précédent
             self._status(f"(instantané ignoré : {snap.incoherent})")
@@ -193,8 +194,8 @@ class RtosView(View):
             return
         self.app.safe(self.show_context, task)
 
-    def show_context(self, task: fr.Task) -> "TaskContextWindow":
-        regs, frames = fr.task_context(self.session, self.layout, task)
+    def show_context(self, task: rtosmod.Task) -> "TaskContextWindow":
+        regs, frames = rtosmod.task_context(self.session, self.layout, task)
         return TaskContextWindow(self, task, regs, frames)
 
     def get_state(self) -> dict:
@@ -209,7 +210,7 @@ class RtosView(View):
 class TaskContextWindow(tk.Toplevel):
     """Registres et pile d'appels d'une tâche ; double-clic sur une frame → source."""
 
-    def __init__(self, view: RtosView, task: fr.Task, regs: dict[str, int], frames: list):
+    def __init__(self, view: RtosView, task: rtosmod.Task, regs: dict[str, int], frames: list):
         super().__init__(view)
         self.view = view
         self.title(f"Contexte de la tâche « {task.name} » — gdbtrace")
@@ -226,7 +227,7 @@ class TaskContextWindow(tk.Toplevel):
         pw.add(left, weight=1)
         pw.add(right, weight=2)
         self.regs = RtosView._tree(left, [("value", "Valeur", 100)], ("Registre", 70))
-        for name in fr.context_registers(view.layout):
+        for name in rtosmod.context_registers(view.layout):
             if name in regs:
                 self.regs.insert("", "end", text=name, values=(f"{regs[name]:08x}",))
         self.frames_tv = RtosView._tree(right, [("func", "Fonction", 150), ("loc", "Source", 200)],

@@ -9,6 +9,7 @@ import traceback
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any, Callable
 
+from ..core import rtos as _rtos
 from ..core import svd
 from ..core.config import ConfigError, SessionConfig
 from ..core.live import LiveMemory, LivePoller
@@ -51,8 +52,11 @@ def view_classes() -> dict[str, type[View]]:
     return {c.kind: c for c in classes}
 
 
-#: vues qui suivent l'OS de la configuration (Configuration › Ouvrir…)
-OS_VIEWS = {"freertos": {"rtos", "tasktime"}, "pthread": {"threads"}, "aucun": set()}
+#: vues qui suivent l'OS de la configuration (Configuration › Ouvrir…) : RTOS pour tout RTOS,
+#: Temps des tâches pour ceux dont la démo écrit le bloc de contrôle entrant, Threads pour un
+#: programme de l'hôte
+OS_VIEWS = {"pthread": {"threads"}, "aucun": set(),
+            **{k: {"rtos"} | ({"tasktime"} if _rtos.task_switch_hook(k) else set()) for k in _rtos.KINDS}}
 ALL_OS_VIEWS = set().union(*OS_VIEWS.values())
 
 DEFAULT_LAYOUT = [
@@ -561,12 +565,12 @@ class App:
             self.api.term.close()               # sockets du semihosting
 
     def rtos_layout(self):
-        """Disposition FreeRTOS partagée (vue RTOS, profilage par tâche), calculée une fois
-        via gdb quand la cible est arrêtée ; None sans FreeRTOS."""
-        from ..core.rtos import freertos as fr
-        if self._rtos_layout is None and fr.detect(self.symbols) and \
-                self.session is not None and self.session.state == "stopped":
-            self._rtos_layout = fr.FreeRtosLayout.from_session(self.session, self.symbols)
+        """Disposition du RTOS de l'ELF (core/rtos), partagée par la vue RTOS, le profilage et le
+        temps des tâches, calculée une fois via gdb quand la cible est arrêtée ; None sans RTOS."""
+        from ..core import rtos as rtosmod
+        if self._rtos_layout is None and self.session is not None \
+                and self.session.state == "stopped" and rtosmod.detect(self.symbols):
+            self._rtos_layout = rtosmod.layout_for(self.session, self.symbols)
         return self._rtos_layout
 
     def load_svd(self, path: str, background: bool = False) -> None:

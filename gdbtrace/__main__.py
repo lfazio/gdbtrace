@@ -593,8 +593,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", metavar="FICHIER.yaml",
                    help="configuration de session (menu Configuration) : cible, serveur, OS, script, "
                         "trace ; les autres options l'emportent sur elle")
-    p.add_argument("--os", choices=("aucun", "freertos", "pthread"),
-                   help="OS de la cible : vues RTOS et Temps des tâches (freertos), Threads (pthread), "
+    from .core.config import OS_TYPES
+    p.add_argument("--os", choices=tuple(OS_TYPES),
+                   help="OS de la cible : vues RTOS et Temps des tâches (" + ", ".join(
+                       k for k in OS_TYPES if k not in ("aucun", "pthread")) + "), Threads (pthread), "
                         "aucune des trois (aucun) ; sans --os, toutes les vues")
     return p
 
@@ -675,15 +677,16 @@ def validate(args) -> list[str]:
         if given:
             errors.append(f"{', '.join(given)} : Cortex-M seulement (ELF RISC-V : QEMU, trace "
                           "simulée par --etm-sim)")
-    if args.os in ("freertos", "pthread"):
+    from .core.rtos import KINDS as RTOS_KINDS
+    if args.os and args.os != "aucun":
         explicit = args.qemu or args.openocd is not None or args.remote or args.stlink is not None
         native = args.native or bool(args.pid) or (not explicit and bool(args.elf)
                                                    and os.path.isfile(args.elf)
                                                    and is_native_elf(args.elf))
         if args.os == "pthread" and not native:
             errors.append("--os pthread : un programme de l'hôte (serveur gdb, --native)")
-        if args.os == "freertos" and native:
-            errors.append("--os freertos : une cible Cortex-M ou RISC-V, pas un programme de l'hôte")
+        if args.os in RTOS_KINDS and native:
+            errors.append(f"--os {args.os} : une cible Cortex-M ou RISC-V, pas un programme de l'hôte")
     return errors
 
 

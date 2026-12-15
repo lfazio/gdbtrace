@@ -110,8 +110,8 @@ class ProfileView(View):
             if self.per_task_var.get():
                 layout = self.app.rtos_layout()
                 if layout is not None:
-                    from ..core.rtos.freertos import CurrentTaskReader
-                    task_of = CurrentTaskReader(layout)
+                    from ..core import rtos as rtosmod
+                    task_of = rtosmod.current_task_reader(layout)
             self.sampler = PcSampler(
                 self.app.live, self.profile,
                 is_running=lambda: self.app.session is not None and self.app.session.state == "running",

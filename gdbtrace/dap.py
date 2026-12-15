@@ -693,9 +693,9 @@ class GdbTraceDap:
                 return [], ("cœur", thread)
             return c.session.backtrace(), ("cœur", thread)
         if thread >= TASK_BASE:
-            from .core.rtos import freertos
+            from .core import rtos as rtosmod
             t = self._tasks()[thread - TASK_BASE]
-            _regs, frames = freertos.task_context(self.s, self.api._rtos, t)
+            _regs, frames = rtosmod.task_context(self.s, self.api._rtos, t)
             return frames, ("tâche", thread)
         res = self.s.gdb.command(f"-stack-list-frames --thread {thread}")
         frames = []

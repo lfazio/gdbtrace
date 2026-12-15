@@ -450,9 +450,9 @@ class ConfigEditor(tk.Toplevel):
             self.server_var.set("gdb")
             self._show_server()
         else:
-            from ..core.rtos import freertos
+            from ..core import rtos as rtosmod
             from ..core.symbols import SymbolTable
-            self.os_var.set("freertos" if freertos.detect(SymbolTable(path)) else "aucun")
+            self.os_var.set(rtosmod.detect(SymbolTable(path)) or "aucun")
         self.error_var.set(f"OS détecté : {OS_TYPES[self.os_var.get()]}")
 
     def ok(self) -> bool:

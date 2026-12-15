@@ -32,6 +32,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Any
 
+from .rtos import LABELS as _RTOS_LABELS
+
 FORMAT_VERSION = 1
 SERVER_TYPES = {
     "qemu": "QEMU (sans carte)",
@@ -40,7 +42,7 @@ SERVER_TYPES = {
     "gdb": "gdb (programme de l'hôte)",
     "remote": "serveur gdb déjà lancé",
 }
-OS_TYPES = {"aucun": "Aucun", "freertos": "FreeRTOS", "pthread": "Pthread (programme de l'hôte)"}
+OS_TYPES = {"aucun": "Aucun", **_RTOS_LABELS, "pthread": "Pthread (programme de l'hôte)"}
 
 #: clés propres à chaque type de serveur, et clés communes
 SERVER_KEYS = {

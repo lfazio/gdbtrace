@@ -74,14 +74,14 @@ class TaskTimeView(View):
 
     # ------------------------------------------------------------------ noms des tâches
     def _ensure_namer(self) -> None:
-        """Noms relus dans les TCB : disposition FreeRTOS (calculée cible arrêtée), lectures
-        par gdb à l'arrêt, par le canal live en marche."""
+        """Noms relus dans les blocs de contrôle : disposition du RTOS (calculée cible arrêtée),
+        lectures par gdb à l'arrêt, par le canal live en marche."""
         if self.sink.namer is not None or self.session is None:
             return
         layout = self.app.rtos_layout()
         if layout is None:
             return
-        from ..trace.tasktrace import freertos_namer
+        from ..core import rtos as rtosmod
 
         def read(addr: int, n: int) -> bytes:
             if self.session.state == "stopped":
@@ -89,7 +89,7 @@ class TaskTimeView(View):
             if self.app.live is None:
                 raise RuntimeError("pas de canal live")
             return self.app.live.read(addr, n)
-        self.sink.namer = freertos_namer(layout, read)
+        self.sink.namer = rtosmod.namer(layout, read)
 
     # ------------------------------------------------------------------ affichage
     def _tick(self) -> None:

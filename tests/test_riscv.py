@@ -192,12 +192,15 @@ def test_simulated_trace_batch(rv_elf, tmp_path):
         "g.break_('update_sensor', count=6)\n"
         "g.go(); g.wait(30); g.trace.wait_etm()\n"
         "g.trace_list(40)\n"
+        # les 40 dernières lignes peuvent toutes être dans le gestionnaire d'un trap de minuterie
+        # pris juste avant l'arrêt : les instructions compressées cherchées dans toute la trace
+        "jal = g.trace_find('c.jal', show=1)\n"
         "cov = {f.name: [f.percent, f.entries] for f in g.coverage(None)}\n"
         "t = g.timing(None)\n"
         "g.call_tree(depth=4, min_pct=0)\n"
         "d = g.distribution('fib')\n"
         f"json.dump({{'source': g.trace.source_label(), 'cov': cov, 'calls': {{k: v.calls for k, v in t.stats.items()}},"
-        f" 'fib': d.count if d else 0}}, open({str(out_json)!r}, 'w'))\n")
+        f" 'fib': d.count if d else 0, 'jal': len(jal)}}, open({str(out_json)!r}, 'w'))\n")
     res = subprocess.run([sys.executable, "-m", "gdbtrace", rv_elf, "--etm-sim", "--batch",
                           "--script", str(script)], cwd=ROOT, capture_output=True, text=True, timeout=120)
     assert res.returncode == 0, res.stdout + res.stderr
@@ -205,7 +208,7 @@ def test_simulated_trace_batch(rv_elf, tmp_path):
     r = json.loads(out_json.read_text())
     assert r["source"] == "trace simulée (QEMU, RISC-V)"
     assert r["cov"]["fib"][0] == 100.0 and r["cov"]["provoke"][1] == 0
-    assert "update_sensor" in res.stdout and "c.jal" in res.stdout   # Trace.List : RV32C
+    assert "update_sensor" in res.stdout and r["jal"] > 0             # Trace.List : RV32C
     calls = r["calls"]
     assert calls["fib"] >= 5 and calls["delay"] >= 5
     assert calls.get("[minuterie M]", 0) >= 1, list(calls)        # trap nommé d'après mcause
