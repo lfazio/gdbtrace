@@ -35,6 +35,24 @@ def _main_thread_only(cls) -> None:
 for _cls in (tkinter.Variable, tkinter.Image, tkinter.font.Font):
     _main_thread_only(_cls)
 
+#: interpréteurs Tcl de toutes les fenêtres Tk des tests, gardés jusqu'à la fin du processus
+_TCL_INTERPRETERS = []
+_tk_init = tkinter.Tk.__init__
+
+
+def _tk_init_kept(self, *args, **kw):
+    """Une App fermée n'est plus retenue par ses `trace_add` (View.destroy) : le ramasse-miettes
+    la reprend, et peut le faire dans un fil de travail (conversion du journal QEMU…) si ce fil
+    la tenait encore quand le test l'a fermée. Le dernier objet qui tient son interpréteur Tcl
+    (`Tk.tk`) le détruirait alors hors du thread qui l'a créé : Tcl s'arrête net (« Tcl_AsyncDelete:
+    async handler deleted by the wrong thread », Fatal Python error: Aborted). Les interpréteurs
+    sont donc gardés ici et détruits à la sortie, dans le thread principal."""
+    _tk_init(self, *args, **kw)
+    _TCL_INTERPRETERS.append(self.tk)
+
+
+tkinter.Tk.__init__ = _tk_init_kept
+
 
 @pytest.fixture(autouse=True)
 def _collect_tk_garbage():

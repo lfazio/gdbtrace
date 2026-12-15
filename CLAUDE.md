@@ -622,4 +622,7 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   ramasse les objets à la fin de chaque test (`_collect_tk_garbage`) et de chaque session
   GUI sur carte (`boards.run_gui`). Un rappel de `trace_add` est une commande Tcl qui retient
   la vue (cycle invisible du ramasse-miettes) : `View.destroy` retire les traces de ses
-  variables.
+  variables. Une App ainsi libérée peut être ramassée dans un fil de travail qui la tenait
+  encore à sa fermeture : son interpréteur Tcl y serait détruit hors de son thread (« Tcl_AsyncDelete:
+  async handler deleted by the wrong thread », arrêt net du processus) ; `tests/conftest.py` garde
+  l'interpréteur de chaque `Tk` jusqu'à la sortie (`_TCL_INTERPRETERS`).
