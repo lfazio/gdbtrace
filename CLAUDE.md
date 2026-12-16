@@ -451,7 +451,19 @@ Une vue hérite de `View` (`gui/view_base.py`) : `title`, `kind` (clé du layout
 vue la **détruit puis la recrée** (un widget tkinter ne change pas de parent) : tout état
 utile doit passer par `get_state()` / `set_state()`. Une nouvelle vue s'enregistre dans
 `view_classes()` et `DEFAULT_LAYOUT` (`gui/app.py`). Hooks optionnels appelés par `App`
-s'ils existent, ex. `on_svd_loaded()`.
+s'ils existent, ex. `on_svd_loaded()`, `on_recent_changed()` (`App.recent_changed`).
+
+Commandes (`gui/commands.py`, jalon 33) : tout menu, bouton de barre et raccourci passe par le
+registre `app.commands` (`Command`, identifiant **stable** : `run.go`, `view.<kind>`… ; il est
+enregistré dans le layout, `raccourcis` = écarts aux défauts seulement, `commandes_recentes`).
+`menu_item` porte l'accélérateur, `bind` lie par `bind_all` (rend « break ») : la classe du
+widget passe avant, d'où un raccourci sans Ctrl ni Alt limité à F1-F35 (une lettre agirait
+aussi dans les champs). Notation `Ctrl+Maj+P` (`parse`, `to_tk`, `from_event`). Palette
+(`gui/palette.py`, Ctrl+Maj+P, `CommandPalette.current`) : commandes, récents, `@` symboles
+(`symbol_rows`, sans gdb), tri par `commands.fuzzy` ; Raccourcis clavier (`gui/shortcuts.py`).
+Vue `home` (Accueil, en tête du notebook « code », quittée par `attach`) : démarrer,
+configurations et ELF récents, outils trouvés ; `App.open_elf` : sans session ni fabrique de
+cible, lance une session aux options par défaut (sinon `program_elf`).
 
 Thème (`gui/theme.py`, jalon 32) : ttkbootstrap (`AVAILABLE`), racine `theme.make_root` (une
 `ttkbootstrap.App`), famille et clair / sombre au menu Affichage et au bouton soleil / lune,

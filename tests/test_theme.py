@@ -267,6 +267,23 @@ def test_fallback_without_ttkbootstrap(tmp_path):
             d.ok()
         app.root.after(50, pick)
         assert filedialog.askopenfilename(parent=app.root, initialdir={os.getcwd()!r}).endswith("pyproject.toml")
+        pal = app.open_palette()
+        pal.query_var.set("regis")
+        app.root.update()
+        assert pal.labels()[0] == "Vue : Registres", pal.labels()[:3]
+        pal.close()
+        def cancel():
+            d = dialogs.Dialog.current
+            if d is None:
+                app.root.after(20, cancel)
+                return
+            assert d.tree.get_children()
+            d.cancel()
+        app.root.after(50, cancel)
+        assert not app.edit_shortcuts()
+        home = app.show_view("home")
+        app.root.update()
+        assert home.start_buttons and home.canvas.cget("bg")
         app.quit()
         print("repli : ok")
     """)
