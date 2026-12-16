@@ -76,6 +76,56 @@ def test_highlight_is_fast():
     assert time.perf_counter() - t0 < 1.0 and len(r["syn_comment"]) > 1000
 
 
+# ====================================================================== définitions, historique
+def test_definitions_index(elf):
+    """Index DWARF des définitions : fonctions (dont `static`), globales, types, énumérateurs,
+    aux lignes du source ; un nom à deux sens (enum mode / variable mode) rend les deux."""
+    from gdbtrace.core.symbols import SymbolTable
+    syms = SymbolTable(elf)
+    assert not syms.definitions_ready
+    syms.definitions()
+    assert syms.definitions_ready
+
+    def where(name, kind):
+        d = [d for d in syms.definition(name) if d.kind == kind]
+        assert len(d) == 1, (name, kind, syms.definition(name))
+        return os.path.basename(d[0].file), d[0].line
+    assert where("fib", "fonction") == ("main.c", line_of(MAIN_C, "uint32_t fib("))
+    assert where("update_sensor", "fonction") == ("main.c", line_of(MAIN_C, "static void update_sensor("))
+    assert where("counter", "variable") == ("main.c", line_of(MAIN_C, "volatile uint32_t counter;"))
+    assert where("sensor", "struct") == ("main.c", line_of(MAIN_C, "struct sensor {"))
+    assert where("MODE_FAULT", "énumérateur") == ("main.c", line_of(MAIN_C, "enum mode {"))
+    kinds = sorted(d.kind for d in syms.definition("mode"))
+    assert kinds == ["enum", "variable"]
+    typ = [d for d in syms.definition("uint32_t") if d.kind == "type"]
+    assert typ and typ[0].file.endswith("stdint.h")
+    assert syms.definition("pas_de_tel_nom") == []
+    assert all(not d.declaration for d in syms.definition("fib"))
+
+
+def test_word_at_and_history():
+    from gdbtrace.views.code import NavHistory, word_at
+    text = "    s->value = (int32_t)fib(tick % 20);"
+    assert word_at(text, text.index("fib") + 1) == "fib"
+    assert word_at(text, text.index("fib") + 3) == "fib"          # juste après le nom
+    assert word_at(text, text.index("value")) == "value"
+    assert word_at(text, text.index("20")) == "" and word_at(text, 0) == ""
+    h = NavHistory(limit=3)
+    assert h.back(("a.c", 1)) is None
+    h.jump(("a.c", 1))
+    h.jump(("a.c", 9))
+    h.jump(("a.c", 9))                                           # pas de doublon consécutif
+    assert h.back_stack == [("a.c", 1), ("a.c", 9)]
+    assert h.back(("b.c", 5)) == ("a.c", 9) and h.forward_stack == [("b.c", 5)]
+    assert h.forward(("a.c", 9)) == ("b.c", 5) and h.back_stack == [("a.c", 1), ("a.c", 9)]
+    h.back(("b.c", 5))
+    h.jump(("a.c", 9))                                           # un nouveau saut coupe l'avant
+    assert h.forward_stack == []
+    for i in range(10):
+        h.jump(("c.c", i))
+    assert len(h.back_stack) == 3 and h.back_stack[-1] == ("c.c", 9)
+
+
 # ====================================================================== vue Source, sans cible
 @pytest.fixture
 def app(tmp_path):
@@ -152,8 +202,13 @@ def test_edit_commands_follow_the_focus(app):
     les commandes Édition sont au registre, avec leur raccourci au menu."""
     from gdbtrace.views.trace import TraceView
     assert app.commands.key("edit.find") == "Ctrl+F" and app.commands.key("edit.goto_line") == "Ctrl+G"
-    labels = [app.edit_menu.entrycget(i, "label") for i in range(app.edit_menu.index("end") + 1)]
-    assert labels == ["Chercher…", "Aller à la ligne…"]
+    m = app.edit_menu
+    labels = [m.entrycget(i, "label") for i in range(m.index("end") + 1) if m.type(i) != "separator"]
+    assert labels == ["Chercher…", "Aller à la ligne…", "Aller à la définition",
+                      "Position précédente", "Position suivante"]
+    keys = {m.entrycget(i, "label"): m.entrycget(i, "accelerator")
+            for i in range(m.index("end") + 1) if m.type(i) != "separator"}
+    assert keys["Aller à la définition"] == "F12" and keys["Position précédente"] == "Alt+Gauche"
     assert app.edit_menu.entrycget(0, "accelerator") == "Ctrl+F"
     tv = app.views.show(TraceView, "code")
     tv.listing.focus_force()
@@ -170,3 +225,68 @@ def test_edit_commands_follow_the_focus(app):
     app.commands.run("edit.find")
     app.root.update()
     assert app.source_view().findbar.winfo_ismapped()
+
+
+def pump_until(app, cond, timeout=10.0):
+    import time
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        app.root.update()
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+@needs_display
+def test_definition_and_navigation(app, elf):
+    """F12 sur un appel → la définition (index construit en fond au premier usage) ; Alt+Gauche
+    revient à l'appel, Alt+Droite repart ; deux définitions → choix ; nom inconnu → dit."""
+    from test_ihm import drive
+
+    from gdbtrace.core.symbols import SymbolTable
+    from gdbtrace.views.code import GUTTER
+    app.symbols = SymbolTable(elf)
+    v = app.source_view()
+    v.show_file(MAIN_C)
+    app.root.update()
+    call = line_of(MAIN_C, "update_sensor(&sensors")
+    target = line_of(MAIN_C, "static void update_sensor(")
+    col = v.lines[call - 1].index("update_sensor") + 2
+    # un clic dans le texte pose le curseur et le point du mot
+    v.text.see(f"{call}.0")
+    app.root.update()
+    x, y, _w, h = v.text.bbox(f"{call}.{GUTTER + col}")
+    v.text.event_generate("<ButtonPress-1>", x=x + 1, y=y + h // 2)
+    v.text.event_generate("<ButtonRelease-1>", x=x + 1, y=y + h // 2)
+    app.root.update()
+    assert v.cursor_line == call and v.word_at_cursor() == "update_sensor"
+    v.text.focus_force()
+    app.root.update()
+    v.text.event_generate("<F12>")
+    assert pump_until(app, lambda: v.cursor_line == target)
+    assert "fonction" in app.status.get()
+    app.root.event_generate("<Alt-Left>")
+    app.root.update()
+    assert v.cursor_line == call
+    app.commands.run("nav.forward")
+    assert v.cursor_line == target
+    app.commands.run("nav.forward")
+    assert "pas d'autre position" in app.status.get() and v.cursor_line == target
+
+    # deux définitions : `mode` est un enum et une variable ; la variable choisie
+    def pick(text):
+        def act(d):
+            labels = list(d.listbox.get(0, "end"))
+            k = next(i for i, s in enumerate(labels) if s.startswith(text))
+            d.listbox.selection_clear(0, "end")
+            d.listbox.selection_set(k)
+            d.ok()
+        return act
+    drive(app.root, pick("variable"))
+    app.goto_definition("mode")
+    assert v.cursor_line == line_of(MAIN_C, "volatile enum mode mode")
+    app.goto_definition("pas_de_tel_nom")
+    assert "introuvable" in app.status.get()
+    app.nav_back()
+    assert v.cursor_line == target

@@ -326,6 +326,8 @@ def test_data_tools_from_project_root(elf, faults_elfs, tmp_path):
         extra = os.path.relpath(faults_elfs["m3"], ROOT)
         assert "ajoutés" in c("add_symbols", path=extra, offset="0x100000")
         assert "read_at" in c("symbols", pattern="read_at")
+        assert "fonction\t" in c("definition", name="fib") and "main.c:" in c("definition", name="fib")
+        assert "aucune définition" in c("definition", name="pas_de_tel_nom")
 
         # échantillonnage sans trace, valeurs par var_samples
         c("snoop", expr="ticks", period_ms=5)

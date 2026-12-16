@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tkinter as tk
 from tkinter import ttk
 
@@ -12,6 +13,49 @@ BP_MARK = "●"
 GUTTER = 9           # largeur de la marge de la Source : marque, couverture, numéro de ligne
 COV_TAG = {"ok": "cov_ok", "partiel": "cov_partial", "jamais": "cov_never"}
 COV_MARK = {"ok": "✔", "partiel": "½", "jamais": "✘"}
+
+
+_IDENT = re.compile(r"[A-Za-z_]\w*")
+
+
+def word_at(text: str, col: int) -> str:
+    """Identifiant C de `text` qui contient la colonne `col` (ou qui finit juste avant), ou ""."""
+    for m in _IDENT.finditer(text):
+        if m.start() <= col <= m.end():
+            return "" if m.group()[0].isdigit() else m.group()
+    return ""
+
+
+class NavHistory:
+    """Historique de navigation de la Source (Alt+Gauche / Alt+Droite) : la position quittée
+    est empilée avant chaque saut (définition, Aller à la ligne, vues qui montrent une ligne) ;
+    le suivi du PC n'empile rien."""
+
+    def __init__(self, limit: int = 50):
+        self.limit = limit
+        self.back_stack: list[tuple[str, int]] = []
+        self.forward_stack: list[tuple[str, int]] = []
+
+    def jump(self, here: tuple[str, int] | None) -> None:
+        """Saut depuis `here` : il devient la position précédente ; plus de position suivante."""
+        if here and (not self.back_stack or self.back_stack[-1] != here):
+            self.back_stack.append(here)
+            del self.back_stack[:-self.limit]
+        self.forward_stack.clear()
+
+    def back(self, here: tuple[str, int] | None) -> tuple[str, int] | None:
+        if not self.back_stack:
+            return None
+        if here:
+            self.forward_stack.append(here)
+        return self.back_stack.pop()
+
+    def forward(self, here: tuple[str, int] | None) -> tuple[str, int] | None:
+        if not self.forward_stack:
+            return None
+        if here:
+            self.back_stack.append(here)
+        return self.forward_stack.pop()
 
 
 class _CodeText(theme.Text):
@@ -64,10 +108,14 @@ class SourceView(View):
         bar = ttk.Frame(self)
         bar.pack(fill="x")
         self.bar = bar
+        theme.button(bar, "", app.nav_back, glyph="◀", icon="arrow-left", icon_only=True,
+                     kind="secondary-link", tip="Position précédente (Alt+Gauche)").pack(side="left")
+        theme.button(bar, "", app.nav_forward, glyph="▶", icon="arrow-right", icon_only=True,
+                     kind="secondary-link", tip="Position suivante (Alt+Droite)").pack(side="left")
         self.file_var = tk.StringVar()
         self.files = ttk.Combobox(bar, textvariable=self.file_var, state="readonly", width=60)
         self.files.pack(side="left", padx=2, pady=1)
-        self.files.bind("<<ComboboxSelected>>", lambda _e: self.show_file(self.file_var.get()))
+        self.files.bind("<<ComboboxSelected>>", lambda _e: self._file_chosen())
         self.follow = tk.BooleanVar(value=True)
         ttk.Checkbutton(bar, text="Suivre PC", variable=self.follow).pack(side="left", padx=6)
         self._build_findbar()
@@ -81,8 +129,36 @@ class SourceView(View):
         self.current_file: str | None = None
         self.lines: list[str] = []
         self.cursor_line: int | None = None
+        #: dernier point cliqué (ligne, colonne dans le texte du fichier) : mot de F12, du menu
+        self.click: tuple[int, int] | None = None
         self.pc_line: tuple[str, int] | None = None
         self._populate_files()
+
+    def _file_chosen(self) -> None:
+        path = self.file_var.get()
+        if path != self.current_file:
+            self.app.nav.jump(self.position())
+        self.show_file(path)
+
+    def position(self) -> tuple[str, int] | None:
+        """(fichier, ligne) affichés : la ligne du curseur, sinon la première ligne visible."""
+        if not self.current_file:
+            return None
+        if self.cursor_line:
+            return self.current_file, self.cursor_line
+        return self.current_file, int(self.text.index("@0,0").split(".")[0])
+
+    def word_at_cursor(self) -> str:
+        """Sélection (une ligne), sinon l'identifiant au dernier point cliqué."""
+        try:
+            sel = self.text.get("sel.first", "sel.last").strip()
+        except tk.TclError:
+            sel = ""
+        if sel and "\n" not in sel:
+            return sel
+        if self.click and 0 < self.click[0] <= len(self.lines):
+            return word_at(self.lines[self.click[0] - 1], self.click[1])
+        return ""
 
     # ------------------------------------------------------------------ recherche (Ctrl+F)
     def _build_findbar(self) -> None:
@@ -203,7 +279,9 @@ class SourceView(View):
 
     # ------------------------------------------------------------------ curseur, lignes
     def _clicked(self, event) -> None:
-        self.set_cursor(int(self.text.index(f"@{event.x},{event.y}").split(".")[0]))
+        ln, col = (int(x) for x in self.text.index(f"@{event.x},{event.y}").split("."))
+        self.click = (ln, max(0, col - GUTTER))
+        self.set_cursor(ln)
 
     def set_cursor(self, line: int | None) -> None:
         """Ligne du curseur (clic, Ctrl+G, recherche, navigation) : fond léger."""

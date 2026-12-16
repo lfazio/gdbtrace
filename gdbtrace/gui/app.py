@@ -184,6 +184,8 @@ class App:
         self.views = ViewManager(self)
         #: commandes de l'IHM : menus, barre d'outils, raccourcis, palette (gui/commands.py)
         self.commands = Commands(safe=self.safe)
+        from ..views.code import NavHistory
+        self.nav = NavHistory()
         self._register_commands()
         self._build_menu()
         self._build_toolbar()
@@ -220,6 +222,9 @@ class App:
         e = "Édition"
         add("edit.find", "Chercher…", self.edit_find, e, "Ctrl+F")
         add("edit.goto_line", "Aller à la ligne…", self.edit_goto_line, e, "Ctrl+G")
+        add("source.definition", "Aller à la définition", self.goto_definition, e, "F12")
+        add("nav.back", "Position précédente", self.nav_back, e, "Alt+Gauche")
+        add("nav.forward", "Position suivante", self.nav_forward, e, "Alt+Droite")
         c = "Configuration"
         add("config.new", "Nouvelle configuration…", self.new_config, c)
         add("config.open", "Ouvrir une configuration…", self._ask_open_config, c)
@@ -282,6 +287,10 @@ class App:
         e = theme.Menu(mb, tearoff=False)
         item(e, "edit.find")
         item(e, "edit.goto_line")
+        e.add_separator()
+        item(e, "source.definition")
+        item(e, "nav.back")
+        item(e, "nav.forward")
         mb.add_cascade(label="Édition", menu=e)
         self.edit_menu = e
 
@@ -437,9 +446,92 @@ class App:
                 return
             self.show_source(path, line)
         elif v.current_file:
+            self.nav.jump(v.position())
             v.goto_line(line)
         else:
             self.status.set("aucun fichier ouvert dans la Source")
+
+    # ------------------------------------------------------------------ navigation (Source)
+    def nav_back(self) -> None:
+        """Édition › Position précédente (Alt+Gauche)."""
+        self._nav_go(self.nav.back)
+
+    def nav_forward(self) -> None:
+        """Édition › Position suivante (Alt+Droite)."""
+        self._nav_go(self.nav.forward)
+
+    def _nav_go(self, move) -> None:
+        from ..views.code import SourceView
+        v = self.views.find(SourceView)
+        target = move(v.position() if v is not None else None)
+        if target is None:
+            self.status.set("pas d'autre position")
+            return
+        self.show_source(*target, remember=False)
+
+    def goto_definition(self, name: str | None = None) -> None:
+        """Édition › Aller à la définition (F12) : du nom sous le curseur de la Source (ou
+        sélectionné), d'après le DWARF (`SymbolTable.definition`) ; à défaut, cible arrêtée,
+        `info line` de gdb."""
+        if name is None:
+            from ..views.code import SourceView
+            v = self.views.find(SourceView)
+            name = v.word_at_cursor() if v is not None else ""
+        name = (name or "").strip()
+        if not name:
+            self.status.set("Aller à la définition : cliquer d'abord sur un nom")
+            return
+        syms = self.symbols
+        if syms is None:
+            self.status.set(f"{name} : pas de symboles (programme non chargé)")
+            return
+        if not syms.definitions_ready:            # premier usage : index construit hors du GUI
+            self.status.set("index des définitions…")
+            self.pump.background(syms.definitions, then=lambda _d: self.goto_definition(name))
+            return
+        defs = syms.definition(name)
+        if not defs:
+            where = self._gdb_definition(name)
+            if where:
+                self.show_source(*where)
+            else:
+                self.status.set(f"{name} : définition introuvable")
+            return
+        here = self._source_file()
+        defs = sorted(defs, key=lambda d: (d.file != here, d.file, d.line))
+        k = 0
+        if len(defs) > 1:
+            k = dialogs.ask_choice(
+                "Aller à la définition", f"{name} : {len(defs)} définitions",
+                [f"{d.kind}  {os.path.basename(d.file)}:{d.line}   {d.file}" for d in defs],
+                parent=self.root)
+            if k is None:
+                return
+        d = defs[k]
+        self.show_source(d.file, d.line)
+        self.status.set(f"{name} : {d.kind}" + (" (déclaration)" if d.declaration else "")
+                        + f", {os.path.basename(d.file)}:{d.line}")
+
+    def _source_file(self) -> str | None:
+        from ..views.code import SourceView
+        v = self.views.find(SourceView)
+        return v.current_file if v is not None else None
+
+    def _gdb_definition(self, name: str) -> tuple[str, int] | None:
+        """`info line NOM` (gdb, cible arrêtée) → (fichier, ligne), ou None."""
+        import re
+        s = self.session
+        if s is None or s.state != "stopped":
+            return None
+        try:
+            out = s.cli(f"info line {name}")
+        except Exception:  # noqa: BLE001
+            return None
+        m = re.search(r'Line (\d+) of "([^"]+)"', out)
+        if not m:
+            return None
+        path = self.find_source(m.group(2)) or m.group(2)
+        return path, int(m.group(1))
 
     def find_source(self, name: str) -> str | None:
         """Chemin d'un fichier source du programme d'après son nom (ou un chemin existant)."""
@@ -1401,10 +1493,14 @@ class App:
             self.safe(self.session.break_, loc)
         self.breakpoints_changed()
 
-    def show_source(self, file: str, line: int) -> None:
+    def show_source(self, file: str, line: int, remember: bool = True) -> None:
+        """Montre `file` à la ligne `line` dans la Source (suivi du PC coupé) ; `remember` :
+        la position quittée va dans l'historique (Alt+Gauche)."""
         from ..views.code import SourceView
         from ..views.files import FilesView
         v = self.views.show(SourceView, "code")
+        if remember:
+            self.nav.jump(v.position())
         v.follow.set(False)
         v.show_file(file, line)
         if line:

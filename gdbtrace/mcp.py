@@ -187,6 +187,10 @@ TOOLS = [
           "`pattern` (ou motif avec * et ?) : adresse, taille, fichier:ligne. `kind` : tout, "
           "fonctions, variables ; `top` lignes (défaut 50).",
           {"pattern": _S, "kind": _S, "top": _I}, read_only=True),
+    _tool("definition", "Aller à la définition", "Où `name` est défini d'après le DWARF : "
+          "fonction, variable globale ou statique de fichier, typedef, struct, union, enum, "
+          "énumérateur → genre, fichier:ligne (une `static` homonyme par fichier). Sans session "
+          "connectée : refusé.", {"name": _S}, ("name",), read_only=True),
     _tool("add_symbols", "Ajouter des symboles", "Ajoute les symboles d'un autre ELF "
           "(bootloader, image chargée à part) à ceux de la session ; `offset` : décalage de "
           "chargement (0x100000). gdb, profil, trace et couverture les connaissent ensuite.",
@@ -1251,6 +1255,13 @@ class GdbTraceMcp:
     def tool_symbols(self, pattern: str = "", kind: str = "tout", top: int = 50) -> str:
         self.api.sym_list(pattern, kind, top)
         return ""
+
+    def tool_definition(self, name: str) -> str:
+        rows = self.api.definition(name, quiet=True)
+        if not rows:
+            return f"{name} : aucune définition dans le DWARF"
+        return "\n".join(f"{r['genre']}\t{r['fichier']}:{r['ligne']}"
+                         + ("\t(déclaration)" if r["declaration"] else "") for r in rows)
 
     def tool_terminal(self, send: str | None = None) -> str:
         out = ""

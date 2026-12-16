@@ -33,6 +33,23 @@ class LineEntry:
     line: int
 
 
+@dataclass(frozen=True)
+class Definition:
+    """Lieu où un nom est défini (DWARF : DW_AT_decl_file / DW_AT_decl_line)."""
+    name: str
+    kind: str              # fonction, variable, type, struct, union, enum, énumérateur
+    file: str
+    line: int
+    declaration: bool = False     # seulement déclaré (extern, prototype) : pas de définition vue
+
+
+#: DIE du DWARF → genre de définition (au niveau de l'unité de compilation, plus les énumérateurs)
+DEF_TAGS = {"DW_TAG_subprogram": "fonction", "DW_TAG_variable": "variable",
+            "DW_TAG_typedef": "type", "DW_TAG_structure_type": "struct",
+            "DW_TAG_union_type": "union", "DW_TAG_enumeration_type": "enum",
+            "DW_TAG_enumerator": "énumérateur"}
+
+
 class SymbolTable:
     """Symboles et lignes de l'ELF, et de ceux ajoutés (`extra` : [(chemin, décalage)], par
     exemple un bootloader : `Session.add_symbols`)."""
@@ -46,6 +63,7 @@ class SymbolTable:
         #: symboles de correspondance ARM ($t code Thumb, $a code ARM, $d données), triés :
         #: les « literal pools » ($d) au milieu du code ne sont pas des instructions
         self.mapping: list[tuple[int, str]] = []
+        self._defs: dict[str, list[Definition]] | None = None
         self._load()
         self._func_starts = [f.start for f in self.functions]
         self._line_addrs = [e.address for e in self.lines]
@@ -87,6 +105,26 @@ class SymbolTable:
             if elf.has_dwarf_info():
                 self._load_lines(elf, offset)
 
+    @staticmethod
+    def _cu_files(cu, lp) -> tuple[list[str], bool]:
+        """Chemins des fichiers de la table de lignes d'une unité (index DWARF ≥ 5 : à partir de
+        0 ; avant : à partir de 1), et vrai en DWARF 5."""
+        comp_dir = cu.get_top_DIE().attributes.get("DW_AT_comp_dir")
+        comp_dir = comp_dir.value.decode() if comp_dir else ""
+        dirs = lp["include_directory"]
+        v5 = lp.header.version >= 5
+        out: list[str] = []
+        for fe in lp["file_entry"]:
+            name = fe.name.decode()
+            d = fe.dir_index if v5 else fe.dir_index - 1
+            if not os.path.isabs(name):
+                base = dirs[d].decode() if 0 <= d < len(dirs) else ""
+                if not os.path.isabs(base):
+                    base = os.path.join(comp_dir, base)
+                name = os.path.normpath(os.path.join(base, name))
+            out.append(name)
+        return out, v5
+
     def _load_lines(self, elf: ELFFile, offset: int = 0) -> None:
         dwarf = elf.get_dwarf_info()
         entries: dict[int, LineEntry] = {}
@@ -94,11 +132,7 @@ class SymbolTable:
             lp = dwarf.line_program_for_CU(cu)
             if lp is None:
                 continue
-            comp_dir = cu.get_top_DIE().attributes.get("DW_AT_comp_dir")
-            comp_dir = comp_dir.value.decode() if comp_dir else ""
-            files = lp["file_entry"]
-            dirs = lp["include_directory"]
-            v5 = lp.header.version >= 5
+            files, v5 = self._cu_files(cu, lp)
             for ent in lp.get_entries():
                 st = ent.state
                 if st is None or st.end_sequence:
@@ -106,16 +140,74 @@ class SymbolTable:
                 idx = st.file if v5 else st.file - 1
                 if not 0 <= idx < len(files):
                     continue
-                fe = files[idx]
-                name = fe.name.decode()
-                d = fe.dir_index if v5 else fe.dir_index - 1
-                if not os.path.isabs(name):
-                    base = dirs[d].decode() if 0 <= d < len(dirs) else ""
-                    if not os.path.isabs(base):
-                        base = os.path.join(comp_dir, base)
-                    name = os.path.normpath(os.path.join(base, name))
-                entries[st.address + offset] = LineEntry(st.address + offset, name, st.line)
+                entries[st.address + offset] = LineEntry(st.address + offset, files[idx], st.line)
         self.lines.extend(entries.values())
+
+    # ------------------------------------------------------------------ définitions
+    def definitions(self) -> dict[str, list[Definition]]:
+        """Index nom → définitions, tiré du DWARF de l'ELF et de ceux ajoutés (fonctions,
+        variables globales et statiques de fichier, types, énumérateurs), calculé une fois.
+        Sans gdb : utilisable cible en marche ou sans session. Peut prendre une seconde sur un
+        gros programme : l'appeler hors du thread GUI la première fois (`definitions_ready`)."""
+        if self._defs is None:
+            found: dict[str, set[Definition]] = {}
+            for path, _offset in [(self.path, 0)] + self.extra:
+                try:
+                    with open(path, "rb") as fh:
+                        elf = ELFFile(fh)
+                        if elf.has_dwarf_info():
+                            self._load_definitions(elf, found)
+                except (OSError, ValueError):
+                    continue
+            defs: dict[str, list[Definition]] = {}
+            for name, items in found.items():
+                real = [d for d in items if not d.declaration]
+                defs[name] = sorted(real or items, key=lambda d: (d.file, d.line, d.kind))
+            self._defs = defs
+        return self._defs
+
+    @property
+    def definitions_ready(self) -> bool:
+        return self._defs is not None
+
+    def definition(self, name: str) -> list[Definition]:
+        """Définitions de `name` (plusieurs : des `static` homonymes dans plusieurs fichiers) ;
+        seulement des déclarations si aucune définition n'est vue ; [] s'il est inconnu."""
+        return self.definitions().get(name.strip(), [])
+
+    def _load_definitions(self, elf: ELFFile, found: dict[str, set[Definition]]) -> None:
+        dwarf = elf.get_dwarf_info()
+        for cu in dwarf.iter_CUs():
+            lp = dwarf.line_program_for_CU(cu)
+            if lp is None:
+                continue
+            files, v5 = self._cu_files(cu, lp)
+
+            def add(die, parent=None) -> None:
+                kind = DEF_TAGS.get(die.tag)
+                attrs = die.attributes
+                name, line, fidx = attrs.get("DW_AT_name"), attrs.get("DW_AT_decl_line"), \
+                    attrs.get("DW_AT_decl_file")
+                if parent is not None and (line is None or fidx is None):
+                    # GCC ne place pas les énumérateurs : lieu de leur enum
+                    line, fidx = parent.attributes.get("DW_AT_decl_line"), \
+                        parent.attributes.get("DW_AT_decl_file")
+                if kind is None or name is None or line is None or fidx is None:
+                    return
+                idx = fidx.value if v5 else fidx.value - 1
+                if not 0 <= idx < len(files):
+                    return
+                decl = bool(attrs["DW_AT_declaration"].value) if "DW_AT_declaration" in attrs else False
+                text = name.value.decode(errors="replace") if isinstance(name.value, bytes) \
+                    else str(name.value)
+                found.setdefault(text, set()).add(
+                    Definition(text, kind, files[idx], line.value, decl))
+
+            for die in cu.get_top_DIE().iter_children():
+                add(die)
+                if die.tag == "DW_TAG_enumeration_type":
+                    for e in die.iter_children():
+                        add(e, die)
 
     # ------------------------------------------------------------------ requêtes
     def function_at(self, addr: int) -> Function | None:

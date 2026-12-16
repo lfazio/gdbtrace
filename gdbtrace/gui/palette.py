@@ -150,6 +150,10 @@ class CommandPalette(theme.Toplevel):
         if app.symbols is None:
             return [Item("Pas de symboles : programme non chargé", "Symboles", "", lambda: None)]
         rows = symbol_rows(app.symbols, pattern)
+        syms = app.symbols
+        if not syms.definitions_ready and not getattr(self, "_indexing", False):
+            self._indexing = True                  # lieux des variables : index DWARF en fond
+            app.pump.background(syms.definitions, then=lambda _d: self._refresh_rows())
         low = pattern.lower()
         rows.sort(key=lambda r: (not r["nom"].lower().startswith(low), len(r["nom"]), r["nom"].lower()))
         items = []
@@ -158,9 +162,24 @@ class CommandPalette(theme.Toplevel):
                 where = f"{os.path.basename(r['fichier'])}:{r['ligne']}" if r["fichier"] else f"{r['adresse']:#x}"
                 items.append(Item(r["nom"], "fonction", where, lambda r=r: self._open_function(r)))
             else:
-                items.append(Item(r["nom"], "variable", f"{r['adresse']:#x}",
+                where = f"{r['adresse']:#x}"
+                if syms.definitions_ready:
+                    d = next((d for d in syms.definition(r["nom"]) if d.kind == "variable"), None)
+                    if d is not None:
+                        where = f"{os.path.basename(d.file)}:{d.line}  {where}"
+                items.append(Item(r["nom"], "variable", where,
                                   lambda r=r: app.add_watch(r["nom"])))
         return items
+
+    def _refresh_rows(self) -> None:
+        """Index des définitions prêt : la liste montrée reprend les lieux des variables."""
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self._query = None
+        self.update_results()
 
     def _open_function(self, r: dict) -> None:
         app = self.app

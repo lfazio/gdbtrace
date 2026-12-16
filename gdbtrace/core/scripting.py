@@ -2139,6 +2139,24 @@ class ScriptAPI:
             print(f"… {len(rows) - show} de plus")
         return rows
 
+    def definition(self, name: str, quiet: bool = False) -> list[dict]:
+        """Aller à la définition (F12 de la Source) : où `name` est défini d'après le DWARF —
+        fonction, variable globale ou statique de fichier, type (typedef, struct, union, enum),
+        énumérateur. Rend [{nom, genre, fichier, ligne, declaration}] (une `static` homonyme
+        par fichier ; une simple déclaration seulement si rien ne la définit)."""
+        syms = self._symbols()
+        if syms is None:
+            raise RuntimeError("pas de symboles : programme non chargé")
+        rows = [{"nom": d.name, "genre": d.kind, "fichier": d.file, "ligne": d.line,
+                 "declaration": d.declaration} for d in syms.definition(name)]
+        if not quiet:
+            for r in rows:
+                note = " (déclaration)" if r["declaration"] else ""
+                print(f"{r['genre']:<12} {r['fichier']}:{r['ligne']}{note}")
+            if not rows:
+                print(f"{name} : aucune définition dans le DWARF")
+        return rows
+
     def add_symbols(self, path: str, offset: int = 0) -> None:
         """Ajoute les symboles d'un autre ELF (bootloader, image chargée à part) à ceux de
         l'ELF de la session ; `offset` : décalage de chargement. Profil, trace et couverture

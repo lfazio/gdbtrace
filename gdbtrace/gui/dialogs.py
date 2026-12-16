@@ -153,6 +153,36 @@ class _AskDialog(Dialog):
         return True
 
 
+class _ChoiceDialog(Dialog):
+    """Un choix dans une liste (double-clic ou Entrée : OK)."""
+
+    def __init__(self, title, prompt, choices, parent=None, initial=0):
+        self.prompt, self.choices, self.initial = prompt, list(choices), initial
+        super().__init__(parent, title)
+
+    def body(self, master):
+        ttk.Label(master, text=self.prompt, justify="left", wraplength=520).pack(anchor="w")
+        self.listbox = theme.Listbox(master, height=min(12, max(3, len(self.choices))), width=72,
+                                     exportselection=False, activestyle="none")
+        self.listbox.pack(fill="both", expand=True, pady=(6, 0))
+        for c in self.choices:
+            self.listbox.insert("end", c)
+        if self.choices:
+            i = min(max(self.initial, 0), len(self.choices) - 1)
+            self.listbox.selection_set(i)
+            self.listbox.activate(i)
+            self.listbox.see(i)
+        self.listbox.bind("<Double-1>", self.ok)
+        return self.listbox
+
+    def validate(self) -> bool:
+        sel = self.listbox.curselection()
+        if not sel:
+            return False
+        self.result = int(sel[0])
+        return True
+
+
 class _MessageDialog(Dialog):
     """Message et boutons (OK ; Oui / Non ; Oui / Non / Annuler)."""
 
@@ -201,6 +231,12 @@ def ask_integer(title: str, prompt: str, initialvalue: int | None = None,
                 maxvalue: int | None = None) -> int | None:
     """Un entier (décimal, 0x…), ou None (annulé)."""
     return _AskDialog(title, prompt, initialvalue, parent, int, minvalue, maxvalue).result
+
+
+def ask_choice(title: str, prompt: str, choices, parent: tk.Misc | None = None,
+               initial: int = 0) -> int | None:
+    """Index de l'élément choisi dans `choices` (libellés), ou None (annulé)."""
+    return _ChoiceDialog(title, prompt, choices, parent, initial).result
 
 
 def ask_yes_no(title: str, message: str, parent: tk.Misc | None = None) -> bool:
