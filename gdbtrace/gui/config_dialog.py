@@ -12,10 +12,10 @@ from __future__ import annotations
 
 import os
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 from typing import Callable
 
-from . import theme
+from . import dialogs, theme
 from ..core.config import (CIBLE_KEYS, OS_TYPES, SERVER_TYPES, TRUE_BY_DEFAULT, ConfigError,
                            SessionConfig)
 
@@ -164,11 +164,11 @@ class ConfigEditor(theme.Toplevel):
         try:
             devices = list_devices(pack)
         except PackError as exc:
-            messagebox.showerror("Puce du pack", str(exc), parent=self)
+            dialogs.show_error("Puce du pack", str(exc), parent=self)
             return
         if not devices:
-            messagebox.showinfo("Puce du pack", "aucune puce : donner un CMSIS-Pack (--pack), ou installer "
-                                "des packs (cmsis-toolbox : cpackget)", parent=self)
+            dialogs.show_info("Puce du pack", "aucune puce : donner un CMSIS-Pack (--pack), ou installer "
+                              "des packs (cmsis-toolbox : cpackget)", parent=self)
             return
         top = theme.Toplevel(self)
         top.title("Puce du CMSIS-Pack")

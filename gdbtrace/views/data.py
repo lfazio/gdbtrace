@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import os
 import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import ttk
 
 from ..core.formats import FORMATS, GDB_FORMAT, from_zero_hex, normalize
 from ..core.live_vars import LeafLayout, compute_layout, decode
-from ..gui import theme
+from ..gui import dialogs, theme
 from ..gui.view_base import View
 
 
@@ -66,7 +66,7 @@ def options_text(bp) -> str:
     return " · ".join(parts)
 
 
-class BreakOptionsDialog(simpledialog.Dialog):
+class BreakOptionsDialog(dialogs.Dialog):
     """Options d'un breakpoint ou d'un watchpoint. `values` : dict des options modifiées
     (condition, count, log, stop), à passer à Session.break_options(), ou None si annulé."""
 
@@ -106,7 +106,7 @@ class BreakOptionsDialog(simpledialog.Dialog):
         except ValueError:
             count = 0
         if count < 1:
-            messagebox.showerror(self.title(), "Numéro de passage : entier ≥ 1", parent=self)
+            dialogs.show_error(self.title(), "Numéro de passage : entier ≥ 1", parent=self)
             return False
         new = {"condition": self.cond_var.get().strip(), "count": count,
                "log": self.log_var.get().strip(), "stop": self.stop_var.get()}
@@ -163,7 +163,7 @@ class BreakpointsView(View):
             self.loc.set("")
 
     def _add_watch(self) -> None:
-        expr = self.loc.get().strip() or simpledialog.askstring("Watchpoint", "Expression :", parent=self)
+        expr = self.loc.get().strip() or dialogs.ask_string("Watchpoint", "Expression :", parent=self)
         if expr:
             self.app.run_action(lambda: self.session.watch(expr),
                                 then=lambda _r: self.app.breakpoints_changed())
@@ -531,8 +531,8 @@ class WatchView(View):
         current = self.tree.set(item, "value")
         if self.format_of(item) in ("binary", "ascii"):     # valeur que gdb sait relire
             current = self.hex_value.get(item, current)
-        val = simpledialog.askstring("Modifier", f"{self.tree.item(item, 'text')} =",
-                                     initialvalue=current, parent=self)
+        val = dialogs.ask_string("Modifier", f"{self.tree.item(item, 'text')} =",
+                                 initialvalue=current, parent=self)
         if val is not None:
             self.app.safe(self.session.var_assign, name, val)
             self.app.refresh_all()

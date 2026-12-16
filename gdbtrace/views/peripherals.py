@@ -7,10 +7,10 @@ quand même ». Cible en marche, les valeurs sont rafraîchies par le canal live
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import filedialog, simpledialog, ttk
+from tkinter import filedialog, ttk
 
 from ..core import svd
-from ..gui import theme
+from ..gui import dialogs, theme
 from ..gui.view_base import View
 
 PLACEHOLDER = "::loading"
@@ -253,8 +253,8 @@ class PeripheralsView(View):
         addr = p.address(r)
         if f is None:
             cur = self.values.get((p.name, r.name), r.reset)
-            val = simpledialog.askstring("Écrire", f"{p.name}.{r.name} @ {addr:#010x} =",
-                                         initialvalue=f"{cur:#0{r.nbytes * 2 + 2}x}", parent=self)
+            val = dialogs.ask_string("Écrire", f"{p.name}.{r.name} @ {addr:#010x} =",
+                                     initialvalue=f"{cur:#0{r.nbytes * 2 + 2}x}", parent=self)
             if val is None:
                 return "break"
             new = int(val, 0)
@@ -287,7 +287,7 @@ class PeripheralsView(View):
 
     def _ask_field(self, f: svd.Field) -> int | None:
         if not f.enums:
-            val = simpledialog.askstring("Écrire", f"{f.name} {f.bits} =", parent=self)
+            val = dialogs.ask_string("Écrire", f"{f.name} {f.bits} =", parent=self)
             return int(val, 0) if val else None
         dlg = theme.Toplevel(self)
         dlg.title(f.name)

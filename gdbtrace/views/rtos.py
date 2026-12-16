@@ -11,7 +11,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from ..core import rtos as rtosmod
-from ..gui import theme
+from ..gui import dialogs, theme
 from ..gui.view_base import View
 
 LIVE_ATTEMPTS = 4
@@ -258,12 +258,11 @@ class RtosView(View):
 
     def _task_break(self) -> None:
         """Breakpoint qui n'arrête que dans la tâche choisie (condition sur la tâche courante)."""
-        from tkinter import simpledialog
         task = self._selected_task()
         if task is None:
             return
-        loc = simpledialog.askstring("Breakpoint", f"Emplacement (fonction, fichier:ligne, *adresse), "
-                                     f"arrêt seulement dans « {task.name} » :", parent=self)
+        loc = dialogs.ask_string("Breakpoint", f"Emplacement (fonction, fichier:ligne, *adresse), "
+                                 f"arrêt seulement dans « {task.name} » :", parent=self)
         if loc:
             self.break_for_task(loc.strip(), task)
 

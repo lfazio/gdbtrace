@@ -8,7 +8,7 @@ import os
 import sys
 import tkinter as tk
 import traceback
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, ttk
 from typing import Any, Callable
 
 from ..core import rtos as _rtos
@@ -20,7 +20,7 @@ from ..core.session import Breakpoint, Frame, Session
 from ..core.symbols import SymbolTable
 from ..core.target import TargetServer
 from ..trace.manager import TraceManager
-from . import theme
+from . import dialogs, theme
 from .event_pump import EventPump
 from .view_base import View, ViewManager
 
@@ -170,7 +170,7 @@ class App:
         #: pas les vues, qui ne connaissent encore ni le programme ni la cible (voir connect)
         self._connecting: Session | None = None
         #: question « Enregistrer la configuration ? » : True, False, ou None (annuler)
-        self.ask_save: Callable[[str, str], bool | None] = messagebox.askyesnocancel
+        self.ask_save: Callable[[str, str], bool | None] = dialogs.ask_yes_no_cancel
         # description des périphériques (CMSIS-SVD)
         self.device: svd.Device | None = None
         self.svd_path: str | None = None
@@ -272,16 +272,35 @@ class App:
         mb.add_cascade(label="Affichage", menu=a)
         self.root.configure(menu=mb)
 
+    #: barre d'outils : (nom, glyphe du repli, icône, bootstyle, raccourci)
+    TOOLBAR = (("Go", "▶", "play-fill", "success", "F5"),
+               ("Break", "■", "pause-fill", "danger", "F8"),
+               ("Step", "↓", "arrow-down", "secondary-outline", "F11"),
+               ("Over", "→", "arrow-90deg-down", "secondary-outline", "F10"),
+               ("Out", "↑", "arrow-up", "secondary-outline", "Maj+F11"),
+               ("Asm", "⇣", "chevron-double-down", "secondary-outline", "F7"),
+               ("Reset", "⟲", "arrow-counterclockwise", "secondary-outline", None))
+
     def _build_toolbar(self) -> None:
-        tb = ttk.Frame(self.root, padding=2)
-        tb.pack(side="top", fill="x")
+        bar = ttk.Frame(self.root, padding=(4, 3))
+        bar.pack(side="top", fill="x")
+        actions = {"Go": self.go, "Break": self.halt, "Step": self.step, "Over": self.over,
+                   "Out": self.out, "Asm": self.stepi, "Reset": self.reset}
         self.buttons: dict[str, ttk.Button] = {}
-        for label, fn in [("▶ Go", self.go), ("■ Break", self.halt), ("↓ Step", self.step),
-                          ("→ Over", self.over), ("↑ Out", self.out), ("⇣ Asm", self.stepi),
-                          ("⟲ Reset", self.reset)]:
-            b = ttk.Button(tb, text=label, command=fn, width=9)
-            b.pack(side="left", padx=1)
-            self.buttons[label] = b
+        for name, glyph, icon, kind, key in self.TOOLBAR:
+            b = theme.button(bar, name, actions[name], kind=kind, icon=icon, glyph=glyph,
+                             tip=f"{name} ({key})" if key else name,
+                             **({} if theme.AVAILABLE else {"width": 9}))
+            b.pack(side="left", padx=2)
+            self.buttons[name] = b
+        # bascule clair / sombre (lune en clair, soleil en sombre)
+        self.theme_button = None
+        if theme.AVAILABLE:
+            self.theme_button = theme.button(bar, command=self.toggle_dark,
+                                             kind="secondary-link",
+                                             icon="sun-fill" if self.palette.dark else "moon-fill",
+                                             icon_only=True, tip="Thème clair / sombre")
+            self.theme_button.pack(side="right")
 
     def _build_body(self) -> None:
         outer = ttk.PanedWindow(self.root, orient="vertical")
@@ -301,21 +320,25 @@ class App:
 
     def _build_status(self) -> None:
         self.status = tk.StringVar()
-        bar = ttk.Frame(self.root, relief="sunken")
+        bar = ttk.Frame(self.root, padding=(0, 1))
         bar.pack(side="bottom", fill="x")
-        self.state_label = tk.Label(bar, width=12, text="", fg="white", bg="#777")
-        self.state_label.pack(side="left")
+        ttk.Separator(self.root, orient="horizontal").pack(side="bottom", fill="x")
+        # badges : état, monde TrustZone, tâche suivie, LIVE (couleurs du thème)
+        self.state_label = theme.badge(bar, "secondary", pad=(8, 1), width=12, anchor="center")
+        self.state_label.pack(side="left", padx=(2, 0), pady=1)
         # TrustZone : monde du cœur arrêté (S / NS), placé après l'état quand il y en a un
-        self.secure_label = tk.Label(bar, width=4, text="", fg="white", bg="#aaaaaa")
+        self.secure_label = theme.badge(bar, "secondary", width=4, anchor="center")
         # tâche suivie (vue RTOS) : les vues montrent son contexte (placé quand il y en a une)
-        self.follow_label = tk.Label(bar, text="", fg="white", bg="#6a3d9a")
+        self.follow_label = theme.badge(bar, "primary")
         # plusieurs cœurs : le cœur que montrent les vues (placé quand il y en a plusieurs)
         self.core_var = tk.StringVar(self.root)
         self.core_box = ttk.Combobox(bar, textvariable=self.core_var, state="readonly", width=24)
         self.core_box.bind("<<ComboboxSelected>>",
                            lambda _e: self.select_core(self.core_var.get().split(" ")[0]))
-        self.live_label = tk.Label(bar, width=6, text="LIVE", fg="white", bg="#aaaaaa")
-        self.live_label.pack(side="left", padx=(2, 0))
+        #: LIVE allumé : canal mémoire latéral disponible (vues rafraîchies en marche)
+        self.live_on = False
+        self.live_label = theme.badge(bar, "secondary", text="LIVE", width=6, anchor="center")
+        self.live_label.pack(side="left", padx=(2, 0), pady=1)
         self.task_label = ttk.Label(bar, text="", width=22)
         # RunTime : temps de la dernière exécution (reprise → arrêt) et cumul
         self.chrono_label = ttk.Label(bar, text="")
@@ -468,8 +491,8 @@ class App:
             return
         from ..core.memtools import image_format
         if image_format(path) == "bin":         # binaire brut : l'adresse est à donner
-            at = simpledialog.askstring("Binaire brut", "Adresse de chargement :",
-                                        initialvalue="0x08000000", parent=self.root)
+            at = dialogs.ask_string("Binaire brut", "Adresse de chargement :",
+                                     initialvalue="0x08000000", parent=self.root)
             if not at:
                 return
             path = f"{path}@{at.strip()}"
@@ -824,28 +847,30 @@ class App:
 
     def update_status(self) -> None:
         state = self.session.state if self.session else "disconnected"
-        colors = {"stopped": ("ARRÊTÉ", "#b03030"), "running": ("RUNNING", "#208020"),
-                  "exited": ("TERMINÉ", "#555588"), "disconnected": ("DÉCONNECTÉ", "#777777")}
-        text, bg = colors.get(state, (state, "#777"))
-        self.state_label.configure(text=text, bg=bg)
+        kinds = {"stopped": ("ARRÊTÉ", "danger"), "running": ("RUNNING", "success"),
+                 "exited": ("TERMINÉ", "info"), "disconnected": ("DÉCONNECTÉ", "secondary")}
+        text, kind = kinds.get(state, (state, "secondary"))
+        theme.set_badge(self.state_label, kind, text=text)
         sec = getattr(self, "security", None)
         if sec is not None and state in ("stopped", "running"):
-            color = {True: "#8a3c00", False: "#1f5f8b"}.get(sec.secure, "#777777")
-            self.secure_label.configure(text=sec.label, bg=color if state == "stopped" else "#aaaaaa")
+            kind = {True: "warning", False: "info"}.get(sec.secure, "secondary")
+            theme.set_badge(self.secure_label, kind if state == "stopped" else "secondary",
+                            text=sec.label)
             if not self.secure_label.winfo_ismapped():
                 self.secure_label.pack(side="left", padx=(2, 0), after=self.state_label)
         elif self.secure_label.winfo_ismapped():
             self.secure_label.pack_forget()
         focus = getattr(self.session, "task_focus", None) if self.session else None
         if focus is not None and focus.following and state in ("stopped", "running"):
-            self.follow_label.configure(text=f"Suivie : {focus.task.name}",
-                                        bg="#6a3d9a" if state == "stopped" else "#aaaaaa")
+            theme.set_badge(self.follow_label, "primary" if state == "stopped" else "secondary",
+                            text=f"Suivie : {focus.task.name}")
             if not self.follow_label.winfo_ismapped():
                 self.follow_label.pack(side="left", padx=(2, 0), after=self.state_label)
         elif self.follow_label.winfo_ismapped():
             self.follow_label.pack_forget()
-        # LIVE vert : canal mémoire latéral disponible (vues rafraîchies en marche)
-        self.live_label.configure(bg="#208020" if self.live is not None else "#aaaaaa")
+        # LIVE allumé : canal mémoire latéral disponible (vues rafraîchies en marche)
+        self.live_on = self.live is not None
+        theme.set_badge(self.live_label, "success" if self.live_on else "secondary")
         fr = self.current_frame
         title = "gdbtrace"
         if self.config is not None:
@@ -1128,8 +1153,8 @@ class App:
         self.run_action(lambda: fn(expr, asm, max_steps))
 
     def _ask_go_till(self) -> None:
-        cond = simpledialog.askstring("Go.Till", "Go jusqu'à ce que cette condition C devienne vraie :",
-                                      initialvalue=self._last_till, parent=self.root)
+        cond = dialogs.ask_string("Go.Till", "Go jusqu'à ce que cette condition C devienne vraie :",
+                                   initialvalue=self._last_till, parent=self.root)
         if cond:
             self.go_till(cond)
 
@@ -1600,14 +1625,17 @@ class App:
         self.update_status()
 
     def _theme_widgets(self) -> None:
-        """Couleurs des widgets propres de l'App (barre d'outils, barre d'état)."""
+        """Widgets propres de l'App : les badges suivent le thème d'eux-mêmes ; le bouton de
+        bascule montre la lune en clair et le soleil en sombre."""
+        if self.theme_button is not None:
+            theme.set_icon(self.theme_button, "sun-fill" if self.palette.dark else "moon-fill")
+
+    def toggle_dark(self) -> bool:
+        """Bouton soleil / lune de la barre d'outils : même famille, clair ↔ sombre."""
+        return self.set_theme(None, not theme.current()[1])
 
 
-def ask_yes_no(title: str, msg: str) -> bool:
-    return messagebox.askyesno(title, msg)
-
-
-class StepTillDialog(simpledialog.Dialog):
+class StepTillDialog(dialogs.Dialog):
     """Run › Step.Till / Step.Change… : expression, mode, pas assembleur, pas au plus.
     `values` : (expression, change, asm, max_steps), ou None si annulé."""
 
@@ -1633,8 +1661,8 @@ class StepTillDialog(simpledialog.Dialog):
                         variable=self.asm_var).grid(row=3, column=0, columnspan=2, sticky="w")
         ttk.Label(master, text="Pas au plus :").grid(row=4, column=0, sticky="w")
         ttk.Entry(master, textvariable=self.max_var, width=10).grid(row=4, column=1, sticky="w", padx=4)
-        ttk.Label(master, text="Un aller-retour avec la cible par pas ; Break arrête la boucle.",
-                  foreground="#555555").grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        theme.hint(master, "Un aller-retour avec la cible par pas ; Break arrête la boucle.").grid(
+            row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
         return first
 
     def validate(self) -> bool:
@@ -1643,15 +1671,15 @@ class StepTillDialog(simpledialog.Dialog):
         except ValueError:
             n = 0
         if not self.expr_var.get().strip() or n <= 0:
-            messagebox.showerror("Step.Till / Step.Change",
-                                 "Une expression, et un nombre de pas entier positif", parent=self)
+            dialogs.show_error("Step.Till / Step.Change",
+                               "Une expression, et un nombre de pas entier positif", parent=self)
             return False
         self.values = (self.expr_var.get().strip(), self.mode_var.get() == "change",
                        self.asm_var.get(), n)
         return True
 
 
-class EtmFilterDialog(simpledialog.Dialog):
+class EtmFilterDialog(dialogs.Dialog):
     """Trace › Filtre de trace ETM… : listes séparées par des virgules. `values` :
     (plages, démarrages, arrêts), ou None si annulé."""
 
@@ -1671,10 +1699,10 @@ class EtmFilterDialog(simpledialog.Dialog):
             var = tk.StringVar(value=", ".join(init))
             e = ttk.Entry(master, textvariable=var, width=40)
             e.grid(row=2 * r, column=1, padx=4, pady=(4, 0))
-            ttk.Label(master, text=hint, foreground="#555555").grid(row=2 * r + 1, column=1, sticky="w", padx=4)
+            theme.hint(master, hint).grid(row=2 * r + 1, column=1, sticky="w", padx=4)
             self.vars.append(var)
             first = first or e
-        ttk.Label(master, text="Tout vide : tracer tout le code.", foreground="#555555").grid(
+        theme.hint(master, "Tout vide : tracer tout le code.").grid(
             row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
         return first
 
@@ -1682,7 +1710,7 @@ class EtmFilterDialog(simpledialog.Dialog):
         self.values = tuple([x.strip() for x in v.get().split(",") if x.strip()] for v in self.vars)
 
 
-class EtmSwoDialog(simpledialog.Dialog):
+class EtmSwoDialog(dialogs.Dialog):
     """Trace › ETM par SWO… : fréquence du cœur, débit SWO, stall, broches STM32. `values` :
     (cpu_hz, swo_hz, stall, stm32), ou None si annulé."""
 
@@ -1704,8 +1732,8 @@ class EtmSwoDialog(simpledialog.Dialog):
                         variable=self.stall_var).grid(row=2, column=0, columnspan=2, sticky="w")
         ttk.Checkbutton(master, text="Broches de trace STM32 (DBGMCU_CR)",
                         variable=self.stm32_var).grid(row=3, column=0, columnspan=2, sticky="w")
-        ttk.Label(master, text="Capture servie par OpenOCD ; formateur TPIU : ETM (ID 2) et ITM (ID 1).",
-                  foreground="#555555").grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        theme.hint(master, "Capture servie par OpenOCD ; formateur TPIU : ETM (ID 2) et ITM (ID 1).").grid(
+            row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
         return first
 
     def validate(self) -> bool:
@@ -1714,7 +1742,7 @@ class EtmSwoDialog(simpledialog.Dialog):
         except ValueError:
             cpu = swo = 0
         if cpu <= 0 or swo <= 0:
-            messagebox.showerror("ETM par SWO", "Fréquences en Hz, entières et positives", parent=self)
+            dialogs.show_error("ETM par SWO", "Fréquences en Hz, entières et positives", parent=self)
             return False
         self.values = (cpu, swo, self.stall_var.get(), self.stm32_var.get())
         return True

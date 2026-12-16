@@ -16,6 +16,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 
+from ..gui import dialogs
 from ..gui.view_base import View
 
 
@@ -305,10 +306,9 @@ class SystemView(View):
             return
         api = self.app.api
         if op == "invalidate_d":
-            from tkinter import messagebox
-            if not messagebox.askyesno("Invalider le D-cache", "Invalider le D-cache sans le nettoyer perd "
-                                       "ses lignes sales (écritures du programme pas encore en mémoire). "
-                                       "Continuer ?", parent=self):
+            if not dialogs.ask_yes_no("Invalider le D-cache", "Invalider le D-cache sans le nettoyer perd "
+                                      "ses lignes sales (écritures du programme pas encore en mémoire). "
+                                      "Continuer ?", parent=self):
                 return
             self.app.safe(lambda: api.cache_invalidate("D", confirm=True))
         elif op == "invalidate_i":
@@ -365,7 +365,6 @@ class SystemView(View):
                          tags=() if name in safe else ("dim",))
 
     def _ob_edit(self) -> None:
-        from tkinter import messagebox, simpledialog
         iid = self.ob_tree.focus()
         ob = self.ob_state
         if not iid.startswith("ob:") or ob is None or not self.stopped:
@@ -375,8 +374,8 @@ class SystemView(View):
         if field is None or not field.field.safe or ob.rdp_level != 0:
             self.ob_info.configure(text=f"{name} : non modifiable ici (RDP, ou champ non sûr)")
             return
-        text = simpledialog.askstring("Option bytes", f"{name} ({field.field.label}) =",
-                                      initialvalue=hex(field.value), parent=self)
+        text = dialogs.ask_string("Option bytes", f"{name} ({field.field.label}) =",
+                                  initialvalue=hex(field.value), parent=self)
         if not text:
             return
         try:
@@ -384,8 +383,8 @@ class SystemView(View):
         except ValueError:
             self.ob_info.configure(text=f"{text} : valeur invalide")
             return
-        if not messagebox.askyesno("Option bytes", f"Écrire {name} = {value:#x} dans les option bytes, "
-                                   "puis les charger (la puce redémarre, arrêtée) ?", parent=self):
+        if not dialogs.ask_yes_no("Option bytes", f"Écrire {name} = {value:#x} dans les option bytes, "
+                                  "puis les charger (la puce redémarre, arrêtée) ?", parent=self):
             return
         self.app.safe(lambda: self.app.api.option_bytes_set(confirm=True, **{name: value}))
         self.refresh_option_bytes(force=True)

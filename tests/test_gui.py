@@ -124,7 +124,7 @@ def test_live_views_while_running(app):
     from gdbtrace.views.memory import MemoryView
     from gdbtrace.views.peripherals import PeripheralsView
     assert app.live is not None and app.poller is not None
-    assert app.live_label.cget("bg") == "#208020"
+    assert app.live_on and app.live_label.badge_kind == "success"
     app.load_svd(SVD)
     run_to(app, "animate")                      # SysTick et TIMER0 configurés
 

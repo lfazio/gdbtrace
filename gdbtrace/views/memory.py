@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import os
 import tkinter as tk
-from tkinter import filedialog, simpledialog, ttk
+from tkinter import filedialog, ttk
 
 from ..core import memtools
 
 IMAGE_TYPES = [("Binaire", "*.bin"), ("Intel HEX", "*.hex *.ihex"), ("S-record", "*.srec *.s19 *.s28 *.s37 *.mot"),
                ("ELF", "*.elf *.axf *.out"), ("Tous", "*")]
 
-from ..gui import theme
+from ..gui import dialogs, theme
 from ..gui.view_base import View
 
 WIDTH = 16
@@ -177,8 +177,8 @@ class MemoryView(View):
         addr = self.base + (line - 1) * WIDTH + rel // 3
         k = addr - self.base
         cur = self.prev[k] if k < len(self.prev) else 0
-        val = simpledialog.askstring("Écrire", f"Octets à {addr:#010x} (hex) :",
-                                     initialvalue=f"{cur:02x}", parent=self)
+        val = dialogs.ask_string("Écrire", f"Octets à {addr:#010x} (hex) :",
+                                 initialvalue=f"{cur:02x}", parent=self)
         if val:
             data = bytes.fromhex(val.replace(" ", ""))
             self.app.safe(self.session.write_memory, addr, data)
@@ -210,8 +210,8 @@ class MemoryView(View):
         """Plage « adresse taille » (adresse : nombre, variable, expression) ; la fenêtre de
         la vue par défaut."""
         base, n = self._window()
-        text = simpledialog.askstring(title, "Adresse et taille (ex. 0x20000000 256, ou une variable) :",
-                                      initialvalue=f"{base:#x} {n}", parent=self)
+        text = dialogs.ask_string(title, "Adresse et taille (ex. 0x20000000 256, ou une variable) :",
+                                  initialvalue=f"{base:#x} {n}", parent=self)
         if not text:
             return None
         parts = text.split()
@@ -248,8 +248,8 @@ class MemoryView(View):
             return
         at = None
         if memtools.image_format(path) == "bin":
-            text = simpledialog.askstring("Binaire brut", "Adresse de chargement :",
-                                          initialvalue=f"{self.base:#x}", parent=self)
+            text = dialogs.ask_string("Binaire brut", "Adresse de chargement :",
+                                      initialvalue=f"{self.base:#x}", parent=self)
             if not text:
                 return
             at = int(text, 0)
@@ -266,8 +266,8 @@ class MemoryView(View):
         rng = self._ask_range("Remplir la plage")
         if rng is None:
             return
-        pat = simpledialog.askstring("Remplir", "Motif (octets hexadécimaux « de ad be ef », ou "
-                                     "nombre 0x…, ou \"texte\") :", initialvalue="00", parent=self)
+        pat = dialogs.ask_string("Remplir", "Motif (octets hexadécimaux « de ad be ef », ou "
+                                 "nombre 0x…, ou \"texte\") :", initialvalue="00", parent=self)
         if pat is None:
             return
         try:
@@ -283,8 +283,8 @@ class MemoryView(View):
         rng = self._ask_range("Chercher dans la plage")
         if rng is None:
             return
-        pat = simpledialog.askstring("Chercher", "Motif (octets hexadécimaux « de ad be ef », ou "
-                                     "nombre 0x… petit-boutiste, ou \"texte\") :", parent=self)
+        pat = dialogs.ask_string("Chercher", "Motif (octets hexadécimaux « de ad be ef », ou "
+                                 "nombre 0x… petit-boutiste, ou \"texte\") :", parent=self)
         if not pat:
             return
         try:
@@ -310,8 +310,8 @@ class MemoryView(View):
             return
         at = None
         if memtools.image_format(path) == "bin":
-            text = simpledialog.askstring("Binaire brut", "Adresse de l'image :",
-                                          initialvalue=f"{self.base:#x}", parent=self)
+            text = dialogs.ask_string("Binaire brut", "Adresse de l'image :",
+                                      initialvalue=f"{self.base:#x}", parent=self)
             if not text:
                 return
             at = int(text, 0)

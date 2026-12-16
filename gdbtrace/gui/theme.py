@@ -224,6 +224,42 @@ def badge(master, kind: str = "secondary", pad: tuple[int, int] = (4, 1), **kw) 
     return w
 
 
+def button(master, text: str = "", command=None, *, kind: str | None = None,
+           icon: str | None = None, glyph: str = "", icon_only: bool = False,
+           tip: str | None = None, **kw) -> ttk.Button:
+    """Bouton du thème : `kind` (bootstyle : success, danger, secondary-outline…) et `icon` (nom
+    Bootstrap Icons) avec ttkbootstrap ; sans lui, un `ttk.Button` dont le texte est précédé de
+    `glyph` (« ▶ »). `tip` : info-bulle (ttkbootstrap seulement)."""
+    if AVAILABLE:
+        if kind:
+            kw["bootstyle"] = kind
+        if icon:
+            kw["icon"] = icon
+            if icon_only:
+                kw["icon_only"] = True
+        b = tb.Button(master, text=text, command=command, **kw)
+        if tip:
+            tooltip(b, tip)
+    else:
+        label = f"{glyph} {text}".strip() if not icon_only or not glyph else glyph
+        b = ttk.Button(master, text=label or text, command=command, **kw)
+    return b
+
+
+def set_icon(w, icon: str) -> None:
+    """Change l'icône d'un bouton fait par `button` (sans effet sans ttkbootstrap)."""
+    if AVAILABLE:
+        w.configure(icon=icon)
+
+
+def tooltip(w, text: str):
+    """Info-bulle (ttkbootstrap) ; rien sans lui."""
+    if not AVAILABLE:
+        return None
+    from ttkbootstrap.widgets.tooltip import ToolTip
+    return ToolTip(w, text=text, delay=500)
+
+
 def set_badge(w, kind: str | None = None, **kw) -> None:
     """Change la sorte d'un badge (`badge`) et ses options (texte…)."""
     if kind is not None and kind != getattr(w, "badge_kind", None):
@@ -313,6 +349,28 @@ def _forget_style() -> None:
         pass
 
 
+#: styles de base construits d'avance pour chaque thème : les vues créent des widgets ttk
+#: simples, dont ttkbootstrap ne construit le style qu'à la création d'un de ses propres widgets
+#: (sans cela, un Treeview reste blanc en sombre, les onglets restent ceux de « clam »)
+BASE_FAMILIES = ("treeview", "notebook", "panedwindow", "checkbutton", "radiobutton", "frame",
+                 "labelframe", "spinbox", "progressbar", "scale", "separator", "sizegrip")
+
+
+def _build_base_styles() -> None:
+    st = _style()
+    if st is None:
+        return
+    try:
+        builder = st._get_builder()
+    except Exception:  # noqa: BLE001 - autre version de ttkbootstrap : styles à la demande
+        return
+    for family in BASE_FAMILIES:
+        try:
+            builder.build_style("default", family, "")
+        except Exception:  # noqa: BLE001 - recette absente ou refusée : style de « clam »
+            pass
+
+
 def make_root(family: str = DEFAULT_FAMILY, dark: bool = False) -> tk.Tk:
     """La fenêtre principale, au thème demandé (ttkbootstrap), sinon une `tk.Tk` en « clam »."""
     if not AVAILABLE:
@@ -324,10 +382,12 @@ def make_root(family: str = DEFAULT_FAMILY, dark: bool = False) -> tk.Tk:
     reset_if_stale()
     name = theme_name(family, dark)
     try:
-        return tb.App(title="gdbtrace", theme=name, iconphoto=None)
+        root = tb.App(title="gdbtrace", theme=name, iconphoto=None)
     except Exception:  # noqa: BLE001 - thème inconnu (layout d'une autre version) : le défaut
         reset_if_stale()
-        return tb.App(title="gdbtrace", theme=theme_name(DEFAULT_FAMILY, False), iconphoto=None)
+        root = tb.App(title="gdbtrace", theme=theme_name(DEFAULT_FAMILY, False), iconphoto=None)
+    _build_base_styles()
+    return root
 
 
 def adopt_root(root: tk.Misc) -> None:
@@ -341,6 +401,7 @@ def adopt_root(root: tk.Misc) -> None:
     reset_if_stale()
     if _style() is None:
         _Style(theme=theme_name(DEFAULT_FAMILY, False))
+    _build_base_styles()
 
 
 def release(root: tk.Misc) -> None:
@@ -385,6 +446,7 @@ def use(family: str, dark: bool) -> bool:
         return False
     if st.theme_use() != name:
         st.theme_use(name)
+        _build_base_styles()
     return True
 
 
@@ -404,5 +466,6 @@ def palette() -> Palette:
 
 
 __all__ = ["AVAILABLE", "Text", "Listbox", "Menu", "Toplevel", "Palette", "Chart", "FALLBACK",
-           "chart", "palette", "hint", "badge", "set_badge", "make_root", "adopt_root", "release", "reset_if_stale",
-           "families", "current", "use", "mix", "legible", "contrast", "version"]
+           "chart", "palette", "hint", "badge", "set_badge", "button", "set_icon", "tooltip",
+           "make_root", "adopt_root", "release", "reset_if_stale", "families", "current", "use",
+           "mix", "legible", "contrast", "version"]

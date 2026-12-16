@@ -4,8 +4,9 @@ entiers (noms de l'ABI), puis le groupe CSR du mode machine (mstatus, mcause, mi
 décodés ; mepc avec sa fonction)."""
 from __future__ import annotations
 
-from tkinter import simpledialog, ttk
+from tkinter import ttk
 
+from ..gui import dialogs
 from ..gui.view_base import View
 
 #: registres montrés d'office (les autres : « tous les registres »), comparés sans la casse :
@@ -157,8 +158,8 @@ class RegistersView(View):
         if not iid or iid.startswith("#") or not self.stopped:
             return
         cur = self.prev.get(iid, 0)
-        val = simpledialog.askstring("Modifier", f"{iid} =", initialvalue=f"{cur:#010x}",
-                                     parent=self)
+        val = dialogs.ask_string("Modifier", f"{iid} =", initialvalue=f"{cur:#010x}",
+                                 parent=self)
         if val:
             self.app.safe(self.session.write_register, iid, int(val, 0))
             self.app.refresh_all()

@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import filedialog, simpledialog, ttk
+from tkinter import filedialog, ttk
 
-from ..gui import theme
+from ..gui import dialogs, theme
 from ..gui.view_base import View
 from ..trace.config import SwoConfig
 
@@ -147,11 +147,11 @@ class ItmView(View):
         if not self.stopped:
             self.app.status.set("Arrêter la cible pour configurer la trace")
             return
-        cpu = simpledialog.askinteger("Trace SWO", "Fréquence du cœur (Hz) :",
-                                      initialvalue=self.app.cpu_hz, parent=self)
+        cpu = dialogs.ask_integer("Trace SWO", "Fréquence du cœur (Hz) :",
+                                  initialvalue=self.app.cpu_hz, parent=self)
         if not cpu:
             return
-        swo = simpledialog.askinteger("Trace SWO", "Débit SWO (Hz) :", initialvalue=2_000_000, parent=self)
+        swo = dialogs.ask_integer("Trace SWO", "Débit SWO (Hz) :", initialvalue=2_000_000, parent=self)
         if not swo:
             return
         self.app.cpu_hz = cpu
