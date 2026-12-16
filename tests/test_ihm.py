@@ -536,3 +536,67 @@ def test_shortcuts_dialog(app):
     assert app.edit_shortcuts() is True and cmds.overrides() == {}
     assert ("display.shortcuts", "Raccourcis clavier…", "") in cmds.accelerators()
     assert not app.errors
+
+
+# ====================================================================== page d'accueil
+def test_home_page(tmp_path):
+    """Lancement sans session : l'accueil devant ; configurations et ELF récents (lus dans le
+    YAML ; disparus grisés, retirables) ; Ouvrir, Connecter, Lancer ; une session ramène la
+    source devant."""
+    import json
+    from gdbtrace.gui.app import App
+    cfg = tmp_path / "essai.yaml"
+    cfg.write_text("gdbtrace: 1\nnom: essai\ncible:\n  elf: firmware/demo.elf\n", encoding="utf-8")
+    elf = tmp_path / "demo.elf"
+    elf.write_bytes(b"\x7fELF")
+    gone = str(tmp_path / "parti.yaml")
+    layout = tmp_path / "layout.json"
+    layout.write_text(json.dumps({"recent_configs": [str(cfg), gone],
+                                  "recent_elfs": [str(elf), str(tmp_path / "parti.elf")]}))
+    app = App(layout_file=str(layout))
+    errors = []
+    app.report_error = errors.append
+    try:
+        home = next(v for v in app.views.views if v.kind == "home")
+        assert app.views.where(home) == "code"
+        assert app.views.notebooks["code"].select() == str(home)
+        rows = [(home.configs.item(i, "text"), home.configs.item(i, "values"), home.configs.item(i, "tags"))
+                for i in home.configs.get_children()]
+        assert rows[0][0] == "essai" and rows[0][1][:2] == ("demo.elf", "qemu") and not rows[0][2]
+        assert rows[1][0] == "parti" and "missing" in rows[1][2] and rows[1][1][2] == "introuvable"
+        assert [home.elfs.item(i, "text") for i in home.elfs.get_children()] == ["demo.elf", "parti.elf"]
+        assert "missing" in home.elfs.item(home.elfs.get_children()[1], "tags")
+        assert all(lbl.cget("text")[0] in "✓✗" for lbl in home.tools.values())
+        # Ouvrir, Connecter
+        calls = []
+        app.open_config = lambda path: calls.append(("open", path)) or True
+        app.connect_config = lambda: calls.append(("connect",))
+        home.configs.selection_set(str(cfg))
+        home.connect_config()
+        assert calls == [("open", str(cfg)), ("connect",)]
+        home.configs.selection_set(gone)
+        assert home.open_config() is False and "introuvable" in errors[-1]
+        home.forget("config")
+        assert app.recent_configs == [str(cfg)] and home.configs.get_children() == (str(cfg),)
+        # Lancer : sans cible, session avec les options par défaut
+        started = []
+        app.start_session = started.append
+        home.elfs.selection_set(str(elf))
+        home.open_elf()
+        assert started and started[0].elf == str(elf) and app.recent_elfs[0] == str(elf)
+        # avec la cible de la ligne de commande : programmé par elle
+        programmed = []
+        app.program_elf = lambda path, *a, **k: programmed.append(path)
+        app.target_factory = lambda e: None
+        home.open_elf()
+        assert programmed == [str(elf)] and len(started) == 1
+        # récents changés ailleurs : relus
+        app._remember_config(str(tmp_path / "autre.yaml"))
+        assert home.configs.get_children()[0] == str(tmp_path / "autre.yaml")
+        # une session commence : la source passe devant
+        app._leave_home()
+        src = next(v for v in app.views.views if v.kind == "source")
+        assert app.views.notebooks["code"].select() == str(src)
+        assert app.commands.get("view.home").label == "Vue : Accueil"
+    finally:
+        close_app(app)

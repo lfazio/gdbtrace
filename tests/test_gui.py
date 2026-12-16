@@ -35,13 +35,27 @@ def pump(app, cond, timeout=10.0):
     return False
 
 
-@pytest.fixture
-def app(elf, tmp_path):
+def connected_app(elf, tmp_path, **target):
+    """Une App attachée à QEMU sur `elf` ; fermée si la connexion échoue.
+
+    Une App restée ouverte ferait échouer la création de toutes les suivantes
+    (ttkbootstrap : une seule racine vivante par processus).
+    """
     from gdbtrace.gui.app import App
     a = App(layout_file=str(tmp_path / "layout.json"))
-    s = Session()
-    s.connect(elf, QemuTarget(elf=elf, gdb_port=free_port()))
-    a.attach(s)
+    try:
+        s = Session()
+        s.connect(elf, QemuTarget(elf=elf, gdb_port=free_port(), **target))
+        a.attach(s)
+    except BaseException:
+        close_app(a)
+        raise
+    return a
+
+
+@pytest.fixture
+def app(elf, tmp_path):
+    a = connected_app(elf, tmp_path)
     yield a
     close_app(a)
 
@@ -209,11 +223,7 @@ def test_internal_cli_output_not_in_console(app):
 # ====================================================================== vue RTOS (firmware FreeRTOS)
 @pytest.fixture
 def rtos_app(rtos_elf, tmp_path):
-    from gdbtrace.gui.app import App
-    a = App(layout_file=str(tmp_path / "layout.json"))
-    s = Session()
-    s.connect(rtos_elf, QemuTarget(elf=rtos_elf, gdb_port=free_port()))
-    a.attach(s)
+    a = connected_app(rtos_elf, tmp_path)
     yield a
     close_app(a)
 
@@ -390,11 +400,7 @@ def test_itm_view_with_fake_swo_server(rtos_app, rtos_elf):
 # ====================================================================== trace ETM (simulée sous QEMU)
 @pytest.fixture
 def etm_app(elf, tmp_path):
-    from gdbtrace.gui.app import App
-    a = App(layout_file=str(tmp_path / "layout.json"))
-    s = Session()
-    s.connect(elf, QemuTarget(elf=elf, gdb_port=free_port(), etm_sim=True))
-    a.attach(s)
+    a = connected_app(elf, tmp_path, etm_sim=True)
     yield a
     close_app(a)
 
@@ -743,11 +749,7 @@ def test_coverage_view(etm_app, tmp_path):
 @pytest.fixture
 def mtb_app(m0_elf, tmp_path):
     """Démo Cortex-M0+ sous QEMU microbit, MTB simulée (tampon de 1 Ko du firmware)."""
-    from gdbtrace.gui.app import App
-    a = App(layout_file=str(tmp_path / "layout.json"))
-    s = Session()
-    s.connect(m0_elf, QemuTarget(elf=m0_elf, machine="microbit", gdb_port=free_port(), mtb_sim=1024))
-    a.attach(s)
+    a = connected_app(m0_elf, tmp_path, machine="microbit", mtb_sim=1024)
     yield a
     close_app(a)
 

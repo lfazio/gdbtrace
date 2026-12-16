@@ -49,7 +49,8 @@ def view_classes() -> dict[str, type[View]]:
     from ..views.counters import CountersView
     from ..views.system import SystemView
     from ..views.replay import ReplayView
-    classes = [FilesView, SymbolsView, SourceView, DisasmView, TraceView, TimingView, ReplayView, CoverageView,
+    from ..views.home import HomeView
+    classes = [FilesView, SymbolsView, HomeView, SourceView, DisasmView, TraceView, TimingView, ReplayView, CoverageView,
                RegistersView, WatchView,
                PeripheralsView, SystemView, RtosView, ThreadsView, StackView, BreakpointsView, FaultView, MemoryView,
                ConsoleView, TerminalView, ItmView, ProfileView, VarTraceView, TaskTimeView, CountersView]
@@ -66,6 +67,7 @@ ALL_OS_VIEWS = set().union(*OS_VIEWS.values())
 DEFAULT_LAYOUT = [
     {"kind": "files", "where": "left"},
     {"kind": "symbols", "where": "left"},
+    {"kind": "home", "where": "code"},
     {"kind": "source", "where": "code"},
     {"kind": "disasm", "where": "code"},
     {"kind": "trace", "where": "code"},
@@ -192,6 +194,8 @@ class App:
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self.restore_layout()
         self.update_status()
+        if "home" in {v.kind for v in self.views.views}:
+            self.show_view("home")              # pas encore de session : l'accueil devant
 
     # ================================================================== construction
     def _register_commands(self) -> None:
@@ -454,6 +458,24 @@ class App:
         if session.state == "stopped":
             self.refresh_all()
         self.update_status()
+        self._leave_home()
+
+    def _leave_home(self) -> None:
+        """Une session commence : la source remplace la page d'accueil au premier plan."""
+        from ..views.code import SourceView
+        from ..views.home import HomeView
+        home, src = self.views.find(HomeView), self.views.find(SourceView)
+        if home is None or src is None:
+            return
+        where = self.views.where(home)
+        if where and self.views.notebooks[where].select() == str(home):
+            self.views.show(SourceView)
+
+    def recent_changed(self) -> None:
+        """Configurations ou ELF récents changés : la page d'accueil se relit."""
+        for v in list(self.views.views):
+            if hasattr(v, "on_recent_changed"):
+                self.safe(v.on_recent_changed)
 
     def connect(self, elf: str, target: TargetServer, gdb: str = "gdb-multiarch",
                 load: bool | None = None, then: Callable[[], None] | None = None) -> None:
@@ -544,8 +566,26 @@ class App:
                      then=lambda: self.program_elf(path, verify, then))
 
     def open_elf(self, path: str) -> None:
-        """ELF récent (palette, page d'accueil) : programmé dans la cible."""
-        self.program_elf(path)
+        """Ouvre un ELF (Fichier › Programmer un ELF…, palette, page d'accueil) : programmé
+        dans la cible connectée, ou lancé avec la cible de la ligne de commande ; sans l'une ni
+        l'autre, session avec les options par défaut (QEMU pour un ELF Cortex-M ou RISC-V,
+        programme de l'hôte sinon)."""
+        from ..core.memtools import split_address
+        file, _at = split_address(path)
+        s = self.session
+        connected = s is not None and s.state != "disconnected"
+        if connected or self.target_factory is not None or not os.path.isfile(file):
+            self.program_elf(path)
+            return
+        from ..__main__ import build_parser
+        try:
+            args = build_parser().parse_args([os.path.abspath(file)])
+        except SystemExit:
+            self.report_error(f"{os.path.basename(file)} : options refusées")
+            return
+        self._remember_elf(os.path.abspath(file))
+        self.status.set(f"Lancement de {os.path.basename(file)}…")
+        self.start_session(args)
 
     def reprogram(self) -> None:
         """Reprogramme l'ELF courant (après une recompilation)."""
@@ -574,7 +614,12 @@ class App:
             if not at:
                 return
             path = f"{path}@{at.strip()}"
-        self.program_elf(path)
+            self.program_elf(path)
+            return
+        if image_format(path) == "elf":
+            self.open_elf(path)
+        else:
+            self.program_elf(path)
 
     def _fill_recent_menu(self) -> None:
         self.recent_menu.delete(0, "end")
@@ -589,6 +634,7 @@ class App:
 
     def _remember_elf(self, path: str) -> None:
         self.recent_elfs = [path] + [p for p in self.recent_elfs if p != path][:7]
+        self.recent_changed()
 
     def _program_changed(self, elf: str, refresh: bool = True) -> None:
         """Le programme de la cible a changé : symboles, trace ETM, caches des vues."""
@@ -1593,6 +1639,7 @@ class App:
     def _remember_config(self, path: str) -> None:
         path = os.path.abspath(path)
         self.recent_configs = [path] + [p for p in self.recent_configs if p != path][:7]
+        self.recent_changed()
 
     def _fill_recent_configs(self) -> None:
         self.recent_config_menu.delete(0, "end")
