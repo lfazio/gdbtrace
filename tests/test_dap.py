@@ -14,11 +14,12 @@ import threading
 import time
 
 import pytest
-from conftest import ROOT, needs_qemu
+from conftest import ROOT, needs_qemu, source_line
 
 from gdbtrace.dap import GdbTraceDap, encode_message, read_message
 
 MAIN_C = os.path.join(ROOT, "examples", "firmware", "main.c")
+CONSUMED = source_line("consumed += cmd.arg;", "../freertos/main.c")   # ligne de consumer_task
 
 
 def line_of(text: str, path: str = MAIN_C) -> int:
@@ -302,13 +303,13 @@ def test_freertos_tasks_as_threads(rtos_elf, tmp_path):
         assert c.request("next", threadId=tasks["consumer"])["success"]
         st = c.event("stopped")
         top = c.ok("stackTrace", threadId=st["threadId"])["stackFrames"][0]
-        assert (top["name"], top["line"]) == ("consumer_task", 213), top
+        assert (top["name"], top["line"]) == ("consumer_task", CONSUMED), top
         names = [t["name"] for t in c.ok("threads")["threads"]]
         assert not any(n.startswith("tâche consumer") for n in names), names   # courante
         assert c.request("next", threadId=st["threadId"])["success"]    # suivi levé : pas du cœur
         st = c.event("stopped")
         top = c.ok("stackTrace", threadId=st["threadId"])["stackFrames"][0]
-        assert (top["name"], top["line"]) == ("consumer_task", 214), top
+        assert (top["name"], top["line"]) == ("consumer_task", CONSUMED + 1), top
     finally:
         c.close()
 

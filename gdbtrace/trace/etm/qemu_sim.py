@@ -11,6 +11,7 @@ sans matériel. QEMU doit être lancé avec `-accel tcg,one-insn-per-tb=on`
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 
 from .cycles import CORTEX_M3, annotate
@@ -83,8 +84,8 @@ class QemuEtmSim:
 
     def _read_lines(self, path: str) -> list[str]:
         """Lignes d'un journal (supprimé après lecture)."""
-        if not os.path.exists(path):            # relancé mais jamais exécuté (arrêt aussitôt)
-            return []
+        # absent : relancé mais jamais exécuté (arrêt aussitôt), ou session fermée pendant la
+        # conversion (close() a vidé le répertoire) — rien à convertir
         try:
             size = os.path.getsize(path)
             with open(path, "rb") as fh:
@@ -93,8 +94,13 @@ class QemuEtmSim:
                     fh.seek(size - MAX_LOG_BYTES)
                     fh.readline()                                   # ligne coupée
                 text = fh.read().decode("latin-1")
+        except FileNotFoundError:
+            return []
         finally:
-            os.remove(path)
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
         return text.splitlines()
 
     def _parse(self, lines: list[str]) -> list:
@@ -155,6 +161,4 @@ class QemuEtmSim:
             self.qmp.hmp("log none")
         except Exception:  # noqa: BLE001
             pass
-        for name in os.listdir(self.dir):
-            os.remove(os.path.join(self.dir, name))
-        os.rmdir(self.dir)
+        shutil.rmtree(self.dir, ignore_errors=True)   # un journal peut être en lecture

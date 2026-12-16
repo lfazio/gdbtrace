@@ -5,6 +5,10 @@ Onglets :
   et ligne source ; exceptions et retours intercalés ;
 - Appels : flot des appels/retours/exceptions, indenté par profondeur ;
 La couverture de code a sa propre vue (views/coverage.py).
+
+Trace par tâche (trace/tasksegments.py) : quand le journal des tâches du firmware s'aligne sur
+la trace, colonne Tâche du listing, filtre « Tâche » (les dernières instructions de la tâche)
+et changements de tâche marqués dans l'onglet Appels.
 """
 from __future__ import annotations
 
@@ -18,6 +22,7 @@ from .profile import _source_line
 
 FLOW_ICONS = {"call": "→", "return": "←", "exception": "⚡", "exc-return": "↩", "start": "•",
               "branch": "↷", "gap": "┄"}
+ALL_TASKS = "Toutes"
 
 
 class TraceView(View):
@@ -42,6 +47,14 @@ class TraceView(View):
         self.info.pack(side="left", padx=6)
 
         ttk.Button(bar, text="Exporter…", command=self._export).pack(side="right")
+        # trace par tâche : filtre (les dernières instructions de la tâche choisie)
+        self.task_var = tk.StringVar(value=ALL_TASKS)
+        self.task_box = ttk.Combobox(bar, textvariable=self.task_var, state="readonly", width=16,
+                                     values=[ALL_TASKS])
+        self.task_box.pack(side="right", padx=(2, 8))
+        self.task_box.bind("<<ComboboxSelected>>", lambda _e: self._task_changed())
+        ttk.Label(bar, text="Tâche :").pack(side="right")
+        self.segments = None              # TaskSegments de la trace affichée, ou None
         find = ttk.Frame(self)
         find.pack(fill="x")
         ttk.Label(find, text="Chercher :").pack(side="left")
@@ -61,9 +74,12 @@ class TraceView(View):
         f_list, f_flow = ttk.Frame(self.tabs), ttk.Frame(self.tabs)
         self.tabs.add(f_list, text="Listing")
         self.tabs.add(f_flow, text="Appels")
+        # « task » en dernier dans les valeurs (index des autres inchangés), montrée en premier
         self.listing = self._tree(f_list, [("addr", "Adresse", 80), ("func", "Fonction", 150),
-                                           ("instr", "Instruction", 200), ("src", "Source", 300)],
+                                           ("instr", "Instruction", 200), ("src", "Source", 300),
+                                           ("task", "Tâche", 90)],
                                   ("#", 70), stretch="src")
+        self.listing["displaycolumns"] = ("addr", "func", "instr", "src")
         self.listing.tag_configure("exc", foreground="#a05000")
         self.listing.tag_configure("func", foreground="#3050a0")
         self.listing.tag_configure("hit", background="#fff1a8")
@@ -71,6 +87,7 @@ class TraceView(View):
         self.flow = self._tree(f_flow, [("func", "Fonction", 320), ("addr", "Adresse", 90)],
                                ("#", 70), stretch="func")
         self.flow.tag_configure("exception", foreground="#a05000")
+        self.flow.tag_configure("task", foreground="#207020")
         self.flow.bind("<Double-1>", lambda _e: self._goto(self.flow))
 
         self._locs: dict[str, tuple[str, int]] = {}
@@ -168,16 +185,59 @@ class TraceView(View):
         except ValueError:
             n = 2000
         self._locs.clear()
-        events = etm.last(n + self.offset)
-        if self.offset:
-            events = events[:max(0, len(events) - self.offset)]
-        self._render_listing(events)
+        segs = self.segments = self._task_segments()
+        task = self.task_var.get()
+        indexes = None
+        if segs is not None and task != ALL_TASKS:
+            hist = etm.last(etm.history.maxlen or len(etm.history))
+            sub, pos = segs.events_of(task, hist, segs.total - len(hist))
+            events = sub[-n:]
+            indexes = [p - segs.total for p in pos[len(pos) - len(events):]]
+            self.offset = 0
+        else:
+            events = etm.last(n + self.offset)
+            if self.offset:
+                events = events[:max(0, len(events) - self.offset)]
+        self._render_listing(events, segs, indexes)
         self._render_flow(etm.call_flow(max(n, 20_000))[-n:])
 
-    def _render_listing(self, events) -> None:
+    # ------------------------------------------------------------------ trace par tâche
+    def _task_segments(self):
+        """Segments de tâche de la trace affichée (journal relu, cible arrêtée), ou None :
+        trace non découpée (pas de journal, autre cœur, cible en marche, décodage en cours)."""
+        api = getattr(self.app, "api", None)
+        tm = self.app.trace
+        segs = None
+        session = getattr(self.app, "session", None)
+        if api is not None and session is not None and session.state == "stopped" \
+                and tm.task_trace_reason() is None:
+            try:
+                found = api._task_segments(required=False, wait=False)
+            except Exception:  # noqa: BLE001 - la colonne Tâche n'est qu'un complément
+                found = None
+            segs = found[0] if found and found[0].labelled else None
+        names = [ALL_TASKS] + (segs.names() if segs is not None else [])
+        if segs is not None and any(not sg.known for sg in segs.segments):
+            names += sorted({sg.name for sg in segs.segments if not sg.known})
+        self.task_box.configure(values=names)
+        if self.task_var.get() not in names:
+            self.task_var.set(ALL_TASKS)
+        self.listing["displaycolumns"] = (("task",) if segs is not None else ()) + (
+            "addr", "func", "instr", "src")
+        return segs
+
+    def _task_changed(self) -> None:
+        self.offset = 0
+        self.render(force=True)
+        task = self.task_var.get()
+        if task != ALL_TASKS:
+            self.find_info.configure(text=f"tâche {task} : ses dernières instructions")
+
+    def _render_listing(self, events, segs=None, indexes=None) -> None:
         tv = self.listing
         tv.delete(*tv.get_children())
-        self.rows = listing_rows(events, self.etm.image, self.app.symbols, self.offset)
+        self.rows = listing_rows(events, self.etm.image, self.app.symbols, self.offset,
+                                 segments=segs, indexes=indexes)
         self._row_iids = []
         self._hits, self._hit_pos = [], -1
         prev_func = None
@@ -185,7 +245,7 @@ class TraceView(View):
             if r.kind != "instruction":
                 label = r.text if r.kind != "exception" else f"{r.text} ──"
                 values = (f"{r.addr:08x}" if r.addr is not None else "", f"── {label}" + (
-                    "" if r.kind == "exception" else " ──"), "", "")
+                    "" if r.kind == "exception" else " ──"), "", "", r.task)
                 self._row_iids.append(tv.insert("", "end", text=str(r.index), tags=("exc",), values=values))
                 if r.kind != "horodatage":
                     prev_func = None
@@ -193,7 +253,7 @@ class TraceView(View):
             loc = (r.file, r.line) if r.file else None
             src = f"{os.path.basename(r.file)}:{r.line}  {_source_line(*loc)}" if loc else ""
             iid = tv.insert("", "end", text=str(r.index), tags=("func",) if r.func != prev_func else (), values=(
-                f"{r.addr:08x}", r.func if r.func != prev_func else "", r.text, src))
+                f"{r.addr:08x}", r.func if r.func != prev_func else "", r.text, src, r.task))
             self._row_iids.append(iid)
             if loc:
                 self._locs[iid] = loc
@@ -226,6 +286,9 @@ class TraceView(View):
         position plus ancienne que le listing déplace sa fenêtre (bouton Fin pour revenir)."""
         if self.etm is None or index is None:
             return False
+        if self.task_var.get() != ALL_TASKS:     # les index ne se suivent plus : toute la trace
+            self.task_var.set(ALL_TASKS)
+            self.render(force=True)
         try:
             n = max(10, min(int(self.count_var.get()), 50_000))
         except ValueError:
@@ -301,7 +364,15 @@ class TraceView(View):
     def _render_flow(self, rows) -> None:
         tv = self.flow
         tv.delete(*tv.get_children())
+        segs, label = self.segments, None
         for r in rows:
+            if segs is not None:                 # changement de tâche : une ligne marquée
+                now = segs.task_at(segs.total + r.index)
+                if now is not None and now.name != label:
+                    entry = f" (entrée {now.seq})" if now.seq is not None else ""
+                    tv.insert("", "end", text=str(now.start - segs.total), tags=("task",),
+                              values=(f"⇄ tâche {now.name}{entry}", ""))
+                    label = now.name
             icon = FLOW_ICONS.get(r.kind, "")
             label = {"exc-return": "retour d'exception", "gap": "trace interrompue"}.get(r.kind, r.func)
             iid = tv.insert("", "end", text=str(r.index), values=(
@@ -321,9 +392,14 @@ class TraceView(View):
             self.app.show_source(*loc)
 
     def get_state(self) -> dict:
-        return {"count": self.count_var.get(), "tab": self.tabs.index("current")}
+        return {"count": self.count_var.get(), "tab": self.tabs.index("current"),
+                "task": self.task_var.get()}
 
     def set_state(self, state: dict) -> None:
         self.count_var.set(state.get("count", "2000"))
+        task = state.get("task", ALL_TASKS)
+        if task != self.task_var.get():
+            self.task_var.set(task)
+            self.render(force=True)
         if "tab" in state and state["tab"] < len(self.tabs.tabs()):
             self.tabs.select(state["tab"])

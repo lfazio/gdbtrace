@@ -253,19 +253,28 @@ TOOLS = [
           {"top": _I, "unit": _S}, read_only=True),
     # --- trace
     _tool("trace_list", "Trace.List", "Les `n` dernières instructions exécutées (défaut 40), "
-          "avec exceptions et trous ; `start` : une page de la capture enregistrée relue "
-          "(--trace-file), depuis l'événement `start` (0 : le premier).",
-          {"n": _I, "start": _I}, read_only=True),
+          "avec exceptions et trous, et la tâche de chacune si la trace se découpe par tâche ; "
+          "`task` : les `n` dernières de cette tâche (nom, bloc de contrôle 0x…, « ? ») ; "
+          "`start` : une page de la capture enregistrée relue (--trace-file), depuis "
+          "l'événement `start` (0 : le premier).",
+          {"n": _I, "start": _I, "task": _S}, read_only=True),
+    _tool("trace_tasks", "Trace par tâche", "Trace d'instructions découpée par tâche du RTOS "
+          "(journal des changements de tâche aligné sur la trace) : par tâche, segments, "
+          "instructions, cycles et part ; les `segments` derniers segments (défaut 10) avec "
+          "leurs index de Trace.List ; ce qui reste inconnu (« ? ») et pourquoi.",
+          {"segments": _I}, read_only=True),
     _tool("trace_recording", "Trace sur disque", "Capture enregistrée (--trace-record) ou relue "
           "(--trace-file) : fichier, source, taille, durée, événements décodés, points de "
           "reprise.", {}, read_only=True),
     _tool("trace_find", "Chercher dans la trace", "Cherche dans la trace d'instructions (les `n` "
           "derniers événements, défaut 50000) : adresse 0x…, nom de fonction (chaque entrée), "
-          "« exception » ou « exception SysTick », ou texte ; `top` lignes (défaut 20).",
-          {"query": _S, "n": _I, "top": _I}, ("query",), read_only=True),
+          "« exception » ou « exception SysTick », « tâche NOM » (chaque reprise de la tâche), "
+          "ou texte ; `task` : parmi les lignes de cette tâche ; `top` lignes (défaut 20).",
+          {"query": _S, "n": _I, "top": _I, "task": _S}, ("query",), read_only=True),
     _tool("trace_export", "Exporter la trace", "Écrit les `n` derniers événements de la trace "
           "(défaut 100000) en CSV dans `path` : index, type, adresse, fonction, instruction, "
-          "fichier, ligne.", {"path": _S, "n": _I}, ("path",)),
+          "fichier, ligne, tâche ; `task` : les lignes de cette tâche seulement.",
+          {"path": _S, "n": _I, "task": _S}, ("path",)),
     _tool("etm_filter", "Filtre de la trace ETM", "Limite la trace ETM : `ranges` (fonctions, "
           "fichiers « main.c », plages « 0x100-0x200 »), `start` / `stop` (lieux qui démarrent "
           "et arrêtent la trace) ; tout vide : tout le code. Cible arrêtée ; la couverture se "
@@ -1092,9 +1101,15 @@ class GdbTraceMcp:
         return ""
 
     # --- trace
-    def tool_trace_list(self, n: int = 40, start: int | None = None) -> str:
+    def tool_trace_list(self, n: int = 40, start: int | None = None,
+                        task: str | None = None) -> str:
         self._settle()
-        self.api.trace_list(n, start)
+        self.api.trace_list(n, start, task)
+        return ""
+
+    def tool_trace_tasks(self, segments: int = 10) -> str:
+        self._settle()
+        self.api.trace_tasks(segments)
         return ""
 
     def tool_trace_recording(self) -> str:
@@ -1118,9 +1133,9 @@ class GdbTraceMcp:
         api.coverage(top)
         return ""
 
-    def tool_trace_export(self, path: str, n: int = 100_000) -> str:
+    def tool_trace_export(self, path: str, n: int = 100_000, task: str | None = None) -> str:
         self._settle()
-        self.api.trace_export(path, n)
+        self.api.trace_export(path, n, task)
         return ""
 
     def tool_etm_filter(self, ranges: list | str | None = None, start: list | str | None = None,
@@ -1207,8 +1222,10 @@ class GdbTraceMcp:
             self.api.snoop(expr, period_ms)
         return ""
 
-    def tool_trace_find(self, query: str, n: int = 50_000, top: int = 20) -> str:
-        self.api.trace_find(query, n, top)
+    def tool_trace_find(self, query: str, n: int = 50_000, top: int = 20,
+                        task: str | None = None) -> str:
+        self._settle()
+        self.api.trace_find(query, n, top, task)
         return ""
 
     def tool_chrono(self, reset: bool = False) -> str:

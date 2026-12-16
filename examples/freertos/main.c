@@ -305,7 +305,13 @@ int main(void)
     xTaskCreate(consumer_task, "consumer", 256, NULL, 3, &task_handles[ID_CONSUMER]);
     xTaskCreate(worker_task, "worker", 256, NULL, 2, &task_handles[ID_WORKER]);
     xTaskCreate(sleeper_task, "sleeper", 160, NULL, 1, &task_handles[ID_SLEEPER]);
+#ifdef __riscv
+    /* RISC-V : cadres de 128 octets de deep_work(6) et contexte de 31 mots sur la pile de la
+     * tâche ; une interruption au plus profond dépasserait 256 mots (vApplicationStackOverflowHook) */
+    xTaskCreate(hog_task, "hog", 320, NULL, 1, &task_handles[ID_HOG]);
+#else
     xTaskCreate(hog_task, "hog", 256, NULL, 1, &task_handles[ID_HOG]);
+#endif
 #ifdef GDBTRACE_FPU_TASK
     xTaskCreate(fpu_task, "fpu", 256, NULL, 2, &fpu_handle);
 #endif

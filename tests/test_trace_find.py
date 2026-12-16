@@ -38,7 +38,8 @@ def test_export_csv(rows, tmp_path):
     assert export_csv(rows, path) == len(rows)
     with open(path, encoding="utf-8") as fh:
         data = list(csv.reader(fh, delimiter=";"))
-    assert data[0] == ["index", "type", "adresse", "fonction", "instruction", "fichier", "ligne"]
+    assert data[0] == ["index", "type", "adresse", "fonction", "instruction", "fichier", "ligne",
+                       "tâche"]
     first = next(d for d in data[1:] if d[1] == "instruction" and d[3] == "fib")
     assert first[2].startswith("0x") and first[5].endswith("main.c") and int(first[6]) > 0
 

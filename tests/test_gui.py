@@ -3,7 +3,7 @@ import os
 import time
 
 import pytest
-from conftest import FIB_LINE, needs_qemu
+from conftest import FIB_LINE, needs_qemu, source_line
 
 from gdbtrace.core.session import Session
 from gdbtrace.core.target import QemuTarget, free_port
@@ -282,7 +282,7 @@ def test_rtos_view(rtos_app):
     con = app.views.show(ConsoleView)
     app.over()
     assert pump(app, lambda: app.session.state == "stopped" and app.current_frame is not None
-                and (app.current_frame.func, app.current_frame.line) == ("consumer_task", 213))
+                and (app.current_frame.func, app.current_frame.line) == ("consumer_task", source_line("consumed += cmd.arg;", "../freertos/main.c")))
     assert "« consumer » est suspendue" in con.out.get("1.0", "end")
     v._unfollow()
 

@@ -299,11 +299,25 @@ class ReplayAPI:
         le = sym.line_at(st.pc) if sym and st.pc is not None else None
         snap, events = mgr.segment(pos)
         stack = call_stack(events, k + 1, mgr.tm.etm.image, sym)
-        return {"index": mgr.index_of(pos), "réel": self.pos is None, "pc": st.pc,
+        index = mgr.index_of(pos)
+        return {"index": index, "réel": self.pos is None, "pc": st.pc,
                 "fonction": f.name if f else None, "fichier": le.file if le else None,
                 "ligne": le.line if le else None, "registres": st.regs,
                 "pile": [name for name, _i in stack], "émulé": r.emulated,
-                "désynchronisations": st.desyncs, "notes": st.notes}
+                "désynchronisations": st.desyncs, "notes": st.notes,
+                "tâche": self._task_at(index)}
+
+    def _task_at(self, index: int) -> str | None:
+        """Tâche à l'index de Trace.List (trace par tâche), None si la trace ne se découpe
+        pas ; l'état réel (0) : la tâche du dernier événement."""
+        try:
+            found = self._api._task_segments(required=False)
+        except Exception:  # noqa: BLE001 - la tâche n'est qu'un complément de l'état
+            return None
+        if not found:
+            return None
+        segs = found[0]
+        return segs.label_at(segs.total + index if index < 0 else segs.total - 1) or None
 
     def where(self) -> dict:
         st = self.state()
@@ -313,8 +327,9 @@ class ReplayAPI:
     def _print(self, st: dict) -> None:
         loc = f"{os.path.basename(st['fichier'])}:{st['ligne']}" if st["fichier"] else ""
         pc = f"{st['pc']:08x}" if st["pc"] is not None else "?"
+        task = f"  [{st['tâche']}]" if st.get("tâche") else ""
         print(f"index {st['index']}{' (état réel)' if st['réel'] else ''} : {pc} "
-              f"{st['fonction'] or '??'} {loc}")
+              f"{st['fonction'] or '??'} {loc}{task}")
         if st["pile"]:
             print("  pile : " + " ← ".join(reversed(st["pile"])))
         if st["émulé"]:
@@ -1042,43 +1057,77 @@ class ScriptAPI:
                   f"pièce {c.part:#05x}  {c.designer_name}  rév. {c.revision}")
         return comps
 
-    def trace_list(self, n: int = 30, start: int | None = None):
+    def trace_list(self, n: int = 30, start: int | None = None, task=None):
         """Trace.List : les `n` dernières instructions exécutées (et exceptions). `start` : une
         page de la capture enregistrée relue (`--trace-file`), depuis l'événement `start`
-        (0 : le premier), décodée depuis le fichier — index absolus."""
-        from ..trace.etm.qemu_log import CycleMark, ExcEntry, ExcReturn, TimeMark, TraceGap
-        from ..trace.itm import exception_name
+        (0 : le premier), décodée depuis le fichier — index absolus. `task` (trace par tâche :
+        nom, bloc de contrôle, « ? ») : les `n` derniers événements de cette tâche ; la
+        colonne Tâche s'affiche dès que la trace se découpe par tâche."""
+        from ..trace.etm.listing import listing_rows
         etm = self._etm()
         rec = getattr(self.trace, "recorded", None)
         if start is not None:
             if rec is None:
                 raise RuntimeError("pas de capture enregistrée relue (--trace-file d'un "
                                    "enregistrement --trace-record)")
+            if task is not None:
+                raise ValueError("trace par tâche : pas dans une capture relue (pas de journal "
+                                 "des tâches)")
             events = rec.events(start, n)
-            base = start
+            rows = listing_rows(events, etm.image, self._symbols(),
+                                indexes=list(range(start, start + len(events))))
+            self._print_rows(rows)
+            return events
+        found = self._task_segments(required=task is not None)
+        segs = found[0] if found else None
+        if task is not None:
+            segs, hist, base = found
+            name = self._task_name(segs, task)
+            sub, pos = segs.events_of(name, hist, base)
+            events = sub[-n:] if n else []
+            rows = listing_rows(events, etm.image, self._symbols(), segments=segs,
+                                indexes=[p - segs.total for p in pos[len(pos) - len(events):]])
         else:
             events = etm.last(n)
-            base = -len(events)
-        sym = self._symbols()
-        for i, e in enumerate(events):
-            idx = base + i
-            if isinstance(e, ExcEntry):
-                print(f"{idx:>6}  ── exception {exception_name(e.number)} ({e.number}) → {e.handler:08x}")
-            elif isinstance(e, ExcReturn):
-                print(f"{idx:>6}  ── retour d'exception")
-            elif isinstance(e, TraceGap):
-                print(f"{idx:>6}  ── trace interrompue")
-            elif isinstance(e, TimeMark):
-                print(f"{idx:>6}  ── horodatage {e.value}")
-            elif isinstance(e, CycleMark):
-                continue
-            else:
-                ins = etm.image.instr(e.addr)
-                f = sym.function_at(e.addr) if sym else None
-                le = sym.line_at(e.addr) if sym else None
-                loc = f"{le.file.rsplit('/', 1)[-1]}:{le.line}" if le and f else ""
-                print(f"{idx:>6}  {e.addr:08x}  {f.name if f else '':<22} {ins.text if ins else '?':<28} {loc}")
+            rows = listing_rows(events, etm.image, self._symbols(), segments=segs)
+        self._print_rows(rows)
         return events
+
+    @staticmethod
+    def _print_rows(rows) -> None:
+        """Lignes de Trace.List affichées (colonne Tâche si la trace est découpée)."""
+        width = min(max((len(r.task) for r in rows), default=0), 16)
+        for r in rows:
+            tk = f"{r.task[:width]:<{width}}  " if width else ""
+            if r.kind == "exception":
+                print(f"{r.index:>6}  {tk}── {r.text} → {r.addr:08x}")
+            elif r.kind != "instruction":
+                print(f"{r.index:>6}  {tk}── {r.text}")
+            else:
+                loc = f"{r.file.rsplit('/', 1)[-1]}:{r.line}" if r.file else ""
+                print(f"{r.index:>6}  {tk}{r.addr:08x}  {r.func:<22} {r.text:<28} {loc}")
+
+    def _task_name(self, segs, task) -> str:
+        """Étiquette des segments de `task` : nom (casse ignorée), bloc de contrôle (entier,
+        « 0x… » ; 0 : inactif), « ? » (inconnue) ou « — » (démarrage)."""
+        if isinstance(task, str):
+            try:
+                task = int(task.strip(), 0)
+            except ValueError:
+                task = task.strip()
+        if isinstance(task, int) and not isinstance(task, bool):
+            for sg in segs.segments:
+                if sg.known and sg.tcb == task:
+                    return sg.name
+            raise ValueError(f"aucun segment du bloc de contrôle {task:#x} dans la trace")
+        labels = {sg.name for sg in segs.segments}
+        if task in labels:
+            return task
+        same = [lb for lb in labels if lb.lower() == str(task).lower()]
+        if len(same) == 1:
+            return same[0]
+        raise ValueError(f"tâche absente de la trace : {task} (tâches : "
+                         f"{', '.join(segs.names()) or 'aucune'})")
 
     def trace_recording(self) -> dict:
         """Trace sur disque : capture enregistrée (--trace-record) ou relue (--trace-file) —
@@ -1104,43 +1153,65 @@ class ScriptAPI:
             print(f"{k} : " + ", ".join(f"{a} {b}" for a, b in v.items() if b is not None))
         return info
 
-    def trace_find(self, query: str, n: int = 50_000, show: int = 20) -> list[dict]:
+    def trace_find(self, query: str, n: int = 50_000, show: int = 20, task=None) -> list[dict]:
         """Trace.FindAll : dans les `n` derniers événements de la trace, les lignes qui
         répondent à `query` : adresse (0x…), nom de fonction (chaque entrée), « exception » ou
-        « exception SysTick » / numéro, ou texte (instruction, fonction, fichier). Affiche les
-        `show` premières ; rend [{index, type, adresse, fonction, instruction, fichier, ligne}]."""
-        from ..trace.etm.listing import find_rows, listing_rows
-        etm = self._etm()
-        rows = listing_rows(etm.last(n), etm.image, self._symbols())
+        « exception SysTick » / numéro, « tâche NOM » (chaque reprise de la tâche), ou texte
+        (instruction, fonction, fichier). `task` : parmi les lignes de cette tâche seulement.
+        Affiche les `show` premières ; rend [{index, type, adresse, fonction, instruction,
+        fichier, ligne, tâche}] (tâche : trace découpée par tâche)."""
+        from ..trace.etm.listing import find_rows
+        rows, name = self._task_rows(n, task)
         hits = [rows[i] for i in find_rows(rows, query)]
+        if name is not None:
+            hits = [r for r in hits if r.task == name]
+        width = min(max((len(r.task) for r in hits[:show]), default=0), 16)
         for r in hits[:show]:
             where = f"  {r.file.rsplit('/', 1)[-1]}:{r.line}" if r.file else ""
             addr = f"{r.addr:08x}" if r.addr is not None else " " * 8
-            print(f"{r.index:>7}  {addr}  {r.func:<22} {r.text}{where}")
+            tk = f"{r.task[:width]:<{width}}  " if width else ""
+            print(f"{r.index:>7}  {tk}{addr}  {r.func:<22} {r.text}{where}")
         print(f"{len(hits)} occurrence(s) sur {len(rows)} lignes")
         return [r.as_dict() for r in hits]
 
-    def trace_export(self, path: str, n: int = 100_000) -> int:
-        """Exporte les `n` derniers événements de la trace en CSV (index, type, adresse,
-        fonction, instruction, fichier, ligne) ; rend le nombre de lignes."""
-        from ..trace.etm.listing import export_csv, listing_rows
+    def _task_rows(self, n: int, task=None) -> tuple[list, str | None]:
+        """(lignes de Trace.List des `n` derniers événements, avec leur tâche si la trace se
+        découpe — exigé avec `task` —, étiquette de `task`)."""
+        from ..trace.etm.listing import listing_rows
         etm = self._etm()
-        count = export_csv(listing_rows(etm.last(n), etm.image, self._symbols()), path)
+        found = self._task_segments(required=task is not None)
+        segs = found[0] if found else None
+        name = self._task_name(segs, task) if task is not None else None
+        return listing_rows(etm.last(n), etm.image, self._symbols(), segments=segs), name
+
+    def trace_export(self, path: str, n: int = 100_000, task=None) -> int:
+        """Exporte les `n` derniers événements de la trace en CSV (index, type, adresse,
+        fonction, instruction, fichier, ligne, tâche) ; `task` : les lignes de cette tâche
+        seulement. Rend le nombre de lignes."""
+        from ..trace.etm.listing import export_csv
+        rows, name = self._task_rows(n, task)
+        if name is not None:
+            rows = [r for r in rows if r.task == name]
+        count = export_csv(rows, path)
         print(f"{count} lignes de trace écrites dans {path}")
         return count
 
     # trace par tâche (trace/tasksegments.py)
-    def _task_segments(self, required: bool = True):
+    def _task_segments(self, required: bool = True, wait: bool = True):
         """(segments, événements, position du premier) de la trace du cœur de la session,
         cible arrêtée : journal des tâches relu, tâche courante par l'expression du RTOS,
         noms relus dans les blocs de contrôle. None si la trace ne se découpe pas par tâche
-        (`required` : l'exception qui dit pourquoi)."""
+        (`required` : l'exception qui dit pourquoi). `wait` False (fil du GUI) : None tant que
+        le décodage n'est pas fini, au lieu de l'attendre."""
         tm = self.trace
         if tm is None or tm.etm is None:
             if required:
                 self._etm()
             return None
-        self._etm()                                 # fin du décodage
+        if wait:
+            self._etm()                             # fin du décodage
+        elif not tm.etm_settled():
+            return None
         reason = tm.task_trace_reason()
         if reason is not None:
             if required:

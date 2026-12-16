@@ -146,3 +146,32 @@ def test_events_of_and_summary():
     assert a.segments == 2 and a.as_dict()["tâche"] == "A"
     assert segs.names() == ["A", "B", "C"]
     assert segs.ranges("B") == [(segs.segments[1].start, segs.segments[1].end)]
+
+
+def test_find_rows_by_task():
+    from gdbtrace.trace.etm.listing import TraceRow, export_csv, find_rows
+    spec = ["A", "A", "Tmr Svc", "Tmr Svc", "A", "B", "B", "A"]
+    rows = [TraceRow(i - len(spec), "instruction", 0x100 + 2 * i, "f" if t != "B" else "g",
+                     "nop", task=t) for i, t in enumerate(spec)]
+    rows[3] = TraceRow(rows[3].index, "exception", 0x500, "", "exception SysTick (15)",
+                       number=15, task="Tmr Svc")
+    assert find_rows(rows, "tâche A") == [0, 4, 7]               # chaque reprise de la tâche
+    assert find_rows(rows, "task a") == [0, 4, 7]                # casse, mot anglais
+    assert find_rows(rows, "tâche Tmr Svc") == [2]               # nom avec une espace
+    assert find_rows(rows, "tâche Tmr Svc exception") == [3]     # combinée
+    assert find_rows(rows, "tâche B g") == [5]                   # entrée dans g pendant B
+    assert find_rows(rows, "tâche personne") == []
+    assert rows[0].as_dict()["tâche"] == "A"
+    assert "tâche" not in TraceRow(-1, "instruction", 0, "f", "nop").as_dict()
+
+
+def test_listing_rows_carry_their_task():
+    from gdbtrace.trace.etm.listing import listing_rows
+    ev = [*run("A"), *switch("B")]
+    segs = seg(ev, [(0, TCB["A"]), (1, TCB["B"])], head=2, current=TCB["B"])
+    rows = listing_rows(ev, None, None, segments=segs)
+    assert [r.task for r in rows][:3] == ["A"] * 3 and rows[-1].task == "B"
+    # indexes donnés (événements d'une tâche, qui ne se suivent pas)
+    sub, pos = segs.events_of("B", ev, 1000)
+    rows = listing_rows(sub, None, None, segments=segs, indexes=[p - segs.total for p in pos])
+    assert {r.task for r in rows} == {"B"} and rows[-1].index == -1

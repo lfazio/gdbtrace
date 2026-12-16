@@ -850,13 +850,17 @@ class TraceManager:
         session.add_resume_hook(self.on_target_running)
         session.on_event(lambda kind, data: self.on_target_stopped() if kind == "stopped" else None)
 
+    def etm_settled(self) -> bool:
+        """Trace de la dernière exécution entièrement convertie et décodée."""
+        return (not self.etm_busy and all(s.path is None for s in self._sims())
+                and not self.etm_pending())
+
     def wait_etm(self, timeout: float = 30.0) -> bool:
         """Attend la fin de la conversion de la trace de la dernière exécution."""
         import time
         end = time.monotonic() + timeout
         while time.monotonic() < end:
-            if (not self.etm_busy and all(s.path is None for s in self._sims())
-                    and not self.etm_pending()):
+            if self.etm_settled():
                 return True
             time.sleep(0.02)
         return False

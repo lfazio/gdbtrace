@@ -18,20 +18,30 @@ class TraceRow:
     file: str | None = None
     line: int | None = None
     number: int | None = None       # numéro d'exception
+    task: str = ""                  # tâche (trace par tâche) ; "" : trace non découpée
 
     def as_dict(self) -> dict:
-        return {"index": self.index, "type": self.kind, "adresse": self.addr, "fonction": self.func,
-                "instruction": self.text, "fichier": self.file, "ligne": self.line}
+        d = {"index": self.index, "type": self.kind, "adresse": self.addr, "fonction": self.func,
+             "instruction": self.text, "fichier": self.file, "ligne": self.line}
+        if self.task:
+            d["tâche"] = self.task
+        return d
 
 
-def listing_rows(events, image, symbols, offset: int = 0) -> list[TraceRow]:
+TASK_WORDS = ("tâche", "tache", "task")
+
+
+def listing_rows(events, image, symbols, offset: int = 0, segments=None,
+                 indexes: list[int] | None = None) -> list[TraceRow]:
     """Lignes du listing pour ces événements (marques de cycles omises). `offset` : nombre
-    d'événements plus récents, non listés (fenêtre plus ancienne de la trace)."""
+    d'événements plus récents, non listés (fenêtre plus ancienne de la trace). `segments`
+    (trace/tasksegments.TaskSegments, calculés sur la même trace) : la tâche de chaque ligne.
+    `indexes` : l'index de chaque événement quand ils ne se suivent pas (ceux d'une tâche)."""
     from ..itm import exception_name
     rows: list[TraceRow] = []
     total = len(events) + offset
     for i, e in enumerate(events):
-        idx = i - total
+        idx = indexes[i] if indexes is not None else i - total
         if isinstance(e, ExcEntry):
             rows.append(TraceRow(idx, "exception", e.handler, "", f"exception {exception_name(e.number)} "
                                  f"({e.number})", number=e.number))
@@ -49,7 +59,23 @@ def listing_rows(events, image, symbols, offset: int = 0) -> list[TraceRow]:
             le = symbols.line_at(e.addr) if symbols and f else None
             rows.append(TraceRow(idx, "instruction", e.addr, f.name if f else "",
                                  ins.text if ins else "?", le.file if le else None, le.line if le else None))
+    if segments is not None:
+        end = segments.total                    # index -1 = dernier événement analysé
+        for r in rows:
+            r.task = segments.label_at(end + r.index)
     return rows
+
+
+def task_query(rows: list[TraceRow], rest: str) -> tuple[str | None, str]:
+    """(tâche, reste de la recherche) d'après le début de `rest` : le plus long nom de tâche
+    des lignes qui le commence (les noms peuvent contenir des espaces : « Tmr Svc »)."""
+    low = rest.lower()
+    names = sorted({r.task for r in rows if r.task}, key=len, reverse=True)
+    for n in names:
+        nl = n.lower()
+        if low == nl or low.startswith(nl + " "):
+            return n, rest[len(n):].strip()
+    return None, rest
 
 
 def find_rows(rows: list[TraceRow], query: str) -> list[int]:
@@ -58,11 +84,23 @@ def find_rows(rows: list[TraceRow], query: str) -> list[int]:
     - un nom de fonction exact : chaque **entrée** dans la fonction ;
     - `exception` (ou `exc`), un nom ou un numéro d'exception (`SysTick`, `exc 15`) : les
       entrées d'exception ;
+    - `tâche NOM` (trace par tâche) : chaque reprise de la tâche (début de ses segments) ;
+      suivi d'une autre recherche (`tâche producer exception`), celle-ci parmi les lignes de
+      la tâche ;
     - sinon : le texte dans l'instruction, la fonction ou le fichier (sans casse)."""
     q = query.strip()
     if not q:
         return []
     low = q.lower()
+    first, _, rest = q.partition(" ")
+    if first.lower() in TASK_WORDS:
+        name, tail = task_query(rows, rest.strip())
+        if name is None:
+            return []
+        mine = [i for i, r in enumerate(rows) if r.task == name]
+        if not tail:
+            return [i for k, i in enumerate(mine) if k == 0 or mine[k - 1] != i - 1]
+        return [mine[j] for j in find_rows([rows[i] for i in mine], tail)]
     try:
         addr = int(q, 16) if not low.startswith("0x") else int(q, 0)
         hexlike = all(c in "0123456789abcdefx" for c in low)
@@ -91,8 +129,9 @@ def export_csv(rows: list[TraceRow], path: str) -> int:
     """Écrit les lignes en CSV (séparateur « ; », UTF-8) ; rend leur nombre."""
     with open(path, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh, delimiter=";")
-        w.writerow(["index", "type", "adresse", "fonction", "instruction", "fichier", "ligne"])
+        w.writerow(["index", "type", "adresse", "fonction", "instruction", "fichier", "ligne",
+                    "tâche"])
         for r in rows:
             w.writerow([r.index, r.kind, f"{r.addr:#010x}" if r.addr is not None else "", r.func,
-                        r.text, r.file or "", r.line or ""])
+                        r.text, r.file or "", r.line or "", r.task])
     return len(rows)
