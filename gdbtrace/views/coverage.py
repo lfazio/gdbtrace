@@ -37,6 +37,15 @@ class CoverageView(View):
         ttk.Button(bar, text="Charger…", command=self._load).pack(side="left")
         ttk.Button(bar, text="Enregistrer…", command=self._save).pack(side="left", padx=2)
         ttk.Button(bar, text="Exporter…", command=self._export).pack(side="left")
+        # trace par tâche : la couverture d'une tâche, sur l'historique gardé de la trace
+        from .trace import ALL_TASKS
+        self.task_var = tk.StringVar(value=ALL_TASKS)
+        self.task_box = ttk.Combobox(bar, textvariable=self.task_var, values=[ALL_TASKS],
+                                     state="readonly", width=16)
+        self.task_box.pack(side="right", padx=2)
+        self.task_box.bind("<<ComboboxSelected>>", lambda _e: self._task_changed())
+        ttk.Label(bar, text="Tâche :").pack(side="right")
+        self._task_db = None              # (clé, base de la tâche)
         opts = ttk.Frame(self)
         opts.pack(fill="x")
         self.annotate_var = tk.BooleanVar(value=False)
@@ -83,14 +92,52 @@ class CoverageView(View):
 
     # ------------------------------------------------------------------ données
     @property
-    def db(self):
+    def base_db(self):
         etm = self.app.trace.shown_etm
         return etm.cov if etm is not None else None
+
+    @property
+    def db(self):
+        """Couverture affichée : celle de la trace, ou celle de la tâche choisie."""
+        from .trace import ALL_TASKS
+        base = self.base_db
+        task = self.task_var.get()
+        if base is None or task == ALL_TASKS:
+            return base
+        etm = self.app.trace.shown_etm
+        key = (id(base), etm.generation, etm.events_total, task)
+        if self._task_db is not None and self._task_db[0] == key:
+            return self._task_db[1]
+        from .trace import task_segments_of
+        if task_segments_of(self.app) is None:  # en marche, décodage en cours : la dernière
+            return self._task_db[1] if self._task_db is not None else base
+        try:
+            _segs, _name, parts = self.app.api._task_events(task, wait=False)
+        except Exception as exc:  # noqa: BLE001 - dit, puis toute la trace
+            self.app.status.set(f"trace par tâche : {exc}")
+            self.task_var.set(ALL_TASKS)
+            return base
+        db = base.derived()
+        for events, _index in parts:
+            db.add(events)
+        self._task_db = (key, db)
+        return db
+
+    def _update_tasks(self) -> None:
+        """Liste « Tâche » d'après les segments de la trace (cible arrêtée)."""
+        from .trace import ALL_TASKS, task_choices, task_segments_of
+        names = task_choices(task_segments_of(self.app))
+        self.task_box.configure(values=names)
+        if self.task_var.get() not in names:
+            self.task_var.set(ALL_TASKS)
+
+    def _task_changed(self) -> None:
+        self.render(force=True)
 
     def _on_new_trace(self) -> None:
         if not self.winfo_exists():
             return
-        if self.trace_settling and self.db is not None:
+        if self.trace_settling and self.base_db is not None:
             # capture continue ou décodage en retard : seul le résumé suit (reconstruire l'arbre
             # de milliers de fonctions à chaque paquet gèle le GUI) ; redessiné à la fin
             self._update_info()
@@ -100,9 +147,10 @@ class CoverageView(View):
             self._annotate_views()
 
     def refresh(self) -> None:
-        if self.trace_settling and self.db is not None:
+        if self.trace_settling and self.base_db is not None:
             self._update_info()
             return
+        self._update_tasks()
         self.render()
 
     def on_program_changed(self) -> None:
@@ -120,6 +168,8 @@ class CoverageView(View):
             # rien encore : un résumé à 0 % ne vaut pas de désassembler tout l'ELF ici
             self.info.configure(text=src)
             return
+        if db is not self.base_db:
+            src = f"tâche {self.task_var.get()}, historique gardé de la trace — {src}"
         self.info.configure(text=f"{db.summary()} — {src}")
 
     def _tick(self) -> None:
@@ -189,12 +239,16 @@ class CoverageView(View):
             self.app.show_source(*loc)
 
     def _reset(self) -> None:
+        from .trace import ALL_TASKS
+        self.task_var.set(ALL_TASKS)              # la couverture cumulée de la trace
         if self.db is not None:
             self.db.reset()
             self.render(force=True)
             self._annotate_views()
 
     def _load(self) -> None:
+        from .trace import ALL_TASKS
+        self.task_var.set(ALL_TASKS)              # fusionnée dans la couverture cumulée
         if self.db is None:
             return
         path = filedialog.askopenfilename(title="Ajouter une couverture enregistrée",
@@ -227,6 +281,8 @@ class CoverageView(View):
         from ..trace.coverage_report import export
         tm = self.app.trace
         note = tm.source_label()
+        if self.db is not self.base_db:
+            note += f", tâche {self.task_var.get()} (historique gardé de la trace)"
         fmt = self.app.safe(export, self.db, path, note)
         if fmt:
             self.app.status.set(f"Couverture exportée ({fmt}) : {path}")
@@ -245,9 +301,12 @@ class CoverageView(View):
                 self.app.safe(v._decorate, v._pc)
 
     def get_state(self) -> dict:
-        return {"annotate": self.annotate_var.get(), "hide": self.hide_var.get()}
+        return {"annotate": self.annotate_var.get(), "hide": self.hide_var.get(),
+                "task": self.task_var.get()}
 
     def set_state(self, state: dict) -> None:
+        from .trace import ALL_TASKS
+        self.task_var.set(state.get("task", ALL_TASKS))
         self.annotate_var.set(state.get("annotate", False))
         self.hide_var.set(state.get("hide", False))
         self.app.coverage_in_source = self.annotate_var.get()

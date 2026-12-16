@@ -283,15 +283,17 @@ TOOLS = [
           "`n` lignes.", {"n": _I}, read_only=True),
     _tool("coverage", "Couverture", "Couverture de code par la trace : résumé et fonctions les "
           "moins couvertes (`top`, défaut 20) ; `export` : rapport dans ce fichier (.html, "
-          ".info LCOV, .json) ; `reset` : remet la couverture à zéro.",
-          {"top": _I, "export": _S, "reset": _B}),
+          ".info LCOV, .json) ; `reset` : remet la couverture à zéro ; `task` : la couverture "
+          "d'une tâche du RTOS (trace par tâche, sur l'historique gardé de la trace).",
+          {"top": _I, "export": _S, "reset": _B, "task": _S}),
     _tool("distribution", "Distribution des durées", "Trace.STATistic.DISTribution : "
           "histogramme des durées de `name` (fonction ou exception — « SysTick » — de la trace "
           "d'instructions, tâche du temps des tâches, ou valeurs d'une variable tracée), "
           "centiles p50/p90/p99, et les appels les plus longs avec leur index dans la trace "
           "(celui de `trace_list`). `bins` classes (défaut 20), `unit` « us » ou « cycles », "
-          "`log` : classes logarithmiques (défaut : selon l'étalement).",
-          {"name": _S, "bins": _I, "unit": _S, "log": _B}, read_only=True),
+          "`log` : classes logarithmiques (défaut : selon l'étalement) ; `task` : les appels "
+          "faits par cette tâche du RTOS (trace par tâche).",
+          {"name": _S, "bins": _I, "unit": _S, "log": _B, "task": _S}, read_only=True),
     _tool("replay_state", "Retour arrière : état", "Retour arrière par la trace : état à la "
           "position courante (index de Trace.List, instruction, fonction, ligne, registres rejoués "
           "par Unicorn — « ? » : inconnu —, pile reconstituée, désynchronisations). `enable` : "
@@ -306,10 +308,13 @@ TOOLS = [
           {"count": _I, "back": _B, "line": _B, "out": _B, "to_break": _B}, read_only=True),
     _tool("call_tree", "Arbre d'appels", "Arbre d'appels d'après la trace (brut et net par "
           "chemin d'appel ; une exception est la racine de son arbre) : `depth` niveaux (défaut "
-          "4), nœuds d'au moins `min_pct` % du temps (défaut 1).",
-          {"depth": _I, "min_pct": _N}, read_only=True),
+          "4), nœuds d'au moins `min_pct` % du temps (défaut 1) ; `task` : l'arbre d'une tâche "
+          "du RTOS (trace par tâche).",
+          {"depth": _I, "min_pct": _N, "task": _S}, read_only=True),
     _tool("timing", "Durées", "Durées par fonction et par exception d'après la trace (brut, "
-          "net, min/max/moyenne) : `top` lignes (défaut 20).", {"top": _I}, read_only=True),
+          "net, min/max/moyenne) : `top` lignes (défaut 20) ; `task` : le temps processeur "
+          "d'une tâche du RTOS (trace par tâche : ses segments mis bout à bout, le changement "
+          "de contexte compté comme une exception).", {"top": _I, "task": _S}, read_only=True),
     _tool("irq_stats", "Statistiques des exceptions", "Statistiques des exceptions : entrées, "
           "durée min/moy/max, période et gigue, préemptions, enchaînements ; depuis la trace "
           "d'instructions (ETM, MTB), sinon la trace des exceptions de l'ITM.", read_only=True),
@@ -1121,16 +1126,17 @@ class GdbTraceMcp:
         self.api.calls(n)
         return ""
 
-    def tool_coverage(self, top: int = 20, export: str | None = None, reset: bool = False) -> str:
+    def tool_coverage(self, top: int = 20, export: str | None = None, reset: bool = False,
+                      task: str | None = None) -> str:
         api = self.api
         if reset:
             api.cov.reset()
             return "couverture remise à zéro"
         self._settle()
         if export:
-            api.cov.export(export)
+            api.cov.export(export, task=task)
             return ""
-        api.coverage(top)
+        api.coverage(top, task=task)
         return ""
 
     def tool_trace_export(self, path: str, n: int = 100_000, task: str | None = None) -> str:
@@ -1164,15 +1170,16 @@ class GdbTraceMcp:
                     "trace ou l'échantillonnage")
         return f"{len(rows)} valeur(s)"
 
-    def tool_timing(self, top: int = 20) -> str:
+    def tool_timing(self, top: int = 20, task: str | None = None) -> str:
         self._settle()
-        self.api.timing(top)
+        self.api.timing(top, task=task)
         return ""
 
-    def tool_distribution(self, name: str, bins: int = 20, unit: str = "us", log: bool | None = None) -> str:
+    def tool_distribution(self, name: str, bins: int = 20, unit: str = "us", log: bool | None = None,
+                          task: str | None = None) -> str:
         self._settle()
         try:
-            self.api.distribution(name, bins=bins, unit=unit, log=log)
+            self.api.distribution(name, bins=bins, unit=unit, log=log, task=task)
         except (KeyError, ValueError, RuntimeError) as exc:
             raise ToolError(str(exc).strip("'\"")) from None
         return ""
@@ -1207,8 +1214,9 @@ class GdbTraceMcp:
             return self._replay(lambda r: r.back_to_break())
         return self._replay(lambda r: (r.back if back else r.step)(count, line))
 
-    def tool_call_tree(self, depth: int = 4, min_pct: float = 1.0) -> str:
-        self.api.call_tree(depth, min_pct)
+    def tool_call_tree(self, depth: int = 4, min_pct: float = 1.0, task: str | None = None) -> str:
+        self._settle()
+        self.api.call_tree(depth, min_pct, task=task)
         return ""
 
     def tool_irq_stats(self) -> str:

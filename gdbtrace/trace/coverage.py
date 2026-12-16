@@ -121,6 +121,16 @@ class CoverageDB:
             self.scope = list(ranges) if ranges else None
             self.generation += 1
 
+    def derived(self) -> "CoverageDB":
+        """Base vide qui partage le programme (code mesurable, index) et les plages tracées :
+        la couverture d'une partie de la trace (trace par tâche), sans tout recalculer."""
+        d = CoverageDB(self.image, self.symbols)
+        d._universe = self.universe()
+        d._by_addr = self._by_addr
+        d._by_line = self._by_line
+        d.scope = self.scope
+        return d
+
     def in_scope(self, addr: int) -> bool:
         return self.scope is None or any(lo <= addr < hi for lo, hi in self.scope)
 

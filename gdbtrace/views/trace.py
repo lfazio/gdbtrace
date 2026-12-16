@@ -25,6 +25,30 @@ FLOW_ICONS = {"call": "→", "return": "←", "exception": "⚡", "exc-return": 
 ALL_TASKS = "Toutes"
 
 
+def task_segments_of(app):
+    """Segments de tâche de la trace affichée (fil du GUI, cible arrêtée, journal relu), ou
+    None : trace non découpée (pas de journal, autre cœur, cible en marche, décodage en
+    cours, alignement refusé)."""
+    api = getattr(app, "api", None)
+    session = getattr(app, "session", None)
+    if api is None or session is None or session.state != "stopped" \
+            or app.trace.task_trace_reason() is not None:
+        return None
+    try:
+        found = api._task_segments(required=False, wait=False)
+    except Exception:  # noqa: BLE001 - la trace par tâche n'est qu'un complément
+        return None
+    return found[0] if found and found[0].labelled else None
+
+
+def task_choices(segs) -> list[str]:
+    """Valeurs d'une liste « Tâche » : Toutes, les tâches connues, puis « ? » / « — »."""
+    if segs is None:
+        return [ALL_TASKS]
+    return [ALL_TASKS, *segs.names(),
+            *sorted({sg.name for sg in segs.segments if not sg.known})]
+
+
 class TraceView(View):
     title = "Trace"
     kind = "trace"
@@ -205,20 +229,8 @@ class TraceView(View):
     def _task_segments(self):
         """Segments de tâche de la trace affichée (journal relu, cible arrêtée), ou None :
         trace non découpée (pas de journal, autre cœur, cible en marche, décodage en cours)."""
-        api = getattr(self.app, "api", None)
-        tm = self.app.trace
-        segs = None
-        session = getattr(self.app, "session", None)
-        if api is not None and session is not None and session.state == "stopped" \
-                and tm.task_trace_reason() is None:
-            try:
-                found = api._task_segments(required=False, wait=False)
-            except Exception:  # noqa: BLE001 - la colonne Tâche n'est qu'un complément
-                found = None
-            segs = found[0] if found and found[0].labelled else None
-        names = [ALL_TASKS] + (segs.names() if segs is not None else [])
-        if segs is not None and any(not sg.known for sg in segs.segments):
-            names += sorted({sg.name for sg in segs.segments if not sg.known})
+        segs = task_segments_of(self.app)
+        names = task_choices(segs)
         self.task_box.configure(values=names)
         if self.task_var.get() not in names:
             self.task_var.set(ALL_TASKS)

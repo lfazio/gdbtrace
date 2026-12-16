@@ -54,6 +54,14 @@ class TimingView(View):
         cb = ttk.Combobox(bar, textvariable=self.unit_var, values=["µs", "cycles"], state="readonly", width=7)
         cb.pack(side="left", padx=2)
         cb.bind("<<ComboboxSelected>>", lambda _e: self._render())
+        # trace par tâche : le temps processeur d'une tâche (ses segments mis bout à bout)
+        from .trace import ALL_TASKS
+        ttk.Label(bar, text="Tâche :").pack(side="left", padx=(8, 0))
+        self.task_var = tk.StringVar(value=ALL_TASKS)
+        self.task_box = ttk.Combobox(bar, textvariable=self.task_var, values=[ALL_TASKS],
+                                     state="readonly", width=16)
+        self.task_box.pack(side="left", padx=2)
+        self.task_box.bind("<<ComboboxSelected>>", lambda _e: self.analyze())
         self.info = ttk.Label(bar, text="")
         self.info.pack(side="left", padx=8)
 
@@ -132,6 +140,7 @@ class TimingView(View):
         self._sort_key, self._sort_rev = "gross", True
         self._generation = -1
         self._busy = False
+        self._again = False         # analyse redemandée pendant la précédente (tâche choisie)
         app.trace.etm_listeners.append(self._on_new_trace)
 
     def on_program_changed(self) -> None:
@@ -167,15 +176,29 @@ class TimingView(View):
                                      "--mtb ou capture ETM sur cible)")
             return
         if self._busy:
+            self._again = True              # refaite à la fin de celle en cours
             return
         if not etm.history:
             self.info.configure(text="trace vide : lancez la cible puis arrêtez-la")
             return
+        parts, task = self._task_parts()
         self._busy = True
         self._generation = etm.generation
         symbols = self.app.symbols
 
         def work():
+            try:
+                return analyze()
+            except Exception as exc:  # noqa: BLE001 - dit dans la vue, l'analyse reste possible
+                return None, f"analyse impossible : {type(exc).__name__}: {exc}"
+
+        def analyze():
+            if parts is not None:               # une tâche : ses segments, positions du listing
+                an = TimingAnalyzer(etm.image, symbols)
+                an.start()
+                for events, index in parts:
+                    an.feed(events, base=index)
+                return an.finish(), f"{etm.timing}, tâche {task}"
             whole = etm.timing_result()         # trace sur disque : toute la trace
             if whole is not None:
                 return whole, etm.timing
@@ -185,9 +208,35 @@ class TimingView(View):
         def done(res):
             self._busy = False
             if self.winfo_exists():
-                self.show(*res)
+                if res[0] is None:
+                    self.info.configure(text=res[1])
+                else:
+                    self.show(*res)
+                if self._again:
+                    self._again = False
+                    self.analyze()
         self.info.configure(text="analyse…")
         self.app.pump.background(work, then=done)
+
+    def _task_parts(self):
+        """(morceaux de la tâche choisie, son nom), ou (None, None) : toute la trace. La liste
+        « Tâche » suit les segments de la trace (fil du GUI, cible arrêtée)."""
+        from .trace import ALL_TASKS, task_choices, task_segments_of
+        segs = task_segments_of(self.app)
+        names = task_choices(segs)
+        self.task_box.configure(values=names)
+        task = self.task_var.get()
+        if task not in names:
+            self.task_var.set(ALL_TASKS)
+            return None, None
+        if task == ALL_TASKS:
+            return None, None
+        try:
+            return self.app.api._task_events(task, wait=False)[2], task
+        except Exception as exc:  # noqa: BLE001 - dit, puis toute la trace
+            self.app.status.set(f"trace par tâche : {exc}")
+            self.task_var.set(ALL_TASKS)
+            return None, None
 
     def show(self, result: TimingResult, timing: str = "") -> None:
         self.result = result
@@ -330,10 +379,12 @@ class TimingView(View):
 
     def get_state(self) -> dict:
         return {"unit": self.unit_var.get(), "tab": self.tabs.index("current"),
-                "distribution": self.dist.get_state()}
+                "distribution": self.dist.get_state(), "task": self.task_var.get()}
 
     def set_state(self, state: dict) -> None:
+        from .trace import ALL_TASKS
         self.unit_var.set(state.get("unit", "µs"))
+        self.task_var.set(state.get("task", ALL_TASKS))
         self.dist.set_state(state.get("distribution", {}))
         if "tab" in state:
             self.tabs.select(state["tab"])

@@ -559,9 +559,13 @@ class TimingAnalyzer:
     def _exc_return(self, e: ExcReturn) -> None:
         k = self._last_exception()
         if k is None:                           # retour d'une exception commencée avant la trace
+            # (ou avant le segment d'une tâche) : les cadres ouverts sont ceux du gestionnaire,
+            # fermés comme partiels ; le code interrompu repart d'une pile vide
             if self.stack:
                 self.stack[-1].self_c += e.cycles
             self.t += e.cycles
+            while self.stack:
+                self._close(len(self.stack) - 1, complete_end=False)
             self.prev = None
             return
         # le handler (et ce qu'il appelle) se termine avec son instruction de retour ;

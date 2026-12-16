@@ -87,17 +87,35 @@ class CoverageAPI:
     def db(self):
         return self._api._etm().cov
 
-    def summary(self) -> str:
-        s = self.db.summary()
-        print(s)
+    def task_db(self, task):
+        """Couverture d'une tâche (trace par tâche) : base dérivée de celle de la trace (même
+        programme, mêmes plages), nourrie des seuls segments de la tâche, sur l'historique
+        gardé de la trace (pas la couverture cumulée)."""
+        _segs, _name, parts = self._api._task_events(task)
+        db = self.db.derived()
+        for events, _index in parts:
+            db.add(events)
+        return db
+
+    def _db(self, task=None):
+        return self.db if task is None else self.task_db(task)
+
+    def summary(self, task=None) -> str:
+        """Résumé ; `task` : celui d'une tâche (trace par tâche, historique gardé)."""
+        s = self._db(task).summary()
+        print(s if task is None else f"tâche {task} : {s}")
         tm = self._api.trace
         if tm is not None and tm.etm is not None and not tm.etm.stats["instructions"]:
             print(f"  aucune instruction tracée : {tm.trace_status()}")
         return s
 
-    def list(self, top: int | None = 20, file: str | None = None):
-        """Fonctions, les moins couvertes d'abord (puis par nom)."""
-        rows = [f for f in self.db.functions() if file is None or (f.file or "").endswith(file)]
+    def list(self, top: int | None = 20, file: str | None = None, task=None):
+        """Fonctions, les moins couvertes d'abord (puis par nom) ; `task` : couverture d'une
+        tâche (trace par tâche, sur l'historique gardé)."""
+        db = self._db(task)
+        if task is not None:
+            print(f"tâche {task} : {db.summary()}")
+        rows = [f for f in db.functions() if file is None or (f.file or "").endswith(file)]
         rows.sort(key=lambda f: (f.percent, f.branch_percent if f.branch_percent is not None else 101, f.name))
         print(f"  {'état':<8} {'instr.':>7} {'branches':>9} {'entrées':>8}  fonction")
         for f in rows[:top]:
@@ -105,8 +123,8 @@ class CoverageAPI:
             print(f"  {f.status:<8} {f.percent:6.1f} % {br} {f.entries:>8}  {f.name}")
         return rows
 
-    def files(self):
-        rows = self.db.files()
+    def files(self, task=None):
+        rows = self._db(task).files()
         for m in rows:
             br = f"{m.branch_percent:6.1f} %" if m.branch_percent is not None else "     —"
             print(f"  {m.status:<8} {m.percent:6.1f} % {br}  {m.path}")
@@ -121,11 +139,14 @@ class CoverageAPI:
     def load(self, path: str, merge: bool = True) -> None:
         self.db.load(path, merge)
 
-    def export(self, path: str) -> str:
+    def export(self, path: str, task=None) -> str:
+        """COVerage.EXPORT (.html, .info LCOV, .json) ; `task` : la couverture d'une tâche."""
         from ..trace.coverage_report import export
         tm = self._api.trace
         note = tm.source_label() if tm is not None else "trace ETM"
-        fmt = export(self.db, path, note)
+        if task is not None:
+            note += f", tâche {task} (historique gardé de la trace)"
+        fmt = export(self._db(task), path, note)
         print(f"couverture exportée ({fmt}) : {path}")
         return fmt
 
@@ -1269,9 +1290,43 @@ class ScriptAPI:
                 print(f"  {note}")
         return out
 
-    def coverage(self, top: int | None = 20):
-        """Couverture de code par fonction d'après la trace ETM (voir aussi `gdbtrace.cov`)."""
-        return self.cov.list(top)
+    def _task_events(self, task, wait: bool = True):
+        """(segments, étiquette, [(événements, index de Trace.List du premier)]) : les
+        morceaux de la trace où `task` s'exécute (trace par tâche), du plus ancien au dernier.
+        `wait` False (fil du GUI) : RuntimeError tant que le décodage n'est pas fini."""
+        found = self._task_segments(wait=wait)
+        if found is None:
+            raise RuntimeError("trace par tâche : décodage de la trace en cours")
+        segs, hist, base = found
+        name = self._task_name(segs, task)
+        parts = []
+        n = len(hist)
+        for lo, hi in segs.ranges(name):
+            a, b = max(lo - base, 0), min(hi - base, n)
+            if a < b:
+                parts.append((hist[a:b], base + a - segs.total))
+        return segs, name, parts
+
+    def _analyze(self, n: int | None = None, task=None):
+        """`TimingResult` des `n` derniers événements de la trace (tout l'historique par
+        défaut), ou de la seule tâche `task` : ses segments mis bout à bout (le changement de
+        contexte y devient une exception ordinaire, sans le temps des autres tâches), positions
+        = index de Trace.List."""
+        from ..trace.timing import TimingAnalyzer
+        etm = self._etm()
+        an = TimingAnalyzer(etm.image, self._symbols())
+        if task is None:
+            return an.analyze(etm.last(n or etm.history.maxlen or 200_000))
+        _segs, _name, parts = self._task_events(task)
+        an.start()
+        for events, index in parts:
+            an.feed(events, base=index)
+        return an.finish()
+
+    def coverage(self, top: int | None = 20, task=None):
+        """Couverture de code par fonction d'après la trace ETM (voir aussi `gdbtrace.cov`) ;
+        `task` : celle d'une tâche du RTOS (trace par tâche, sur l'historique gardé)."""
+        return self.cov.list(top, task=task)
 
     def calls(self, n: int = 40):
         """Flot des appels, retours et exceptions (dernières transitions)."""
@@ -1284,18 +1339,19 @@ class ScriptAPI:
             print(f"{r.index:>8}  {'  ' * r.depth}{icons.get(r.kind, '')} {label}")
         return rows
 
-    def timing(self, top: int | None = 20, unit: str = "us", n: int | None = None, kind: str | None = None):
+    def timing(self, top: int | None = 20, unit: str = "us", n: int | None = None,
+               kind: str | None = None, task=None):
         """Trace.STATistic.Func : durées par fonction et par exception sur les `n` derniers
         événements de la trace ETM (tout l'historique par défaut). `unit` : "us" ou "cycles" ;
-        `kind` : "function" ou "exception" pour filtrer. Retourne le `TimingResult`."""
-        from ..trace.timing import TimingAnalyzer
+        `kind` : "function" ou "exception" pour filtrer ; `task` : le temps processeur d'une
+        tâche du RTOS (ses segments de la trace mis bout à bout). Retourne le `TimingResult`."""
         etm = self._etm()
-        r = etm.timing_result() if n is None else None     # toute la trace (sur disque)
+        r = etm.timing_result() if n is None and task is None else None  # trace sur disque
         if r is None:
-            events = etm.last(n or etm.history.maxlen or 200_000)
-            r = TimingAnalyzer(etm.image, self._symbols()).analyze(events)
+            r = self._analyze(n, task)
         conv, u = self._time_unit(unit)
         print(f"{conv(r.total):,.2f} {u} analysés — durées {etm.timing}"
+              + (f" — tâche {task}" if task is not None else "")
               + (f" — {r.context_switches} changements de tâche" if r.context_switches else ""))
         print(f"  {'fonction':<24} {'appels':>7} {'partiels':>8} {'brut':>12} {'%':>6} "
               f"{'min':>10} {'max':>10} {'moyenne':>10} {'net':>12}")
@@ -1308,24 +1364,30 @@ class ScriptAPI:
         return r
 
     def distribution(self, name: str, bins: int = 20, unit: str = "us", log: bool | None = None,
-                     n: int | None = None, show: bool = True):
+                     n: int | None = None, show: bool = True, task=None):
         """Trace.STATistic.DISTribution : distribution des durées de `name` — fonction ou
         exception (« SysTick ») de la trace d'instructions, tâche (tranches du temps des
         tâches), ou variable tracée / échantillonnée (ses valeurs). Histogramme en `bins`
         classes (logarithmiques si `log`, ou si les durées s'étalent sur plus de deux
         décades), centiles p50, p90, p99, et les appels les plus longs avec leur position dans
-        la trace (index de `trace_list`, -1 : le dernier). Rend une `Distribution`."""
+        la trace (index de `trace_list`, -1 : le dernier). `task` : les appels faits par
+        cette tâche du RTOS (trace par tâche). Rend une `Distribution`."""
         from ..trace.datatrace import value_distribution
-        from ..trace.timing import TimingAnalyzer
         conv, u = self._time_unit(unit)
         scale = conv(1.0)
         d = None
         tm = self.trace
-        if tm is not None and tm.etm is not None:
+        if task is not None:                    # trace par tâche : la trace d'instructions seule
+            r = self._analyze(n, task)
+            try:
+                d = r.distribution(name, bins, log, scale, u)
+            except KeyError:
+                raise KeyError(f"« {name} » : ni fonction ni exception de la tâche {task} dans "
+                               "la trace") from None
+        elif tm is not None and tm.etm is not None:
             etm = self._etm()                   # attend la fin du décodage
             if etm.history:
-                r = TimingAnalyzer(etm.image, self._symbols()).analyze(
-                    etm.last(n or etm.history.maxlen or 200_000))
+                r = self._analyze(n)
                 try:
                     d = r.distribution(name, bins, log, scale, u)
                 except KeyError:
@@ -1358,16 +1420,16 @@ class ScriptAPI:
         return d
 
     def call_tree(self, depth: int = 4, min_pct: float = 1.0, unit: str = "us",
-                  n: int | None = None) -> list[dict]:
+                  n: int | None = None, task=None) -> list[dict]:
         """Trace.STATistic.TREE : durées par chemin d'appel (une exception est la racine de
         son arbre), jusqu'à `depth` niveaux, sans les nœuds de moins de `min_pct` % du temps
-        analysé. Rend des `dict` imbriqués : nom, appels, partiels, brut, net, min, max,
-        moyenne (cycles), enfants."""
-        from ..trace.timing import TimingAnalyzer
+        analysé ; `task` : l'arbre d'une tâche du RTOS (trace par tâche). Rend des `dict`
+        imbriqués : nom, appels, partiels, brut, net, min, max, moyenne (cycles), enfants."""
         etm = self._etm()
-        r = TimingAnalyzer(etm.image, self._symbols()).analyze(etm.last(n or etm.history.maxlen or 200_000))
+        r = self._analyze(n, task)
         conv, u = self._time_unit(unit)
-        print(f"{conv(r.total):,.2f} {u} analysés — durées {etm.timing} ; brut, net en {u}")
+        print(f"{conv(r.total):,.2f} {u} analysés — durées {etm.timing}"
+              + (f" — tâche {task}" if task is not None else "") + f" ; brut, net en {u}")
 
         def walk(path: tuple, level: int) -> list[dict]:
             out = []

@@ -57,11 +57,14 @@ class TaskTimeView(View):
             self.tree.heading(cid, text=label)
             self.tree.column(cid, width=width, anchor="e")
         self.tree.pack(fill="both", expand=True)
+        self.tree.bind("<Double-1>", lambda _e: self._goto_task(self.tree.focus()))
         self.canvas = tk.Canvas(bottom, background=SURFACE, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda _e: self.render(force=True))
         self.canvas.bind("<Motion>", self._motion)
         self.canvas.bind("<Leave>", lambda _e: self.canvas.delete("hover"))
+        self.canvas.bind("<Double-1>", self._goto_slice_at)
+        self._tcb_of_row: dict[str, int] = {}
         self._gen = None
         self._bars: list[tuple[float, float, float, object]] = []   # (x0, x1, y, tranche)
         self._colors: dict[int, str] = {}
@@ -175,12 +178,14 @@ class TaskTimeView(View):
         # couleur = identité : les 7 premières par temps brut, ordre fixe ; les autres « Autres »
         self._colors = {t.tcb: SLOTS[i] if i < len(SLOTS) else OTHER for i, t in enumerate(rows)}
         self.tree.delete(*self.tree.get_children())
+        self._tcb_of_row = {}
         span = sink.span or 1
         fmt = (lambda c: f"{conv(c):,.1f}".replace(",", " ")) if unit == "µs" else (lambda c: f"{c:,}".replace(",", " "))
         for t in rows:
-            self.tree.insert("", "end", text=t.name, values=(
+            iid = self.tree.insert("", "end", text=t.name, values=(
                 t.activations, fmt(t.gross), fmt(t.net), f"{100 * t.gross / span:.1f}",
                 fmt(t.max_slice), fmt(t.avg_slice)))
+            self._tcb_of_row[iid] = t.tcb
         self._draw(rows[:MAX_LANES])
 
     def _draw(self, rows) -> None:
@@ -238,29 +243,74 @@ class TaskTimeView(View):
             c.tag_raise(t)
         self._bars.sort(key=lambda b: b[0])
 
+    def _slice_at(self, x: float, y: float):
+        """Tranche dessinée sous (x, y), ou None."""
+        if not self._bars:
+            return None
+        starts = [b[0] for b in self._bars]
+        k = bisect.bisect_right(starts, x) - 1
+        hit = None
+        for b in self._bars[max(0, k - 50):k + 1]:              # quelques tranches autour
+            if b[0] <= x <= b[1] + 1 and b[2] <= y <= b[2] + ROW:
+                hit = b
+        return hit[3] if hit is not None else None
+
     def _motion(self, ev) -> None:
         c = self.canvas
         c.delete("hover")
-        if not self._bars:
+        sl = self._slice_at(ev.x, ev.y)
+        if sl is None:
             return
-        starts = [b[0] for b in self._bars]
-        k = bisect.bisect_right(starts, ev.x) - 1
-        hit = None
-        for b in self._bars[max(0, k - 50):k + 1]:              # quelques tranches autour
-            if b[0] <= ev.x <= b[1] + 1 and b[2] <= ev.y <= b[2] + ROW:
-                hit = b
-        if hit is None:
-            return
-        sl = hit[3]
         conv, unit = self._conv()
         text = (f"{self.sink.name(sl.tcb)}\n{conv(sl.end - sl.start):,.2f} {unit}"
-                + (f" dont {conv(sl.isr):,.2f} en exceptions" if sl.isr else "")).replace(",", " ")
+                + (f" dont {conv(sl.isr):,.2f} en exceptions" if sl.isr else "")
+                + ("\ndouble-clic : aller dans la trace" if sl.seq is not None else "")
+                ).replace(",", " ")
         tid = c.create_text(ev.x + 12, ev.y + 12, anchor="nw", text=text, fill=INK, tags=("hover",))
         bx = c.bbox(tid)
         if bx:
             bg = c.create_rectangle(bx[0] - 6, bx[1] - 4, bx[2] + 6, bx[3] + 4, fill="#ffffff",
                                     outline=GRID, tags=("hover",))
             c.tag_lower(bg, tid)
+
+    # ------------------------------------------------------------------ aller dans la trace
+    def _goto_slice_at(self, ev) -> None:
+        sl = self._slice_at(ev.x, ev.y)
+        if sl is not None:
+            self.goto_slice(sl)
+
+    def goto_slice(self, sl) -> bool:
+        """Trace par tâche : la vue Trace au début de la tranche (l'appel de l'écrivain du
+        journal qui l'ouvre), si cette partie de l'exécution est encore dans la trace gardée."""
+        if sl.seq is None:
+            self.app.status.set("tranche venue de l'ITM : sa place dans la trace d'instructions "
+                                "n'est pas connue (journal des tâches en RAM seulement)")
+            return False
+        from .trace import TraceView, task_segments_of
+        segs = task_segments_of(self.app)
+        if segs is None:
+            self.app.status.set("trace par tâche indisponible : "
+                                + (self.app.trace.task_trace_reason()
+                                   or "cible en marche, ou journal non aligné sur la trace"))
+            return False
+        seg = next((g for g in segs.segments if g.seq == sl.seq and g.known), None)
+        if seg is None:
+            self.app.status.set(f"tranche (entrée {sl.seq} du journal) hors de la trace gardée")
+            return False
+        view = self.app.views.show(TraceView, "bottom")
+        return bool(view is not None and view.goto_index(seg.start - segs.total))
+
+    def _goto_task(self, iid: str) -> bool:
+        """Double-clic sur une tâche du tableau : sa dernière tranche dans la trace."""
+        tcb = self._tcb_of_row.get(iid)
+        if tcb is None:
+            return False
+        last = next((sl for sl in reversed(self.sink.timeline()) if sl.tcb == tcb
+                     and sl.seq is not None), None)
+        if last is None:
+            self.app.status.set("aucune tranche de cette tâche venue du journal en RAM")
+            return False
+        return self.goto_slice(last)
 
     def get_state(self) -> dict:
         return {"unit": self.unit_var.get()}
