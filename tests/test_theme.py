@@ -51,6 +51,12 @@ def ink_pairs(p: theme.Palette):
     pairs += [("src", p.src, p.src_bg), ("srcno", p.srcno, p.src_bg),
               ("cov_ok", p.cov_ok_ink, p.cov_ok_bg), ("cov_partial", p.cov_partial_ink, p.cov_partial_bg),
               ("cov_never", p.cov_never_ink, p.cov_never_bg), ("followed", p.followed, p.followed_bg)]
+    # coloration de la Source : sur le fond du code, la ligne courante, un résultat de recherche,
+    # la ligne du curseur et une ligne à breakpoint
+    syn = ("syn_keyword", "syn_type", "syn_comment", "syn_string", "syn_number", "syn_preproc")
+    for ground in ("code_bg", "current", "hit", "cursor_bg", "bp_bg"):
+        pairs += [(f"{n} / {ground}", getattr(p, n), getattr(p, ground)) for n in syn]
+    pairs += [(f"on heat {i}", p.on(h), h) for i, h in enumerate(p.heat)]
     pairs += [(f"on {n}", p.on(getattr(p, n)), getattr(p, n))
               for n in ("current", "hit", "stackwarn_bg", "overflow_bg", "cov_ok_bg",
                         "cov_partial_bg", "cov_never_bg", "followed_bg")]
@@ -83,6 +89,10 @@ def test_fallback_palette_is_the_old_one():
     p = theme.FALLBACK
     assert (p.code_bg, p.current, p.changed, p.cov_ok_bg) == ("#ffffff", "#fff2a8", "#d00000", "#d6f2d6")
     assert not p.dark and p.on(p.overflow_bg) == "#000000"
+    # jetons ajoutés depuis (coloration, curseur, chaleur) : lisibles eux aussi
+    bad = [(n, theme.contrast(ink, bg)) for n, ink, bg in ink_pairs(p)
+           if (n.startswith("syn_") or "heat" in n) and theme.contrast(ink, bg) < 4.5]
+    assert not bad, bad
 
 
 @needs_tb

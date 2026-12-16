@@ -217,6 +217,9 @@ class App:
         add("file.save_layout", "Enregistrer le layout", self.save_layout, f)
         add("file.disconnect", "Déconnecter", self.disconnect, f)
         add("file.quit", "Quitter", self.quit, f)
+        e = "Édition"
+        add("edit.find", "Chercher…", self.edit_find, e, "Ctrl+F")
+        add("edit.goto_line", "Aller à la ligne…", self.edit_goto_line, e, "Ctrl+G")
         c = "Configuration"
         add("config.new", "Nouvelle configuration…", self.new_config, c)
         add("config.open", "Ouvrir une configuration…", self._ask_open_config, c)
@@ -275,6 +278,12 @@ class App:
         for id in ("file.save_layout", "file.disconnect", "file.quit"):
             item(m, id)
         mb.add_cascade(label="Fichier", menu=m)
+
+        e = theme.Menu(mb, tearoff=False)
+        item(e, "edit.find")
+        item(e, "edit.goto_line")
+        mb.add_cascade(label="Édition", menu=e)
+        self.edit_menu = e
 
         c = theme.Menu(mb, tearoff=False)
         item(c, "config.new", "Nouvelle…")
@@ -380,6 +389,75 @@ class App:
         if dlg.applied:
             self.status.set("Raccourcis clavier appliqués")
         return dlg.applied
+
+    def focused_view(self):
+        """La vue qui contient le focus clavier, ou None."""
+        try:
+            w = self.root.focus_get()
+        except (KeyError, tk.TclError):         # focus dans une fenêtre détruite
+            return None
+        views = set(self.views.views)
+        while w is not None:
+            if w in views:
+                return w
+            w = getattr(w, "master", None)
+        return None
+
+    def source_view(self):
+        """La vue Source, montrée (ouverte à sa place si elle ne l'est pas)."""
+        from ..views.code import SourceView
+        return self.views.show(SourceView, "code")
+
+    def edit_find(self) -> None:
+        """Édition › Chercher (Ctrl+F) : dans la vue qui a le focus si elle sait chercher
+        (`start_find`), sinon dans la Source."""
+        v = self.focused_view()
+        if v is None or not hasattr(v, "start_find"):
+            v = self.source_view()
+        v.start_find()
+
+    def edit_goto_line(self) -> None:
+        """Édition › Aller à la ligne (Ctrl+G) : « 42 » dans le fichier de la Source, ou
+        « main.c:42 »."""
+        v = self.source_view()
+        here = f"{v.cursor_line}" if v.cursor_line else ""
+        s = dialogs.ask_string("Aller à la ligne", "Ligne, ou fichier:ligne :", here, parent=self.root)
+        if not s or not s.strip():
+            return
+        name, _, num = s.strip().rpartition(":")
+        try:
+            line = int(num)
+        except ValueError:
+            self.status.set(f"« {s.strip()} » : numéro de ligne attendu")
+            return
+        if name:
+            path = self.find_source(name)
+            if path is None:
+                self.status.set(f"{name} : fichier source inconnu")
+                return
+            self.show_source(path, line)
+        elif v.current_file:
+            v.goto_line(line)
+        else:
+            self.status.set("aucun fichier ouvert dans la Source")
+
+    def find_source(self, name: str) -> str | None:
+        """Chemin d'un fichier source du programme d'après son nom (ou un chemin existant)."""
+        if os.path.isfile(name):
+            return os.path.abspath(name)
+        files = list(self.symbols.source_files()) if self.symbols else []
+        from ..views.code import SourceView
+        sv = self.views.find(SourceView)
+        if sv is not None and sv.current_file:           # le fichier ouvert, et ses voisins
+            files.append(sv.current_file)
+            near = os.path.join(os.path.dirname(sv.current_file), name)
+            if os.path.isfile(near):
+                return os.path.abspath(near)
+        for f in files:
+            if f == name or f.endswith(os.sep + name):
+                return f
+        base = os.path.basename(name)
+        return next((f for f in files if os.path.basename(f) == base), None)
 
     def show_view(self, kind: str):
         """Montre la vue `kind` (ouverte à sa place par défaut si elle ne l'est pas)."""
@@ -1329,6 +1407,8 @@ class App:
         v = self.views.show(SourceView, "code")
         v.follow.set(False)
         v.show_file(file, line)
+        if line:
+            v.set_cursor(line)
         fv = self.views.find(FilesView)
         if fv is not None:
             fv.reveal(file)

@@ -87,6 +87,7 @@ class TraceView(View):
         fe = ttk.Entry(find, textvariable=self.find_var, width=28)
         fe.pack(side="left", padx=2)
         fe.bind("<Return>", lambda _e: self.find_next(1))
+        self.find_entry = fe
         ttk.Button(find, text="◀", width=3, command=lambda: self.find_next(-1)).pack(side="left")
         ttk.Button(find, text="▶", width=3, command=lambda: self.find_next(1)).pack(side="left")
         ttk.Button(find, text="Tout trouver", command=self.find_all).pack(side="left", padx=2)
@@ -336,6 +337,11 @@ class TraceView(View):
                 self.listing.item(self._row_iids[i], tags=tags)
         self._hits = hits
         return hits
+
+    def start_find(self) -> None:
+        """Édition › Chercher (Ctrl+F) quand la vue a le focus : le champ « Chercher »."""
+        self.find_entry.focus_set()
+        self.find_entry.select_range(0, "end")
 
     def find_next(self, step: int = 1) -> int | None:
         """Trace.Find : occurrence suivante (ou précédente) dans le listing ; rend sa position."""

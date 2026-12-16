@@ -5,10 +5,11 @@ import os
 import tkinter as tk
 from tkinter import ttk
 
-from ..gui import theme
+from ..gui import highlight, theme
 from ..gui.view_base import View
 
 BP_MARK = "●"
+GUTTER = 9           # largeur de la marge de la Source : marque, couverture, numéro de ligne
 COV_TAG = {"ok": "cov_ok", "partiel": "cov_partial", "jamais": "cov_never"}
 COV_MARK = {"ok": "✔", "partiel": "½", "jamais": "✘"}
 
@@ -24,8 +25,17 @@ class _CodeText(theme.Text):
 
     def apply_palette(self, p: theme.Palette) -> None:
         font = self._font
-        bold = (font.actual("family"), font.actual("size"), "bold")
+        family, size = font.actual("family"), font.actual("size")
+        bold = (family, size, "bold")
+        # ordre de création = priorité croissante : fonds du curseur et des lignes à breakpoint,
+        # puis la ligne courante, puis la coloration (encres lisibles sur ces trois fonds)
+        self.tag_configure("cursor", background=p.cursor_bg)
+        self.tag_configure("bp_line", background=p.bp_bg)
         self.tag_configure("current", background=p.current, foreground=p.on(p.current))
+        for tag in highlight.TAGS:
+            self.tag_configure(tag, foreground=getattr(p, tag))
+        self.tag_configure("syn_comment", font=(family, size, "italic"))
+        self.tag_configure("syn_keyword", font=bold)
         self.tag_configure("bp", foreground=p.danger)
         self.tag_configure("gutter", foreground=p.gutter)
         self.tag_configure("func", foreground=p.func, font=bold)
@@ -39,6 +49,10 @@ class _CodeText(theme.Text):
         self.tag_configure("covmark_ok", foreground=p.cov_ok_ink, font=bold)
         self.tag_configure("covmark_partiel", foreground=p.cov_partial_ink, font=bold)
         self.tag_configure("covmark_jamais", foreground=p.cov_never_ink, font=bold)
+        # recherche (Ctrl+F) : toutes les occurrences, et l'occurrence choisie encadrée
+        self.tag_configure("hit", background=p.hit, foreground=p.on(p.hit))
+        self.tag_configure("hit_current", background=p.hit, foreground=p.on(p.hit),
+                           relief="solid", borderwidth=1, underline=True)
 
 
 class SourceView(View):
@@ -49,21 +63,165 @@ class SourceView(View):
         super().__init__(master, app, **kw)
         bar = ttk.Frame(self)
         bar.pack(fill="x")
+        self.bar = bar
         self.file_var = tk.StringVar()
         self.files = ttk.Combobox(bar, textvariable=self.file_var, state="readonly", width=60)
         self.files.pack(side="left", padx=2, pady=1)
         self.files.bind("<<ComboboxSelected>>", lambda _e: self.show_file(self.file_var.get()))
         self.follow = tk.BooleanVar(value=True)
         ttk.Checkbutton(bar, text="Suivre PC", variable=self.follow).pack(side="left", padx=6)
+        self._build_findbar()
         self.text = _CodeText(self, self.mono)
         sb = ttk.Scrollbar(self, orient="vertical", command=self.text.yview)
         self.text.configure(yscrollcommand=sb.set)
         self.text.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.text.bind("<Double-1>", self._toggle_bp)
+        self.text.bind("<ButtonRelease-1>", self._clicked, add="+")
         self.current_file: str | None = None
+        self.lines: list[str] = []
+        self.cursor_line: int | None = None
         self.pc_line: tuple[str, int] | None = None
         self._populate_files()
+
+    # ------------------------------------------------------------------ recherche (Ctrl+F)
+    def _build_findbar(self) -> None:
+        """Barre de recherche, repliée : `start_find` la montre."""
+        fb = ttk.Frame(self)
+        self.findbar = fb
+        ttk.Label(fb, text="Chercher :").pack(side="left", padx=(2, 2))
+        self.find_var = tk.StringVar(value="")
+        self.find_entry = ttk.Entry(fb, textvariable=self.find_var, width=28)
+        self.find_entry.pack(side="left", pady=1)
+        self.find_entry.bind("<Return>", lambda _e: (self.find_next(1), "break")[1])
+        self.find_entry.bind("<Shift-Return>", lambda _e: (self.find_next(-1), "break")[1])
+        self.find_entry.bind("<KP_Enter>", lambda _e: (self.find_next(1), "break")[1])
+        self.find_entry.bind("<Escape>", lambda _e: (self.close_find(), "break")[1])
+        theme.button(fb, "", lambda: self.find_next(-1), glyph="◀", icon="chevron-up", icon_only=True,
+                     kind="secondary-link", tip="Précédente (Maj+Entrée)").pack(side="left")
+        theme.button(fb, "", lambda: self.find_next(1), glyph="▶", icon="chevron-down", icon_only=True,
+                     kind="secondary-link", tip="Suivante (Entrée)").pack(side="left")
+        self.find_case = tk.BooleanVar(value=False)
+        ttk.Checkbutton(fb, text="Casse", variable=self.find_case,
+                        command=self._find_changed).pack(side="left", padx=6)
+        self.find_info = ttk.Label(fb, text="")
+        self.find_info.pack(side="left", padx=6)
+        theme.button(fb, "", self.close_find, glyph="✕", icon="x-lg", icon_only=True,
+                     kind="secondary-link", tip="Fermer (Échap)").pack(side="right")
+        self.find_var.trace_add("write", lambda *_a: self._find_changed())
+        self._hits: list[tuple[int, int, int]] = []
+        self._hit_pos = -1
+        self._hits_key = None
+
+    def start_find(self) -> None:
+        """Édition › Chercher (Ctrl+F) : barre de recherche, avec la sélection s'il y en a une."""
+        if not self.findbar.winfo_ismapped():
+            self.findbar.pack(fill="x", after=self.bar)
+        try:
+            sel = self.text.get("sel.first", "sel.last")
+        except tk.TclError:
+            sel = ""
+        if sel and "\n" not in sel:
+            self.find_var.set(sel)
+        self.find_entry.focus_set()
+        self.find_entry.select_range(0, "end")
+
+    def close_find(self) -> None:
+        self.text.tag_remove("hit", "1.0", "end")
+        self.text.tag_remove("hit_current", "1.0", "end")
+        self._hits, self._hit_pos, self._hits_key = [], -1, None
+        self.find_info.configure(text="")
+        if self.findbar.winfo_ismapped():
+            self.findbar.pack_forget()
+        self.text.focus_set()
+
+    def _find_changed(self) -> None:
+        """Requête ou casse changée : toutes les occurrences recalculées et marquées."""
+        self._hits_key = None
+        self._search()
+        self._hit_pos = -1
+        self.find_info.configure(text=f"{len(self._hits)} occurrence(s)" if self._hits else
+                                 ("aucune occurrence" if self.find_var.get() else ""))
+
+    def _search(self) -> list[tuple[int, int, int]]:
+        """Occurrences [(ligne, col0, col1)] de la requête dans le fichier (colonnes du texte du
+        fichier, sans la marge) ; marquées par le tag `hit`, en un seul appel Tk."""
+        q = self.find_var.get()
+        key = (q, self.find_case.get(), self.current_file)
+        if key == self._hits_key:
+            return self._hits
+        self._hits_key = key
+        hits: list[tuple[int, int, int]] = []
+        if q:
+            needle = q if self.find_case.get() else q.lower()
+            for ln, line in enumerate(self.lines, 1):
+                hay = line if self.find_case.get() else line.lower()
+                i = hay.find(needle)
+                while i >= 0:
+                    hits.append((ln, i, i + len(q)))
+                    i = hay.find(needle, i + max(1, len(q)))
+        self._hits = hits
+        t = self.text
+        t.tag_remove("hit", "1.0", "end")
+        t.tag_remove("hit_current", "1.0", "end")
+        if hits:
+            t.tag_add("hit", *self._indices(hits))
+        return hits
+
+    def find_next(self, step: int = 1) -> tuple[int, int] | None:
+        """Occurrence suivante (`step` = 1) ou précédente (-1), à partir de la ligne du curseur
+        la première fois ; rend (ligne, colonne) dans le fichier, ou None."""
+        hits = self._search()
+        if not hits:
+            self.find_info.configure(text="aucune occurrence" if self.find_var.get() else "")
+            return None
+        if self._hit_pos < 0:
+            here = self.cursor_line or 0
+            after = [k for k, h in enumerate(hits) if h[0] > here or (h[0] == here and step < 0)]
+            if step > 0:
+                self._hit_pos = after[0] if after else 0
+            else:
+                before = [k for k, h in enumerate(hits) if h[0] < (here or 10 ** 9)]
+                self._hit_pos = before[-1] if before else len(hits) - 1
+        else:
+            self._hit_pos = (self._hit_pos + step) % len(hits)
+        ln, c0, c1 = hits[self._hit_pos]
+        t = self.text
+        t.tag_remove("hit_current", "1.0", "end")
+        t.tag_add("hit_current", f"{ln}.{c0 + GUTTER}", f"{ln}.{c1 + GUTTER}")
+        self.set_cursor(ln)
+        t.see(f"{ln}.{c0 + GUTTER}")
+        self.find_info.configure(text=f"{self._hit_pos + 1} / {len(hits)}")
+        return ln, c0
+
+    @staticmethod
+    def _indices(spans) -> list[str]:
+        out: list[str] = []
+        for ln, c0, c1 in spans:
+            out += [f"{ln}.{c0 + GUTTER}", f"{ln}.{c1 + GUTTER}"]
+        return out
+
+    # ------------------------------------------------------------------ curseur, lignes
+    def _clicked(self, event) -> None:
+        self.set_cursor(int(self.text.index(f"@{event.x},{event.y}").split(".")[0]))
+
+    def set_cursor(self, line: int | None) -> None:
+        """Ligne du curseur (clic, Ctrl+G, recherche, navigation) : fond léger."""
+        t = self.text
+        t.tag_remove("cursor", "1.0", "end")
+        last = len(self.lines)
+        if line is None or not last:
+            self.cursor_line = None
+            return
+        line = max(1, min(line, last))
+        self.cursor_line = line
+        t.tag_add("cursor", f"{line}.0", f"{line + 1}.0")
+
+    def goto_line(self, line: int) -> None:
+        """Édition › Aller à la ligne (Ctrl+G)."""
+        self.set_cursor(line)
+        if self.cursor_line:
+            self.text.see(f"{self.cursor_line}.0")
 
     def _populate_files(self) -> None:
         if self.app.symbols:
@@ -74,8 +232,9 @@ class SourceView(View):
             try:
                 with open(path, encoding="utf-8", errors="replace") as fh:
                     lines = fh.read().splitlines()
+                found = True
             except OSError:
-                lines = [f"<{path} introuvable>"]
+                lines, found = [f"<{path} introuvable>"], False
             t = self.text
             t.configure(state="normal")
             t.delete("1.0", "end")
@@ -86,12 +245,20 @@ class SourceView(View):
                 args += [f"  {i:5d}  ", "gutter", src + "\n", ()]
             if args:
                 t.insert("end", *args)
+            # coloration : un seul `tag_add` par tag, toutes les plages à la fois
+            if found:
+                for tag, spans in highlight.ranges(path, lines).items():
+                    t.tag_add(tag, *self._indices(spans))
             t.configure(state="disabled")
             self._bp_marked = []
             self._cov_marked = []
+            self.lines = lines if found else []
             self.current_file = path
+            self.cursor_line = None
             self.file_var.set(path)
             self.title = f"Source: {os.path.basename(path)}"
+            if self.findbar.winfo_ismapped() and self.find_var.get():
+                self._find_changed()
         self._decorate()
         if line:
             self.text.see(f"{line}.0")
@@ -102,6 +269,7 @@ class SourceView(View):
         t.tag_remove("current", "1.0", "end")
         t.tag_remove("bp", "1.0", "end")
         # retirer les marques précédentes (colonne 0) : seulement les lignes marquées
+        t.tag_remove("bp_line", "1.0", "end")
         for i in getattr(self, "_bp_marked", []):
             if t.get(f"{i}.0") == BP_MARK:
                 t.delete(f"{i}.0")
@@ -109,10 +277,11 @@ class SourceView(View):
         self._bp_marked: list[int] = []
         if self.current_file and self.connected:
             for bp in self.app.cached_breakpoints:
-                if bp.line and bp.file and self._same(bp.file):
+                if bp.line and bp.file and self._same(bp.file) and bp.line not in self._bp_marked:
                     t.delete(f"{bp.line}.0")
                     t.insert(f"{bp.line}.0", BP_MARK, "bp")
-                    t.tag_add("bp", f"{bp.line}.0", f"{bp.line}.end")
+                    # la ligne garde sa coloration, sur un fond teinté
+                    t.tag_add("bp_line", f"{bp.line}.{GUTTER}", f"{bp.line + 1}.0")
                     self._bp_marked.append(bp.line)
         if self.pc_line and self.pc_line[0] == self.current_file:
             n = self.pc_line[1]

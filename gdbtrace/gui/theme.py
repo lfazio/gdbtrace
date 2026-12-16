@@ -157,6 +157,17 @@ class Palette:
     cov_ok_ink: str = "#1d6b2f"
     cov_partial_ink: str = "#8a5a00"
     cov_never_ink: str = "#a01f1f"
+    # vue Source : coloration syntaxique, ligne du curseur, ligne à breakpoint, chaleur de la
+    # marge (exécutions, profil : trois niveaux)
+    syn_keyword: str = "#0033b3"
+    syn_type: str = "#00627a"
+    syn_comment: str = "#5f6670"
+    syn_string: str = "#067d17"
+    syn_number: str = "#9a4600"
+    syn_preproc: str = "#7a2fa0"
+    cursor_bg: str = "#eef3fb"
+    bp_bg: str = "#fbeaea"
+    heat: tuple = ("#fdf3dc", "#fbe3ad", "#f7cf7a")
     # RTOS
     stackwarn_bg: str = "#ffd8d8"
     overflow_bg: str = "#ff9090"
@@ -201,6 +212,13 @@ def _palette_from(colors, dark: bool) -> Palette:
     warning, info, secondary = ink(c("warning")), ink(c("info")), ink(c("secondary"))
     muted = ink(mix(fg, bg, 0.55))
     src_bg = back("success", 0.08)
+    cursor_bg = back("primary", 0.07 if dark else 0.08)
+    bp_bg = back("danger", 0.12 if dark else 0.10)
+    code_grounds = grounds + (cursor_bg, bp_bg)
+
+    def syn(color: str) -> str:   # coloration : lisible aussi sur le curseur et un breakpoint
+        return legible_on(color, code_grounds, dark)
+    heat = tuple(back("warning", k) for k in ((0.14, 0.26, 0.40) if dark else (0.14, 0.28, 0.46)))
     cov = {"ok": back("success", 0.20), "partial": back("warning", 0.24),
            "never": back("danger", 0.20)}
     return Palette(
@@ -215,6 +233,10 @@ def _palette_from(colors, dark: bool) -> Palette:
         cov_ok_bg=cov["ok"], cov_partial_bg=cov["partial"], cov_never_bg=cov["never"],
         cov_ok_ink=legible(success, cov["ok"]), cov_partial_ink=legible(warning, cov["partial"]),
         cov_never_ink=legible(danger, cov["never"]),
+        syn_keyword=syn(c("primary")), syn_type=syn(c("info")),
+        syn_comment=syn(mix(fg, bg, 0.55)), syn_string=syn(c("success")),
+        syn_number=syn(c("warning")), syn_preproc=syn(mix(c("primary"), c("danger"), 0.5)),
+        cursor_bg=cursor_bg, bp_bg=bp_bg, heat=heat,
         stackwarn_bg=back("danger", 0.18), overflow_bg=back("danger", 0.42),
         followed_bg=back("primary", 0.20), followed=legible(accent, back("primary", 0.20)),
         state_inks={"Running": success, "Ready": ifg, "Blocked": accent, "Suspended": muted,
