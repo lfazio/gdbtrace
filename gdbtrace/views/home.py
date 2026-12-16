@@ -66,14 +66,18 @@ class HomeView(View):
             ("Ouvrir un ELF…", lambda: app.commands.run("file.program"), "secondary-outline", "cpu"),
             (f"Palette de commandes ({key})" if key else "Palette de commandes",
              lambda: app.commands.run("display.palette"), "secondary-outline", "search"))]
-        self.start.bind("<Configure>", lambda _e: self._flow())
+        # refait à chaque changement de largeur, et quand un bouton prend sa taille finale
+        # (style, icône) : sinon la première disposition, calculée trop tôt, reste
+        self._flow_pending = False
+        for w in (self.start, *self.start_buttons):
+            w.bind("<Configure>", lambda _e: self._schedule_flow(), add="+")
         self._flow()
 
         # configurations récentes
         cf = ttk.Labelframe(outer, text="Configurations récentes", padding=6)
         cf.pack(fill="both", expand=True, pady=(0, 8))
         self.configs = self._tree(cf, (("#0", "Nom", 170), ("elf", "ELF", 130),
-                                       ("server", "Serveur", 70), ("date", "Modifiée", 120),
+                                       ("server", "Serveur", 70), ("date", "Modifiée", 140),
                                        ("path", "Chemin", 320)))
         self.configs.bind("<Double-1>", lambda _e: self.open_config())
         self.configs.bind("<Return>", lambda _e: self.open_config())
@@ -87,7 +91,7 @@ class HomeView(View):
         # ELF récents
         ef = ttk.Labelframe(outer, text="ELF récents", padding=6)
         ef.pack(fill="both", expand=True, pady=(0, 8))
-        self.elfs = self._tree(ef, (("#0", "Nom", 170), ("date", "Modifié", 120),
+        self.elfs = self._tree(ef, (("#0", "Nom", 170), ("date", "Modifié", 140),
                                     ("dir", "Dossier", 440)))
         self.elfs.bind("<Double-1>", lambda _e: self.open_elf())
         self.elfs.bind("<Return>", lambda _e: self.open_elf())
@@ -111,8 +115,16 @@ class HomeView(View):
         self.canvas.itemconfigure(self._window, width=event.width)
         self.subtitle.configure(wraplength=max(200, event.width - 40))
 
+    def _schedule_flow(self) -> None:
+        if not self._flow_pending:
+            self._flow_pending = True
+            self.after_idle(self._flow)
+
     def _flow(self) -> None:
         """Boutons de Démarrer sur autant de lignes que la largeur le demande."""
+        self._flow_pending = False
+        if not self.winfo_exists():
+            return
         width = max(self.start.winfo_width(), 1)
         x = y = row_h = 0
         for b in self.start_buttons:
