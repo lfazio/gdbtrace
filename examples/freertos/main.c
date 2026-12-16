@@ -21,6 +21,7 @@
 #include "timers.h"
 
 #include "../common/gdbtrace_rtt.h"
+#include "../common/gdbtrace_task_log.h"
 
 enum { ID_PRODUCER, ID_CONSUMER, ID_WORKER, ID_SLEEPER, ID_HOG, ID_IDLE, N_IDS };
 
@@ -89,31 +90,16 @@ void itm_u32(unsigned port, uint32_t value)
     ITM_PORT32(port) = value;
 }
 
-/* ---- Temps par tâche (GdbTrace, vue Temps des tâches) : à chaque changement de tâche, le
- * noyau appelle traceTASK_SWITCHED_IN() (FreeRTOSConfig.h) avec le compte de ses ticks.
+/* ---- Temps par tâche (GdbTrace, vue Temps des tâches, trace par tâche) : à chaque
+ * changement de tâche, le noyau appelle traceTASK_SWITCHED_IN() (FreeRTOSConfig.h) avec le
+ * compte de ses ticks.
  * - l'adresse du TCB qui prend le processeur part sur le port ITM GDBTRACE_TASK_PORT ; avec
  *   l'horodatage ITM, GdbTrace en tire le temps de chaque tâche ;
- * - sans ITM (Cortex-M0/M0+) ou sans capture SWO : l'horodatage (cycles, d'après SysTick et
- *   le compte des ticks) et le TCB sont aussi écrits dans un anneau en RAM,
- *   `gdbtrace_task_log`, que GdbTrace lit en marche par le canal mémoire.
+ * - l'horodatage (cycles, d'après SysTick et le compte des ticks) et le TCB sont aussi écrits
+ *   dans l'anneau en RAM `gdbtrace_task_log` (../common/gdbtrace_task_log.c), que GdbTrace lit
+ *   en marche par le canal mémoire (sans ITM, ou sans capture SWO), et à l'arrêt pour nommer
+ *   la tâche de chaque partie de la trace d'instructions.
  * Dans les deux cas, GdbTrace relit le nom de la tâche dans son TCB. */
-#define GDBTRACE_TASK_LOG_SIZE   256u           /* entrées (puissance de 2) : 2 Ko */
-#define GDBTRACE_TASK_LOG_MAGIC  0x47544C31u    /* « GTL1 » */
-
-struct gdbtrace_task_entry {
-    uint32_t ts;                    /* cycles du cœur (32 bits, GdbTrace déroule les tours) */
-    uint32_t tcb;
-};
-
-struct gdbtrace_task_log {
-    uint32_t magic;                 /* écrit au premier changement de tâche */
-    uint32_t size;                  /* entrées de l'anneau */
-    volatile uint32_t head;         /* entrées écrites depuis le démarrage */
-    struct gdbtrace_task_entry e[GDBTRACE_TASK_LOG_SIZE];
-};
-
-struct gdbtrace_task_log gdbtrace_task_log;
-
 #if defined(__riscv)
 /* RISC-V : mtime du CLINT (QEMU virt : 10 MHz, configCPU_CLOCK_HZ de ../riscv), mot de poids
  * faible ; les ticks ne servent pas. */
@@ -123,9 +109,7 @@ static uint32_t gdbtrace_cycles(uint32_t ticks)
     (void)ticks;
     return GT_MTIME_LO;
 }
-#define GT_BARRIER()  __asm volatile ("fence" ::: "memory")
 #else
-#define GT_BARRIER()  __asm volatile ("dmb" ::: "memory")
 #define GT_SYST_RVR   (*(volatile uint32_t *)0xE000E014u)
 #define GT_SYST_CVR   (*(volatile uint32_t *)0xE000E018u)
 #define GT_SCB_ICSR   (*(volatile uint32_t *)0xE000ED04u)
@@ -152,19 +136,8 @@ static uint32_t gdbtrace_cycles(uint32_t ticks)
 
 void gdbtrace_task_switched_in(void *tcb, uint32_t ticks)
 {
-    struct gdbtrace_task_log *log = &gdbtrace_task_log;
-    uint32_t head = log->head;
-
     itm_u32(GDBTRACE_TASK_PORT, (uint32_t)tcb);
-    if (log->magic != GDBTRACE_TASK_LOG_MAGIC) {
-        log->size = GDBTRACE_TASK_LOG_SIZE;
-        head = 0u;
-        log->magic = GDBTRACE_TASK_LOG_MAGIC;
-    }
-    log->e[head & (GDBTRACE_TASK_LOG_SIZE - 1u)].ts = gdbtrace_cycles(ticks);
-    log->e[head & (GDBTRACE_TASK_LOG_SIZE - 1u)].tcb = (uint32_t)tcb;
-    GT_BARRIER();                                        /* l'entrée avant l'indice */
-    log->head = head + 1u;
+    gdbtrace_task_log_write((uint32_t)tcb, gdbtrace_cycles(ticks));
 }
 
 static char *u32_to_dec(uint32_t v, char *end)

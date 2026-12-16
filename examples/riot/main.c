@@ -8,11 +8,15 @@
  *   hog      (prio 9) : beaucoup de pile, puis attend hog_lock     -> Mutex (hog_lock)
  *   main     (prio 7) : tient hog_lock, faute à la demande (fault_kind)
  *
- * Chaque changement de thread est journalisé dans `gdbtrace_task_log` (même format que la démo
- * FreeRTOS) : thread_t entrant et horodatage en µs (ztimer_usec), fréquence déclarée par
- * `gdbtrace_task_log_hz`. GdbTrace le lit en marche (vue Temps des tâches).
+ * Chaque changement de thread est journalisé dans `gdbtrace_task_log` (task_log.c, l'écrivain
+ * commun ../common/gdbtrace_task_log.c) : thread_t entrant et horodatage en µs (ztimer_usec),
+ * fréquence déclarée par `gdbtrace_task_log_hz` ; 0 quand plus aucun thread n'est prêt
+ * (sched_arch_idle : temps inactif). GdbTrace le lit en marche (vue Temps des tâches) et à
+ * l'arrêt (trace par tâche).
  */
 #include <stdint.h>
+
+#include "../common/gdbtrace_task_log.h"
 
 #include "msg.h"
 #include "mutex.h"
@@ -43,44 +47,34 @@ static void record_stack(void)
 }
 
 /* ---- journal des changements de thread (vue Temps des tâches, sans ITM sur le M0) */
-#define GDBTRACE_TASK_LOG_SIZE   128u
-#define GDBTRACE_TASK_LOG_MAGIC  0x47544C31u        /* « GTL1 » */
-
-struct gdbtrace_task_entry {
-    uint32_t ts;                                    /* µs (ztimer_usec), 32 bits */
-    uint32_t tcb;                                   /* thread_t entrant */
-};
-
-struct gdbtrace_task_log {
-    uint32_t magic;
-    uint32_t size;
-    volatile uint32_t head;
-    struct gdbtrace_task_entry e[GDBTRACE_TASK_LOG_SIZE];
-};
-
-struct gdbtrace_task_log gdbtrace_task_log;
 /* fréquence des horodatages du journal (sinon GdbTrace prend celle du cœur) ; lue par le
  * crochet pour que l'éditeur de liens la garde (--gc-sections) */
 __attribute__((used)) const volatile uint32_t gdbtrace_task_log_hz = 1000000u;
 
+/* Aucun thread prêt (sched_run va attendre dans sched_arch_idle) : ni le thread retiré, ni
+ * un autre n'est sur la file d'exécution. */
+static int gdbtrace_none_ready(void)
+{
+    for (kernel_pid_t pid = KERNEL_PID_FIRST; pid <= KERNEL_PID_LAST; pid++) {
+        thread_t *t = thread_get(pid);
+        if (t != NULL && thread_is_active(t)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static void gdbtrace_sched_cb(kernel_pid_t active, kernel_pid_t next)
 {
     (void)active;
-    if (next == KERNEL_PID_UNDEF) {
+    (void)gdbtrace_task_log_hz;
+    if (next == KERNEL_PID_UNDEF) {                 /* thread retiré (_unschedule) */
+        if (gdbtrace_none_ready()) {
+            gdbtrace_task_log_write(0u, ztimer_now(ZTIMER_USEC));
+        }
         return;
     }
-    struct gdbtrace_task_log *log = &gdbtrace_task_log;
-    uint32_t head = log->head;
-    if (log->magic != GDBTRACE_TASK_LOG_MAGIC) {
-        (void)gdbtrace_task_log_hz;
-        log->size = GDBTRACE_TASK_LOG_SIZE;
-        head = 0u;
-        log->magic = GDBTRACE_TASK_LOG_MAGIC;
-    }
-    log->e[head & (GDBTRACE_TASK_LOG_SIZE - 1u)].ts = ztimer_now(ZTIMER_USEC);
-    log->e[head & (GDBTRACE_TASK_LOG_SIZE - 1u)].tcb = (uint32_t)thread_get(next);
-    __asm volatile ("dmb" ::: "memory");            /* l'entrée avant l'indice */
-    log->head = head + 1u;
+    gdbtrace_task_log_write((uint32_t)thread_get(next), ztimer_now(ZTIMER_USEC));
 }
 
 /* ---- threads */

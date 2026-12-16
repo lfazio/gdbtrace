@@ -9,11 +9,14 @@
  *   main     (prio 0) : faute à la demande (fault_kind), 50 ms
  *
  * Changements de thread (CONFIG_TRACING_USER) : sys_trace_thread_switched_in_user écrit le
- * thread entrant dans `gdbtrace_task_log` (même format que la démo FreeRTOS), horodaté par
- * k_cycle_get_32 (cycles du SysTick, `gdbtrace_task_log_hz`).
+ * thread entrant dans `gdbtrace_task_log` (l'écrivain commun ../common/gdbtrace_task_log.c,
+ * comme la démo FreeRTOS), horodaté par k_cycle_get_32 (cycles du SysTick,
+ * `gdbtrace_task_log_hz`). Le thread idle de Zephyr y est un thread comme un autre.
  */
 #include <stdint.h>
 #include <zephyr/kernel.h>
+
+#include "../../common/gdbtrace_task_log.h"
 
 #define STACK 1024
 
@@ -36,41 +39,14 @@ static void record_stack(int id)
     }
 }
 
-/* ---- journal des changements de thread (vue Temps des tâches) */
-#define GDBTRACE_TASK_LOG_SIZE   256u
-#define GDBTRACE_TASK_LOG_MAGIC  0x47544C31u        /* « GTL1 » */
-
-struct gdbtrace_task_entry {
-    uint32_t ts;
-    uint32_t tcb;
-};
-
-struct gdbtrace_task_log {
-    uint32_t magic;
-    uint32_t size;
-    volatile uint32_t head;
-    struct gdbtrace_task_entry e[GDBTRACE_TASK_LOG_SIZE];
-};
-
-struct gdbtrace_task_log gdbtrace_task_log;
+/* ---- journal des changements de thread (vue Temps des tâches, trace par tâche) */
 __attribute__((used)) const volatile uint32_t gdbtrace_task_log_hz =
     CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC;
 
 void sys_trace_thread_switched_in_user(void)
 {
-    struct gdbtrace_task_log *log = &gdbtrace_task_log;
-    uint32_t head = log->head;
-
-    if (log->magic != GDBTRACE_TASK_LOG_MAGIC) {
-        (void)gdbtrace_task_log_hz;
-        log->size = GDBTRACE_TASK_LOG_SIZE;
-        head = 0u;
-        log->magic = GDBTRACE_TASK_LOG_MAGIC;
-    }
-    log->e[head & (GDBTRACE_TASK_LOG_SIZE - 1u)].ts = k_cycle_get_32();
-    log->e[head & (GDBTRACE_TASK_LOG_SIZE - 1u)].tcb = (uint32_t)k_current_get();
-    __asm volatile ("dmb" ::: "memory");
-    log->head = head + 1u;
+    (void)gdbtrace_task_log_hz;
+    gdbtrace_task_log_write((uint32_t)k_current_get(), k_cycle_get_32());
 }
 
 void sys_trace_thread_switched_out_user(void) {}

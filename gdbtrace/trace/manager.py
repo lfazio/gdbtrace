@@ -203,15 +203,49 @@ class TraceManager:
         self.task_log = None
         self._task_log_lock = threading.Lock()
         self._task_from_log = False         # la mesure en cours vient du journal en RAM
+        #: suite des changements de tâche lus dans le journal : (numéro d'entrée, bloc de
+        #: contrôle), gardée même pendant une capture SWO (trace par tâche)
+        self.task_switches: collections.deque[tuple[int, int]] = collections.deque(maxlen=65_536)
+        #: fonction du firmware qui écrit le journal (`--task-hook`, sinon TASK_LOG_WRITER) et
+        #: sa plage d'adresses dans l'ELF : chacun de ses appels tracés est un changement
+        self.task_hook: str | None = None
+        self.task_writer: tuple[int, int] | None = None
+        self._segments_cache = None
 
     # ------------------------------------------------------------------ temps des tâches en RAM
     def setup_task_log(self, symbols) -> None:
-        """Anneau `gdbtrace_task_log` du firmware (temps des tâches sans ITM), d'après l'ELF."""
+        """Anneau `gdbtrace_task_log` du firmware (temps des tâches sans ITM) et fonction qui
+        l'écrit (trace par tâche), d'après l'ELF."""
         from .tasktrace import TASK_LOG_HZ_SYMBOL, TASK_LOG_SYMBOL, TaskLogReader
         objects = getattr(symbols, "objects", None) or {}
         obj, hz = objects.get(TASK_LOG_SYMBOL), objects.get(TASK_LOG_HZ_SYMBOL)
         with self._task_log_lock:
+            self._task_symbols = symbols
             self.task_log = TaskLogReader(obj[0], hz[0] if hz else None) if obj else None
+            self.task_switches.clear()
+            self._segments_cache = None
+        self._resolve_task_writer()
+
+    def _resolve_task_writer(self) -> None:
+        from .tasktrace import TASK_LOG_WRITER
+        find = getattr(getattr(self, "_task_symbols", None), "function", None)
+        writer = find(self.task_hook or TASK_LOG_WRITER) if find is not None else None
+        with self._task_log_lock:
+            self.task_writer = (writer.start, writer.start + max(writer.size, 2)) if writer else None
+            self._segments_cache = None
+
+    def set_task_hook(self, name: str | None) -> str:
+        """Fonction du firmware qui écrit le journal des tâches (`--task-hook`) : chacun de
+        ses appels vus dans la trace d'instructions est un changement de tâche. Rend un
+        message (trouvée ou non dans l'ELF)."""
+        self.task_hook = name or None
+        self._resolve_task_writer()
+        from .tasktrace import TASK_LOG_WRITER
+        shown = self.task_hook or TASK_LOG_WRITER
+        if self.task_writer is None:
+            return f"--task-hook : fonction {shown} absente de l'ELF (pas de trace par tâche)"
+        lo, hi = self.task_writer
+        return f"trace par tâche : changements de tâche aux appels de {shown} ({lo:#x}-{hi:#x})"
 
     def task_clock_hz(self, cpu_hz: int | None) -> int | None:
         """Fréquence des horodatages du temps des tâches : celle que déclare le firmware pour son
@@ -238,16 +272,25 @@ class TraceManager:
         return self.task_log is not None and self.source is None
 
     def poll_task_log(self, read) -> int:
-        """Nouvelles entrées du journal en RAM versées au temps des tâches (cible en marche par
-        le canal live, à l'arrêt par gdb). Rend leur nombre."""
+        """Nouvelles entrées du journal en RAM (cible en marche par le canal live, à l'arrêt
+        par gdb) : gardées pour la trace par tâche (`task_switches`), et versées au temps des
+        tâches sauf pendant une capture SWO (c'est alors l'ITM). Rend le nombre d'entrées
+        versées au temps des tâches."""
         with self._task_log_lock:
             log = self.task_log
-            if log is None or self.source is not None:
+            if log is None:
                 return 0
             entries = log.poll(read)
+            feed = self.source is None
             if log.restarted:
-                self.tasktrace.reset()
-            self.tasktrace.feed(entries)
+                self.task_switches.clear()
+                if feed:
+                    self.tasktrace.reset()
+            first = log.first_seq
+            self.task_switches.extend((first + i, tcb) for i, (_ts, tcb) in enumerate(entries))
+            if not feed:
+                return 0
+            self.tasktrace.feed(entries, first)
             self._task_from_log = self._task_from_log or bool(entries)
             return len(entries)
 

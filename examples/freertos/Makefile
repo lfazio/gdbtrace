@@ -9,7 +9,7 @@ LIBC    = $(if $(filter /%,$(shell $(CC) -print-file-name=nano.specs)), \
             --specs=nano.specs --specs=nosys.specs, --specs=picolibc.specs)
 LDFLAGS = -nostartfiles $(LIBC) -T ../firmware/link.ld -Wl,--gc-sections
 
-SRCS = startup.c main.c ../common/gdbtrace_rtt.c \
+SRCS = startup.c main.c ../common/gdbtrace_rtt.c ../common/gdbtrace_task_log.c \
        $(K)/tasks.c $(K)/queue.c $(K)/list.c $(K)/timers.c \
        $(K)/portable/GCC/ARM_CM3/port.c $(K)/portable/MemMang/heap_4.c
 
@@ -18,7 +18,7 @@ SRCS = startup.c main.c ../common/gdbtrace_rtt.c \
 # (../common/gdbtrace_fpu.c : s16-s31 vivants d'un blocage à l'autre, contexte FPU sauvé).
 M4F_CFLAGS = -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard -g3 -O0 -ffreestanding \
           -Wall -DGDBTRACE_FPU_TASK -I. -I$(K)/include -I../nucleo-f746/FreeRTOS-port
-M4F_SRCS = startup.c main.c ../common/gdbtrace_rtt.c ../common/gdbtrace_fpu.c \
+M4F_SRCS = startup.c main.c ../common/gdbtrace_rtt.c ../common/gdbtrace_task_log.c ../common/gdbtrace_fpu.c \
        $(K)/tasks.c $(K)/queue.c $(K)/list.c $(K)/timers.c \
        ../nucleo-f746/FreeRTOS-port/port.c $(K)/portable/MemMang/heap_4.c
 

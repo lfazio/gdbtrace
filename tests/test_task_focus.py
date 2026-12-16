@@ -263,7 +263,8 @@ def test_go_task_and_steps_of_a_suspended_task(rtos_session):
     api.follow_task("consumer", quiet=True)
     del events[:]
     rec = api.over()
-    assert (s.frame().func, s.frame().line) == ("consumer_task", 213)
+    assert (s.frame().func, s.frame().line) == (
+        "consumer_task", source_line("consumed += cmd.arg;", "../freertos/main.c"))
     assert _current(api) == "consumer" and rec["what"] == "Next" and rec["task"] == "consumer"
     assert events == ["running", "stopped"]          # une seule reprise vue de l'extérieur
     assert "« consumer » est suspendue, Go jusqu'à sa reprise dans consumer_task" in said[-1]

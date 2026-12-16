@@ -9,7 +9,7 @@ K       = ../freertos/FreeRTOS-Kernel
 P       = $(K)/portable/GCC/RISC-V
 RTOS_FLAGS = $(FLAGS) -DGDBTRACE_FREERTOS -I. -I$(K)/include -I$(P) \
              -I$(P)/chip_specific_extensions/RISCV_MTIME_CLINT_no_extensions
-RTOS_SRC = start.S ../freertos/main.c ../common/gdbtrace_rtt.c \
+RTOS_SRC = start.S ../freertos/main.c ../common/gdbtrace_rtt.c ../common/gdbtrace_task_log.c \
            $(K)/tasks.c $(K)/queue.c $(K)/list.c $(K)/timers.c \
            $(P)/port.c $(P)/portASM.S $(K)/portable/MemMang/heap_4.c
 

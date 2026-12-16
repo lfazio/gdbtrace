@@ -13,6 +13,8 @@ USEMODULE += ztimer_no_periph_rtt
 # détenteur des mutex (mutex_t.owner), montré par GdbTrace
 USEMODULE += core_mutex_priority_inheritance
 CFLAGS += -O1 -g3 -fno-inline-functions-called-once
+# journal des changements de thread (task_log.c) : 128 entrées, 1 Ko de RAM
+CFLAGS += -DGDBTRACE_TASK_LOG_SIZE=128u
 include $(RIOTBASE)/Makefile.include
 
 # ELF à un nom fixe : riot.elf pour la carte par défaut (tests/test_riot.py), riot-<carte>.elf

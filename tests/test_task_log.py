@@ -110,6 +110,38 @@ def test_sink_from_the_log():
     assert sink.timestamps and sink.switches == 4 and sink.exception_cycles == 0
 
 
+def test_switches_kept_with_their_numbers_even_during_an_swo_capture():
+    """Trace par tâche : chaque entrée lue garde son numéro dans le journal (anneau dépassé :
+    les plus vieilles manquent, la numérotation reste juste) ; pendant une capture SWO, le
+    temps des tâches vient de l'ITM mais la suite des changements est gardée."""
+    from gdbtrace.trace.manager import TraceManager
+    ring, tm = Ring(), TraceManager()
+    tm.task_log = TaskLogReader(BASE)
+    for i in range(3):
+        ring.write(10 * i, 0x100 + i)
+    assert tm.poll_task_log(ring.read) == 3
+    assert list(tm.task_switches) == [(0, 0x100), (1, 0x101), (2, 0x102)]
+    assert [sl.seq for sl in tm.tasktrace.slices] == [0, 1] and tm.tasktrace._cur.seq == 2
+    tm.source = object()                             # capture SWO : l'ITM fait foi
+    for i in range(3, 3 + SIZE + 2):                 # anneau dépassé de deux entrées
+        ring.write(10 * i, 0x100 + i)
+    assert tm.poll_task_log(ring.read) == 0           # rien versé au temps des tâches
+    seqs = [q for q, _ in tm.task_switches]
+    assert seqs[:3] == [0, 1, 2] and seqs[3] == 5 and seqs[-1] == 3 + SIZE + 1
+    assert all(tcb == 0x100 + q for q, tcb in tm.task_switches)
+    ring.head = 0                                    # cible redémarrée : la suite repart
+    ring.write(0, 0x200)
+    tm.poll_task_log(ring.read)
+    assert list(tm.task_switches) == [(0, 0x200)]
+
+
+def test_idle_entries_are_named():
+    sink = TaskTraceSink()
+    sink.namer = lambda tcb: {0x100: "worker"}.get(tcb)
+    sink.feed([(0, 0x100), (50, 0), (80, 0x100)])
+    assert {r.name: r.gross for r in sink.rows()} == {"worker": 50, "(inactif)": 30}
+
+
 def run_demo(elf, machine, script, tmp_path):
     import subprocess
     import sys

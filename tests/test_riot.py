@@ -278,6 +278,8 @@ gdbtrace.go(); time.sleep(0.6); gdbtrace.halt(); gdbtrace.wait()
 rows = gdbtrace.task_times(unit="us")
 names = {t.name for t in rows}
 assert {"worker", "producer", "consumer"} <= names, names
+idle = [t for t in rows if t.name == "(inactif)"]   # journalisé à part (sched_arch_idle), plus compté
+assert idle and idle[0].tcb == 0 and idle[0].gross > 0, rows   # au thread sortant
 assert gdbtrace.trace.task_log.hz == 1000000
 span = gdbtrace.trace.tasktrace.span
 assert sum(t.gross for t in rows) <= span + 1

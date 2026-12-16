@@ -11,12 +11,15 @@
  * Piles prises dans stack_pool (tx_byte_allocate), remplies de 0xEF (marque de pile).
  *
  * Changements de thread (TX_ENABLE_EXECUTION_CHANGE_NOTIFY) : _tx_execution_thread_enter écrit
- * le thread entrant sur le port ITM 31 et dans `gdbtrace_task_log` (même format que la démo
- * FreeRTOS), horodaté en cycles (SysTick et ticks), `gdbtrace_task_log_hz` = CPU_HZ.
+ * le thread entrant sur le port ITM 31 et dans `gdbtrace_task_log` (../common/gdbtrace_task_log.c,
+ * comme la démo FreeRTOS), horodaté en cycles (SysTick et ticks), `gdbtrace_task_log_hz` =
+ * CPU_HZ ; _tx_execution_thread_exit y écrit 0 quand l'ordonnanceur n'a plus de thread à lancer
+ * (attente dans PendSV : temps inactif, pas celui du thread sortant).
  */
 #include <stdint.h>
 
 #include "tx_api.h"
+#include "../common/gdbtrace_task_log.h"
 
 #ifndef CPU_HZ
 #define CPU_HZ        25000000u                     /* nucleo-f446 : 16 MHz (HSI), Makefile */
@@ -51,23 +54,7 @@ static void itm_u32(unsigned port, uint32_t value)
     ITM_PORT32(port) = value;
 }
 
-/* ---- journal des changements de thread (vue Temps des tâches) */
-#define GDBTRACE_TASK_LOG_SIZE   256u
-#define GDBTRACE_TASK_LOG_MAGIC  0x47544C31u        /* « GTL1 » */
-
-struct gdbtrace_task_entry {
-    uint32_t ts;
-    uint32_t tcb;
-};
-
-struct gdbtrace_task_log {
-    uint32_t magic;
-    uint32_t size;
-    volatile uint32_t head;
-    struct gdbtrace_task_entry e[GDBTRACE_TASK_LOG_SIZE];
-};
-
-struct gdbtrace_task_log gdbtrace_task_log;
+/* ---- journal des changements de thread (vue Temps des tâches, trace par tâche) */
 __attribute__((used)) const volatile uint32_t gdbtrace_task_log_hz = CPU_HZ;
 
 #define SYST_CSR   (*(volatile uint32_t *)0xE000E010u)
@@ -79,6 +66,7 @@ __attribute__((used)) const volatile uint32_t gdbtrace_task_log_hz = CPU_HZ;
 
 extern volatile ULONG _tx_timer_system_clock;
 extern TX_THREAD *_tx_thread_current_ptr;
+extern TX_THREAD *_tx_thread_execute_ptr;
 
 /* Cycles depuis le démarrage : ticks × période de SysTick + ce que le compteur a déjà fait du
  * tick en cours (comme la démo FreeRTOS). Appelée interruptions masquées (PendSV). */
@@ -97,24 +85,23 @@ static uint32_t gdbtrace_cycles(void)
 
 void _tx_execution_thread_enter(void)
 {
-    struct gdbtrace_task_log *log = &gdbtrace_task_log;
     uint32_t tcb = (uint32_t)_tx_thread_current_ptr;
-    uint32_t head = log->head;
 
+    (void)gdbtrace_task_log_hz;
     itm_u32(GDBTRACE_TASK_PORT, tcb);
-    if (log->magic != GDBTRACE_TASK_LOG_MAGIC) {
-        (void)gdbtrace_task_log_hz;
-        log->size = GDBTRACE_TASK_LOG_SIZE;
-        head = 0u;
-        log->magic = GDBTRACE_TASK_LOG_MAGIC;
-    }
-    log->e[head & (GDBTRACE_TASK_LOG_SIZE - 1u)].ts = gdbtrace_cycles();
-    log->e[head & (GDBTRACE_TASK_LOG_SIZE - 1u)].tcb = tcb;
-    __asm volatile ("dmb" ::: "memory");
-    log->head = head + 1u;
+    gdbtrace_task_log_write(tcb, gdbtrace_cycles());
 }
 
-void _tx_execution_thread_exit(void) {}
+/* Début de PendSV : le thread courant s'arrête. Sans thread à lancer ensuite, PendSV attend
+ * (__tx_ts_wait) : le cœur est inactif jusqu'au _tx_execution_thread_enter suivant. */
+void _tx_execution_thread_exit(void)
+{
+    if (_tx_thread_current_ptr != TX_NULL && _tx_thread_execute_ptr == TX_NULL) {
+        itm_u32(GDBTRACE_TASK_PORT, 0u);
+        gdbtrace_task_log_write(0u, gdbtrace_cycles());
+    }
+}
+
 void _tx_execution_isr_enter(void) {}
 void _tx_execution_isr_exit(void) {}
 void _tx_execution_initialize(void) {}

@@ -166,6 +166,8 @@ def setup_terminal(args, term, session, target, live, symbols, log=print) -> Non
 def setup_trace(args, trace, session, target, log=print) -> None:
     """Options de trace, après la connexion (cible arrêtée) : programmation de la cible puis
     démarrage des captures. Commun au mode --batch (`log` = print) et au GUI (console)."""
+    if getattr(args, "task_hook", None):     # écrivain du journal des tâches (trace par tâche)
+        log(trace.set_task_hook(args.task_hook))
     if getattr(args, "trace_record", None):  # avant le démarrage des captures
         trace.set_record(args.trace_record, getattr(session, "elf", None))
         log(f"capture enregistrée dans {args.trace_record} (index : {args.trace_record}.idx)")
@@ -535,6 +537,10 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--snoop", action="append", default=[], metavar="EXPR[@MS]",
                    help="variable échantillonnée par le canal mémoire, sans trace (défaut toutes les "
                         "10 ms) ; vue Variables tracées ; répétable")
+    t.add_argument("--task-hook", metavar="FONCTION",
+                   help="trace par tâche : fonction du firmware qui écrit une entrée du journal "
+                        "gdbtrace_task_log par changement de tâche (défaut : gdbtrace_task_log_write, "
+                        "examples/common/gdbtrace_task_log.c)")
     tm = p.add_argument_group("terminal (vue Terminal)")
     tm.add_argument("--semihosting", action="store_true",
                     help="semihosting du programme (BKPT 0xAB) servi par QEMU ou OpenOCD, dans la vue Terminal")

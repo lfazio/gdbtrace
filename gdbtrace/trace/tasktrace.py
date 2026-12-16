@@ -28,6 +28,13 @@ from .itm import ExceptionTrace, Instrumentation, LocalTimestamp, Packet
 
 TASK_PORT = 31
 TASK_LOG_SYMBOL = "gdbtrace_task_log"
+#: fonction du firmware qui écrit une entrée du journal (examples/common/gdbtrace_task_log.c) :
+#: chaque appel vu dans la trace d'instructions est un changement de tâche (trace par tâche)
+TASK_LOG_WRITER = "gdbtrace_task_log_write"
+#: bloc de contrôle 0 dans le journal : aucune tâche, le cœur attend (RIOT sans thread idle,
+#: ordonnanceur de ThreadX en attente)
+IDLE_TCB = 0
+IDLE_NAME = "(inactif)"
 TASK_LOG_MAGIC = 0x47544C31          # « GTL1 »
 #: fréquence des horodatages du journal, déclarée par le firmware (sinon celle du cœur)
 TASK_LOG_HZ_SYMBOL = "gdbtrace_task_log_hz"
@@ -40,6 +47,9 @@ class TaskSlice:
     start: int          # cycles (horodatage ITM)
     end: int
     isr: int = 0        # cycles passés en exception pendant la tranche
+    #: numéro de l'entrée du journal en RAM qui l'ouvre (trace par tâche : sa place dans la
+    #: trace d'instructions), None : changement venu de l'ITM
+    seq: int | None = None
 
 
 @dataclass
@@ -110,16 +120,17 @@ class TaskTraceSink:
                 elif isinstance(p, ExceptionTrace) and p.number:
                     self._exception(p)
 
-    def feed(self, entries: list[tuple[int, int]]) -> None:
-        """Changements de tâche venus du journal en RAM : (horodatage en cycles, TCB)."""
+    def feed(self, entries: list[tuple[int, int]], first_seq: int | None = None) -> None:
+        """Changements de tâche venus du journal en RAM : (horodatage en cycles, TCB) ;
+        `first_seq` : numéro de la première entrée dans le journal."""
         if not entries:
             return
         with self._lock:
             self.timestamps = True
-            for ts, tcb in entries:
-                self._switch(tcb, ts)
+            for i, (ts, tcb) in enumerate(entries):
+                self._switch(tcb, ts, None if first_seq is None else first_seq + i)
 
-    def _switch(self, tcb: int, ts: int) -> None:
+    def _switch(self, tcb: int, ts: int, seq: int | None = None) -> None:
         if self._first is None:
             self._first = ts
         self._last = max(self._last, ts)
@@ -134,7 +145,7 @@ class TaskTraceSink:
             a.durations.add(dur, self.switches)
             self.slices.append(cur)
         self._acc.setdefault(tcb, _Acc()).activations += 1
-        self._cur = TaskSlice(tcb, ts, ts)
+        self._cur = TaskSlice(tcb, ts, ts, seq=seq)
         self.switches += 1
         self.generation += 1
 
@@ -155,7 +166,10 @@ class TaskTraceSink:
 
     # ------------------------------------------------------------------ résultats
     def name(self, tcb: int) -> str:
-        """Nom de la tâche (relu dans son TCB une seule fois), sinon l'adresse du TCB."""
+        """Nom de la tâche (relu dans son TCB une seule fois), sinon l'adresse du TCB ; le
+        bloc 0 du journal est le temps inactif."""
+        if tcb == IDLE_TCB:
+            return IDLE_NAME
         if tcb not in self.names and self.namer is not None:
             try:
                 n = self.namer(tcb)
@@ -211,7 +225,8 @@ class TaskTraceSink:
         with self._lock:
             out = list(self.slices)
             if self._cur is not None and self._last > self._cur.start:
-                out.append(TaskSlice(self._cur.tcb, self._cur.start, self._last, self._cur.isr))
+                out.append(TaskSlice(self._cur.tcb, self._cur.start, self._last, self._cur.isr,
+                                     self._cur.seq))
         return out[-n:] if n else out
 
 
@@ -231,6 +246,8 @@ class TaskLogReader:
         self.lost = 0
         self.read_entries = 0
         self.restarted = False
+        #: numéro (dans le journal) de la première entrée rendue par le dernier `poll`
+        self.first_seq = 0
         self._last: int | None = None
         self._epoch = 0
 
@@ -254,6 +271,7 @@ class TaskLogReader:
         again = int.from_bytes(read(self.addr + 8, 4), "little")
         valid = max(start, again - size)          # écrasées pendant la lecture : perdues
         self.lost += valid - start
+        self.first_seq = valid
         raw = raw[8 * (valid - start):]           # en octets : 8 par entrée
         out = []
         for i in range(0, len(raw), 8):

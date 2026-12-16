@@ -12,7 +12,7 @@ LIBC    = $(if $(filter /%,$(shell $(CC) -print-file-name=nano.specs)), \
             --specs=nano.specs --specs=nosys.specs, --specs=picolibc.specs)
 LDFLAGS = -nostartfiles $(LIBC) -T ../firmware/link.ld -Wl,--gc-sections
 
-SRCS = startup.c main.c $(wildcard $(T)/common/src/tx_*.c) $(wildcard $(P)/src/*.S)
+SRCS = startup.c main.c ../common/gdbtrace_task_log.c $(wildcard $(T)/common/src/tx_*.c) $(wildcard $(P)/src/*.S)
 
 # threadx-m4f.elf : la même démo sur un Cortex-M4F (QEMU mps2-an386). Le port cortex_m3/gnu
 # sauve s16-s31 quand le compilateur a la FPU (__ARM_FP : même code que cortex_m4/gnu) ; plus
