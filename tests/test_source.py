@@ -290,3 +290,113 @@ def test_definition_and_navigation(app, elf):
     assert "introuvable" in app.status.get()
     app.nav_back()
     assert v.cursor_line == target
+
+
+# ====================================================================== valeur au survol
+def test_expression_at():
+    from gdbtrace.gui.hover import expression_at, register_at, safe_expression
+    text = "    s->value = a.b[2].c + t[i].x - sizeof(x); /* n */"
+    at = text.index
+    assert expression_at(text, at("value") + 2) == "s->value"
+    assert expression_at(text, at("s->")) == "s"
+    assert expression_at(text, at(".c") + 1) == "a.b[2].c"
+    assert expression_at(text, at("b[")) == "a.b"
+    assert expression_at(text, at("[i]") + 1) == "i"               # dans un indice : le nom seul
+    assert expression_at(text, at("t[i].x") + 5) == "t[i].x"
+    assert expression_at(text, at("sizeof")) == ""                 # mot-clé
+    assert expression_at(text, at("2]")) == "" and expression_at(text, at("=")) == ""
+    assert expression_at(text, len(text)) == ""
+    assert expression_at("f(x[g(1)])", 2) == "x"                   # jamais d'appel dans un indice
+    assert safe_expression("sensors[1].value * 2") and safe_expression("a == b")
+    for bad in ("counter++", "x = 3", "fib(3)", "a; b", "--n", ""):
+        assert not safe_expression(bad), bad
+    ins = "ldr r3, [sp, #4]  ; ip fp"
+    assert register_at(ins, ins.index("r3")) == "$r3"
+    assert register_at(ins, ins.index("sp") + 1) == "$sp"
+    assert register_at(ins, ins.index("ip")) == "$r12" and register_at(ins, ins.index("fp")) == "$r11"
+    assert register_at(ins, ins.index("#4") + 1) == ""
+    assert register_at("lw a0, 8(s1)", 3, riscv=True) == "$a0"
+    assert register_at("lw a0, 8(s1)", 9, riscv=True) == "$s1"
+    assert register_at("ldr r3, [ip]", 9, riscv=True) == ""
+
+
+def wait_tip(app, ctrl, timeout=10.0):
+    assert pump_until(app, lambda: ctrl.tip.text, timeout), "pas d'infobulle"
+    return ctrl.tip.text, ctrl.tip.detail
+
+
+@needs_display
+def test_hover_values(elf, tmp_path):
+    """Survol : globale et locale cible arrêtée (gdb, dans un fil), registre dans le
+    Désassemblage ; globale en marche par le canal mémoire (disposition apprise à l'arrêt) ;
+    rien sur un commentaire ; une réponse arrivée après un mouvement est écartée."""
+    from test_gui import close_app, connected_app
+
+    from gdbtrace.views.code import GUTTER, DisasmView
+    app = connected_app(elf, tmp_path)
+    try:
+        app._setup_live(app.session.target)
+        v = app.source_view()
+        main_c = app.find_source("main.c")
+        fib = line_of(MAIN_C, "uint32_t t = a + b;")
+        app.toggle_breakpoint_at(file=main_c, line=fib)
+        app.go()
+        assert pump_until(app, lambda: app.current_frame is not None
+                          and app.current_frame.func == "fib" and app.session.state == "stopped")
+        v.show_file(main_c)
+        app.root.update()
+        h = v.hover
+
+        def index(line, needle, k=0):
+            return f"{line}.{GUTTER + v.lines[line - 1].index(needle) + k}"
+        cnt = line_of(MAIN_C, "counter++;")
+        assert h.hover_at(index(cnt, "counter", 2)) == "counter"
+        text, detail = wait_tip(app, h)
+        n = int(app.session.evaluate("counter"))
+        assert text == f"counter = {n}" and detail == "volatile uint32_t"
+        h.cancel()
+        assert h.hover_at(index(fib, "a + b")) == "a"
+        text, _ = wait_tip(app, h)
+        assert text == f"a = {app.session.evaluate('a')}"
+        h.cancel()
+        # commentaire, mot-clé : rien
+        com = line_of(MAIN_C, "/* incrémenté par SysTick")
+        assert h.hover_at(index(com, "SysTick")) == ""
+        assert h.hover_at(index(fib, "uint32_t")) == ""               # un type : pas de valeur
+        # jeton : une réponse arrivée après un mouvement n'est pas montrée
+        h.hover_at(index(cnt, "counter"))
+        h.cancel()
+        pump_until(app, lambda: False, 0.5)
+        assert h.tip.win is None
+        # registre dans le Désassemblage
+        dis = app.views.show(DisasmView, "code")
+        dis.refresh()
+        app.root.update()
+        row = next(r for r, a in sorted(dis.line_addr.items())
+                   if " r" in dis.text.get(f"{r}.{dis.line_col[r]}", f"{r}.end"))
+        line = dis.text.get(f"{row}.0", f"{row}.end")
+        col = line.index(" r", dis.line_col[row]) + 1
+        expr = dis.hover.hover_at(f"{row}.{col}")
+        assert expr.startswith("$r")
+        text, _ = wait_tip(app, dis.hover)
+        val = int(app.session.evaluate(expr))
+        assert text.startswith(f"{expr[1:]} = {val:#010x}")
+        dis.hover.cancel()
+        # en marche : la globale apprise à l'arrêt, lue par QMP
+        for bp in list(app.cached_breakpoints):
+            app.toggle_breakpoint_at(file=main_c, line=bp.line)
+        app.go()
+        assert pump_until(app, lambda: app.session.state == "running")
+        v = app.source_view()
+        assert v.hover.hover_at(index(cnt, "counter")) == "counter"
+        text, detail = wait_tip(app, v.hover)
+        assert text.startswith("counter = ") and text.split(" = ")[1].isdigit()
+        assert detail == "en direct"
+        v.hover.cancel()
+        assert v.hover.hover_at(index(fib, "a + b")) == "a"           # locale : rien en marche
+        pump_until(app, lambda: False, 0.3)
+        assert v.hover.tip.win is None
+        app.halt()
+        assert pump_until(app, lambda: app.session.state == "stopped")
+    finally:
+        close_app(app)

@@ -6,7 +6,7 @@ import re
 import tkinter as tk
 from tkinter import ttk
 
-from ..gui import highlight, theme
+from ..gui import highlight, hover, theme
 from ..gui.view_base import View
 
 BP_MARK = "●"
@@ -132,7 +132,28 @@ class SourceView(View):
         #: dernier point cliqué (ligne, colonne dans le texte du fichier) : mot de F12, du menu
         self.click: tuple[int, int] | None = None
         self.pc_line: tuple[str, int] | None = None
+        self.hover = hover.HoverController(self, self.text, self._hover_expr)
         self._populate_files()
+
+    #: pas de valeur au survol d'un commentaire, d'une chaîne, d'un mot-clé, d'un type, d'un nombre
+    NO_HOVER = ("syn_comment", "syn_string", "syn_keyword", "syn_type", "syn_number", "syn_preproc")
+
+    def _hover_expr(self, index: str) -> str:
+        """Expression survolée : la sélection sous le pointeur (si elle ne change rien), sinon
+        le nom et sa chaîne de membres (`hover.expression_at`)."""
+        ln, col = (int(x) for x in index.split("."))
+        if col < GUTTER or not 0 < ln <= len(self.lines):
+            return ""
+        t = self.text
+        if any(tag in self.NO_HOVER for tag in t.tag_names(index)):
+            return ""
+        try:
+            if t.compare("sel.first", "<=", index) and t.compare(index, "<", "sel.last"):
+                sel = t.get("sel.first", "sel.last").strip()
+                return sel if hover.safe_expression(sel) else ""
+        except tk.TclError:
+            pass
+        return hover.expression_at(self.lines[ln - 1], col - GUTTER)
 
     def _file_chosen(self) -> None:
         path = self.file_var.get()
@@ -413,6 +434,7 @@ class SourceView(View):
         self._decorate()
 
     def on_running(self) -> None:
+        self.hover.cancel()
         self.pc_line = None
         self._decorate()
 
@@ -488,9 +510,28 @@ class DisasmView(View):
         self.text.bind("<Double-1>", self._toggle_bp)
         self.line_addr: dict[int, int] = {}
         self.line_src: dict[int, tuple[str, int]] = {}     # ligne de texte -> (fichier, ligne C)
+        self.line_col: dict[int, int] = {}       # ligne de texte -> colonne de l'instruction / du C
         self.window: tuple[int, int] | None = None
         self._center: int | None = None
         self._pc: int | None = None
+        self.hover = hover.HoverController(self, self.text, self._hover_expr)
+
+    def _hover_expr(self, index: str) -> str:
+        """Registre survolé dans une instruction (cible arrêtée), expression C dans une ligne de
+        source intercalée."""
+        ln, col = (int(x) for x in index.split("."))
+        start = self.line_col.get(ln)
+        if start is None or col < start:
+            return ""
+        text = self.text.get(f"{ln}.0", f"{ln}.end")
+        if ln in self.line_addr:
+            if not self.stopped:
+                return ""
+            first = text.find(" ", start)              # après le mnémonique
+            if first < 0 or col <= first:
+                return ""
+            return hover.register_at(text, col, riscv=bool(getattr(self.app, "riscv", False)))
+        return hover.expression_at(text[start:], col - start)
 
     def _toggle_mixed(self) -> None:
         self.window = None
@@ -524,6 +565,7 @@ class DisasmView(View):
             t.delete("1.0", "end")
             self.line_addr.clear()
             self.line_src.clear()
+            self.line_col.clear()
             last_func = None
             last_src: tuple[str, int] | None = None
             n = 1
@@ -542,14 +584,18 @@ class DisasmView(View):
                         src = source_lines(le.file)
                         for ln in range(first, le.line + 1):
                             text = src[ln - 1].rstrip() if 0 < ln <= len(src) else ""
-                            t.insert("end", f"  {os.path.basename(le.file)}:{ln:<5}", "srcno")
+                            prefix = f"  {os.path.basename(le.file)}:{ln:<5}"
+                            t.insert("end", prefix, "srcno")
                             t.insert("end", f" {text}\n", "src")
                             self.line_src[n] = (le.file, ln)
+                            self.line_col[n] = len(prefix) + 1
                             n += 1
                         last_src = (le.file, le.line)
                 t.insert("end", "  ", "gutter")
-                t.insert("end", f"{ins['address']:08x}  {ins.get('opcodes', ''):<12} {ins['inst'].replace(chr(9), ' ')}\n")
+                head = f"{ins['address']:08x}  {ins.get('opcodes', ''):<12} "
+                t.insert("end", f"{head}{ins['inst'].replace(chr(9), ' ')}\n")
                 self.line_addr[n] = ins["address"]
+                self.line_col[n] = 2 + len(head)
                 n += 1
             t.configure(state="disabled")
             self.window = (start, end)
@@ -616,6 +662,7 @@ class DisasmView(View):
             self._decorate(fr.pc)
 
     def on_running(self) -> None:
+        self.hover.cancel()
         self._decorate(None)
 
     def _toggle_bp(self, event) -> str:
