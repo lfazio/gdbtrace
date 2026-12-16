@@ -228,3 +228,136 @@ def test_recent_dirs_in_layout(tmp_path, files):
         assert places["Dossier courant"] == os.getcwd()
     finally:
         close_app(b)
+
+
+# ====================================================================== registre de commandes
+def press(app, seq):
+    """Touche générée vers la fenêtre principale (le focus d'abord : sinon Tk l'ignore)."""
+    app.root.focus_force()
+    app.root.update()
+    app.root.event_generate(seq)
+    app.root.update()
+
+
+def record(app, *ids):
+    """Remplace les commandes `ids` par un enregistreur ; rend la liste des appels."""
+    calls = []
+    for i in ids:
+        app.commands.get(i).fn = lambda i=i: calls.append(i)
+    return calls
+
+
+class FakeEvent:
+    def __init__(self, keysym, state=0):
+        self.keysym, self.state = keysym, state
+
+
+def test_shortcut_notation():
+    from gdbtrace.gui import commands as c
+    assert c.normalize("ctrl+shift+p") == "Ctrl+Maj+P" and c.normalize("maj+f11") == "Maj+F11"
+    assert c.normalize("Ctrl++") == "Ctrl++" and c.normalize("") == ""
+    assert c.to_tk("Ctrl+O") == ["<Control-o>", "<Control-O>"]
+    assert c.to_tk("Ctrl+Maj+P") == ["<Control-Shift-P>"]
+    assert c.to_tk("Maj+F11") == ["<Shift-KeyPress-F11>"] and c.to_tk("Alt+Suppr") == ["<Alt-KeyPress-Delete>"]
+    assert c.from_event(FakeEvent("P", 0x5)) == "Ctrl+Maj+P"
+    assert c.from_event(FakeEvent("o", 0x4 | 0x10)) == "Ctrl+O"       # Verr. Num ignoré
+    assert c.from_event(FakeEvent("F11", 0x1)) == "Maj+F11"
+    assert c.from_event(FakeEvent("Control_L", 0x4)) is None
+    for bad in ("P", "Maj+P", "Suppr", "Hyper+P", "Ctrl+é", "F99", "Ctrl+"):
+        with pytest.raises(c.ShortcutError):
+            c.check(bad)
+    assert c.check("F6") == "F6" and c.check("alt+g") == "Alt+G"
+
+
+def test_fuzzy_order():
+    from gdbtrace.gui.commands import fuzzy
+    assert fuzzy("xyz", "Vue : Registres") is None
+    assert fuzzy("regis", "Vue : Registres") > fuzzy("regis", "Programmer un ELF (registre)")
+    assert fuzzy("evaluer", "Évaluer") is not None                    # sans accents
+    assert fuzzy("vr", "Vue : Registres") > fuzzy("vr", "Arrêt sur faute (vérifier)")   # débuts de mot
+    assert fuzzy("go", "Go") > fuzzy("go", "Go (tous les cœurs)")       # le plus court
+
+
+def test_command_registry(app):
+    """Menus et barre d'outils construits depuis le registre : chaque entrée porte le raccourci
+    de sa commande ; les raccourcis d'avant le registre marchent ; une case à cocher change
+    d'état par le clavier ; un raccourci changé suit dans le menu, la liaison et l'infobulle."""
+    from gdbtrace.gui import theme
+    cmds = app.commands
+    items = cmds.accelerators()
+    assert {i for i, _l, _a in items} >= {"file.program", "run.go", "config.save", "view.memory.float"}
+    for id, _label, accel in items:
+        assert accel == cmds.key(id), id
+    expected = {"run.go": "F5", "run.halt": "F8", "run.step": "F11", "run.over": "F10",
+                "run.out": "Maj+F11", "run.stepi": "F7", "file.program": "Ctrl+O",
+                "file.reprogram": "Ctrl+R", "config.save": "Ctrl+S"}
+    assert {i: cmds.key(i) for i in expected} == expected
+    calls = record(app, *expected)
+    for seq in ("<KeyPress-F5>", "<KeyPress-F8>", "<KeyPress-F11>", "<KeyPress-F10>",
+                "<Shift-KeyPress-F11>", "<KeyPress-F7>", "<Control-o>", "<Control-r>", "<Control-s>"):
+        press(app, seq)
+    assert calls == list(expected)
+    app.buttons["Break"].invoke()
+    assert calls[-1] == "run.halt" and cmds.recent[0] == "run.halt"
+    # case à cocher : le clavier (ou la palette) change la variable avant la commande
+    before = app.verify_var.get()
+    cmds.run("file.verify")
+    assert app.verify_var.get() is not before and app.verify_program == app.verify_var.get()
+    # raccourci changé : menu, liaison, infobulle ; pris par une autre commande : refusé
+    cmds.set_key("run.go", "F6")
+    assert ("run.go", "Go", "F6") in cmds.accelerators()
+    press(app, "<KeyPress-F5>")
+    press(app, "<KeyPress-F6>")
+    assert calls[-1] == "run.go" and calls.count("run.go") == 2
+    if theme.AVAILABLE:
+        assert app.buttons["Go"].tip.text == "Go (F6)"
+    from gdbtrace.gui.commands import ShortcutError
+    with pytest.raises(ShortcutError, match="Break"):
+        cmds.set_key("run.reset", "F8")
+    cmds.set_key("run.reset", "F8", steal=True)
+    assert cmds.key("run.halt") == "" and cmds.overrides() == {"run.go": "F6", "run.reset": "F8",
+                                                               "run.halt": ""}
+    cmds.reset()
+    assert cmds.overrides() == {} and cmds.key("run.go") == "F5"
+    # vue montrée par sa commande (ouverte à sa place si elle était fermée)
+    app.views.forget(next(v for v in app.views.views if v.kind == "registers"))
+    assert not any(v.kind == "registers" for v in app.views.views)
+    cmds.run("view.registers")
+    view = next(v for v in app.views.views if v.kind == "registers")
+    assert app.views.where(view) == "data"
+    assert not app.errors
+
+
+def test_shortcuts_saved_in_layout(tmp_path):
+    """Raccourcis modifiés et commandes récentes gardés dans le layout (écarts seulement),
+    relus par l'App suivante ; un raccourci illisible est ignoré et dit."""
+    import json
+    from gdbtrace.gui.app import App
+    layout = tmp_path / "layout.json"
+    a = App(layout_file=str(layout))
+    try:
+        a.commands.set_key("run.go", "F6")
+        a.commands.set_key("run.halt", "")
+        record(a, "run.reset")
+        a.commands.run("run.reset")
+        a.save_layout()
+    finally:
+        close_app(a)
+    data = json.loads(layout.read_text())
+    assert data["raccourcis"] == {"run.go": "F6", "run.halt": ""}
+    assert data["commandes_recentes"][0] == "run.reset"
+    data["raccourcis"]["run.step"] = "Q"                 # refusé : caractère seul
+    data["raccourcis"]["pas.une.commande"] = "F9"        # ignoré sans bruit
+    layout.write_text(json.dumps(data))
+    b = App(layout_file=str(layout))
+    try:
+        assert b.commands.key("run.go") == "F6" and b.commands.key("run.halt") == ""
+        assert b.commands.key("run.step") == "F11" and b.commands.recent[0] == "run.reset"
+        calls = record(b, "run.go")
+        press(b, "<KeyPress-F5>")
+        press(b, "<KeyPress-F6>")
+        assert calls == ["run.go"]
+        text = "".join(v.out.get("1.0", "end") for v in b.console_views)
+        assert "raccourci de run.step ignoré" in text
+    finally:
+        close_app(b)

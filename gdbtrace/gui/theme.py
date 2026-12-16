@@ -258,12 +258,21 @@ def button(master, text: str = "", command=None, *, kind: str | None = None,
             if icon_only:
                 kw["icon_only"] = True
         b = tb.Button(master, text=text, command=command, **kw)
-        if tip:
-            tooltip(b, tip)
+        b.tip = tooltip(b, tip) if tip else None
     else:
         label = f"{glyph} {text}".strip() if not icon_only or not glyph else glyph
         b = ttk.Button(master, text=label or text, command=command, **kw)
+        b.tip = None
     return b
+
+
+def set_tip(w, text: str) -> None:
+    """Change l'info-bulle d'un bouton fait par `button` (sans effet sans ttkbootstrap)."""
+    tip = getattr(w, "tip", None)
+    if tip is not None:
+        tip.text = text
+    elif AVAILABLE:
+        w.tip = tooltip(w, text)
 
 
 def set_icon(w, icon: str) -> None:

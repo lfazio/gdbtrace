@@ -21,6 +21,7 @@ from ..core.symbols import SymbolTable
 from ..core.target import TargetServer
 from ..trace.manager import TraceManager
 from . import dialogs, filedialog, theme
+from .commands import Commands
 from .event_pump import EventPump
 from .view_base import View, ViewManager
 
@@ -179,85 +180,132 @@ class App:
         self._pending_output: list[tuple[str, str]] = []
 
         self.views = ViewManager(self)
+        #: commandes de l'IHM : menus, barre d'outils, raccourcis, palette (gui/commands.py)
+        self.commands = Commands(safe=self.safe)
+        self._register_commands()
         self._build_menu()
         self._build_toolbar()
+        self.commands.on_keys_changed = self._update_tips
         self._build_status()  # avant le corps : pack réserve d'abord la barre du bas
         self._build_body()
-        self._bind_keys()
+        self.commands.bind(self.root)
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self.restore_layout()
         self.update_status()
 
     # ================================================================== construction
-    def _build_menu(self) -> None:
-        mb = theme.Menu(self.root)
-        m = theme.Menu(mb, tearoff=False)
-        m.add_command(label="Programmer un ELF…", command=self._ask_program, accelerator="Ctrl+O")
-        m.add_command(label="Reprogrammer l'ELF courant", command=self.reprogram, accelerator="Ctrl+R")
-        self.recent_menu = theme.Menu(m, tearoff=False, postcommand=self._fill_recent_menu)
-        m.add_cascade(label="ELF récents", menu=self.recent_menu)
-        self.verify_var = tk.BooleanVar(value=True)
-        self.fault_catch_var = tk.BooleanVar(value=False)      # Run › Arrêt sur faute
-        m.add_checkbutton(label="Vérifier après programmation", variable=self.verify_var,
-                          command=lambda: setattr(self, "verify_program", self.verify_var.get()))
-        m.add_separator()
-        m.add_command(label="Exécuter un script…", command=self._ask_script)
-        m.add_command(label="Charger un SVD…", command=self._ask_svd)
-        m.add_command(label="Ajouter des symboles…", command=self._ask_add_symbols)
-        m.add_separator()
-        m.add_command(label="Enregistrer le layout", command=self.save_layout)
-        m.add_command(label="Déconnecter", command=self.disconnect)
-        m.add_command(label="Quitter", command=self.quit)
-        mb.add_cascade(label="Fichier", menu=m)
-
-        c = theme.Menu(mb, tearoff=False)
-        c.add_command(label="Nouvelle…", command=self.new_config)
-        c.add_command(label="Ouvrir…", command=self._ask_open_config)
-        self.recent_config_menu = theme.Menu(c, tearoff=False, postcommand=self._fill_recent_configs)
-        c.add_cascade(label="Récentes", menu=self.recent_config_menu)
-        c.add_command(label="Modifier…", command=self.edit_config)
-        c.add_separator()
-        c.add_command(label="Enregistrer", command=self.save_config, accelerator="Ctrl+S")
-        c.add_command(label="Enregistrer sous…", command=lambda: self.save_config(ask=True))
-        c.add_separator()
-        c.add_command(label="Connecter", command=self.connect_config)
-        c.add_command(label="Fermer", command=self.close_config)
-        mb.add_cascade(label="Configuration", menu=c)
-
-        r = theme.Menu(mb, tearoff=False)
-        for label, fn, key in [("Go", self.go, "F5"), ("Break", self.halt, "F8"),
-                               ("Step", self.step, "F11"), ("Step Over", self.over, "F10"),
-                               ("Step Out (Go.Return)", self.out, "Shift+F11"),
-                               ("Step instruction", self.stepi, "F7"), ("Reset", self.reset, "")]:
-            r.add_command(label=label, command=fn, accelerator=key)
-        r.add_command(label="Go (tous les cœurs)", command=self.go_all)
-        r.add_command(label="Break (tous les cœurs)", command=self.halt_all)
-        r.add_separator()
-        r.add_command(label="Go.Till (jusqu'à une condition)…", command=self._ask_go_till)
-        r.add_command(label="Step.Till / Step.Change…", command=self._ask_step_loop)
-        r.add_separator()
-        r.add_checkbutton(label="Arrêt sur faute", variable=self.fault_catch_var,
-                          command=self.toggle_fault_catch)
-        r.add_command(label="Remettre le chrono à zéro", command=self.reset_chrono)
-        mb.add_cascade(label="Run", menu=r)
-
-        t = theme.Menu(mb, tearoff=False)
-        t.add_command(label="ETM par SWO…", command=self._ask_etm_swo)
-        t.add_command(label="ETM par l'ETR (RAM, STM32N6)", command=lambda: self.start_etm_etr())
-        t.add_command(label="Filtre de trace ETM…", command=self._ask_etm_filter)
-        t.add_command(label="Arrêter la capture", command=lambda: self.trace.stop())
-        mb.add_cascade(label="Trace", menu=t)
-
-        v = theme.Menu(mb, tearoff=False)
-        for kind, cls in view_classes().items():
-            v.add_command(label=f"{cls.title} (nouvelle fenêtre)",
-                          command=lambda c=cls: self.views.open(c, None))
-        mb.add_cascade(label="Vues", menu=v)
-
-        a = theme.Menu(mb, tearoff=False)
+    def _register_commands(self) -> None:
+        """Commandes de l'IHM (gui/commands.py) : menus, barre d'outils, raccourcis, palette."""
+        add = self.commands.add
+        self.verify_var = tk.BooleanVar(self.root, value=True)
+        self.fault_catch_var = tk.BooleanVar(self.root, value=False)      # Run › Arrêt sur faute
         family, dark = theme.current()
         self.theme_family_var = tk.StringVar(self.root, value=family)
         self.theme_dark_var = tk.BooleanVar(self.root, value=dark)
+        f = "Fichier"
+        add("file.program", "Programmer un ELF…", self._ask_program, f, "Ctrl+O")
+        add("file.reprogram", "Reprogrammer l'ELF courant", self.reprogram, f, "Ctrl+R")
+        add("file.verify", "Vérifier après programmation",
+            lambda: setattr(self, "verify_program", self.verify_var.get()), f, variable=self.verify_var)
+        add("file.script", "Exécuter un script…", self._ask_script, f)
+        add("file.svd", "Charger un SVD…", self._ask_svd, f)
+        add("file.symbols", "Ajouter des symboles…", self._ask_add_symbols, f)
+        add("file.save_layout", "Enregistrer le layout", self.save_layout, f)
+        add("file.disconnect", "Déconnecter", self.disconnect, f)
+        add("file.quit", "Quitter", self.quit, f)
+        c = "Configuration"
+        add("config.new", "Nouvelle configuration…", self.new_config, c)
+        add("config.open", "Ouvrir une configuration…", self._ask_open_config, c)
+        add("config.edit", "Modifier la configuration…", self.edit_config, c)
+        add("config.save", "Enregistrer la configuration", self.save_config, c, "Ctrl+S")
+        add("config.save_as", "Enregistrer la configuration sous…", lambda: self.save_config(ask=True), c)
+        add("config.connect", "Connecter la configuration", self.connect_config, c)
+        add("config.close", "Fermer la configuration", self.close_config, c)
+        r = "Run"
+        add("run.go", "Go", self.go, r, "F5")
+        add("run.halt", "Break", self.halt, r, "F8")
+        add("run.step", "Step", self.step, r, "F11")
+        add("run.over", "Step Over", self.over, r, "F10")
+        add("run.out", "Step Out (Go.Return)", self.out, r, "Maj+F11")
+        add("run.stepi", "Step instruction", self.stepi, r, "F7")
+        add("run.reset", "Reset", self.reset, r)
+        add("run.go_all", "Go (tous les cœurs)", self.go_all, r)
+        add("run.halt_all", "Break (tous les cœurs)", self.halt_all, r)
+        add("run.go_till", "Go.Till (jusqu'à une condition)…", self._ask_go_till, r)
+        add("run.step_loop", "Step.Till / Step.Change…", self._ask_step_loop, r)
+        add("run.fault_catch", "Arrêt sur faute", self.toggle_fault_catch, r, variable=self.fault_catch_var)
+        add("run.chrono_reset", "Remettre le chrono à zéro", self.reset_chrono, r)
+        t = "Trace"
+        add("trace.etm_swo", "ETM par SWO…", self._ask_etm_swo, t)
+        add("trace.etm_etr", "ETM par l'ETR (RAM, STM32N6)", lambda: self.start_etm_etr(), t)
+        add("trace.filter", "Filtre de trace ETM…", self._ask_etm_filter, t)
+        add("trace.stop", "Arrêter la capture", lambda: self.trace.stop(), t)
+        for kind, cls in view_classes().items():
+            add(f"view.{kind}", f"Vue : {cls.title}", lambda k=kind: self.show_view(k), "Vues")
+            add(f"view.{kind}.float", f"{cls.title} (nouvelle fenêtre)",
+                lambda c=cls: self.views.open(c, None), "Vues")
+        a = "Affichage"
+        if theme.families():
+            add("display.dark", "Sombre", lambda: self.set_theme(None, self.theme_dark_var.get()), a,
+                variable=self.theme_dark_var)
+            for fam in theme.families():
+                add(f"display.theme.{fam}", f"Thème : {fam}",
+                    lambda fam=fam: self.set_theme(fam, None), a)
+
+    def _build_menu(self) -> None:
+        item = self.commands.menu_item
+        mb = theme.Menu(self.root)
+        m = theme.Menu(mb, tearoff=False)
+        item(m, "file.program")
+        item(m, "file.reprogram")
+        self.recent_menu = theme.Menu(m, tearoff=False, postcommand=self._fill_recent_menu)
+        m.add_cascade(label="ELF récents", menu=self.recent_menu)
+        item(m, "file.verify")
+        m.add_separator()
+        for id in ("file.script", "file.svd", "file.symbols"):
+            item(m, id)
+        m.add_separator()
+        for id in ("file.save_layout", "file.disconnect", "file.quit"):
+            item(m, id)
+        mb.add_cascade(label="Fichier", menu=m)
+
+        c = theme.Menu(mb, tearoff=False)
+        item(c, "config.new", "Nouvelle…")
+        item(c, "config.open", "Ouvrir…")
+        self.recent_config_menu = theme.Menu(c, tearoff=False, postcommand=self._fill_recent_configs)
+        c.add_cascade(label="Récentes", menu=self.recent_config_menu)
+        item(c, "config.edit", "Modifier…")
+        c.add_separator()
+        item(c, "config.save", "Enregistrer")
+        item(c, "config.save_as", "Enregistrer sous…")
+        c.add_separator()
+        item(c, "config.connect", "Connecter")
+        item(c, "config.close", "Fermer")
+        mb.add_cascade(label="Configuration", menu=c)
+
+        r = theme.Menu(mb, tearoff=False)
+        for id in ("run.go", "run.halt", "run.step", "run.over", "run.out", "run.stepi",
+                   "run.reset", "run.go_all", "run.halt_all"):
+            item(r, id)
+        r.add_separator()
+        item(r, "run.go_till")
+        item(r, "run.step_loop")
+        r.add_separator()
+        item(r, "run.fault_catch")
+        item(r, "run.chrono_reset")
+        mb.add_cascade(label="Run", menu=r)
+
+        t = theme.Menu(mb, tearoff=False)
+        for id in ("trace.etm_swo", "trace.etm_etr", "trace.filter", "trace.stop"):
+            item(t, id)
+        mb.add_cascade(label="Trace", menu=t)
+
+        v = theme.Menu(mb, tearoff=False)
+        for kind in view_classes():
+            item(v, f"view.{kind}.float")
+        mb.add_cascade(label="Vues", menu=v)
+
+        a = theme.Menu(mb, tearoff=False)
         fams = theme.families()
         if fams:
             th = theme.Menu(a, tearoff=False)
@@ -265,34 +313,31 @@ class App:
                 th.add_radiobutton(label=fam, value=fam, variable=self.theme_family_var,
                                    command=lambda: self.set_theme(self.theme_family_var.get(), None))
             a.add_cascade(label="Thème", menu=th)
-            a.add_checkbutton(label="Sombre", variable=self.theme_dark_var,
-                              command=lambda: self.set_theme(None, self.theme_dark_var.get()))
+            item(a, "display.dark")
         else:
             a.add_command(label="Thèmes : installer ttkbootstrap", state="disabled")
         mb.add_cascade(label="Affichage", menu=a)
         self.root.configure(menu=mb)
 
-    #: barre d'outils : (nom, glyphe du repli, icône, bootstyle, raccourci)
-    TOOLBAR = (("Go", "▶", "play-fill", "success", "F5"),
-               ("Break", "■", "pause-fill", "danger", "F8"),
-               ("Step", "↓", "arrow-down", "secondary-outline", "F11"),
-               ("Over", "→", "arrow-90deg-down", "secondary-outline", "F10"),
-               ("Out", "↑", "arrow-up", "secondary-outline", "Maj+F11"),
-               ("Asm", "⇣", "chevron-double-down", "secondary-outline", "F7"),
-               ("Reset", "⟲", "arrow-counterclockwise", "secondary-outline", None))
+    #: barre d'outils : (nom, commande, glyphe du repli, icône, bootstyle)
+    TOOLBAR = (("Go", "run.go", "▶", "play-fill", "success"),
+               ("Break", "run.halt", "■", "pause-fill", "danger"),
+               ("Step", "run.step", "↓", "arrow-down", "secondary-outline"),
+               ("Over", "run.over", "→", "arrow-90deg-down", "secondary-outline"),
+               ("Out", "run.out", "↑", "arrow-up", "secondary-outline"),
+               ("Asm", "run.stepi", "⇣", "chevron-double-down", "secondary-outline"),
+               ("Reset", "run.reset", "⟲", "arrow-counterclockwise", "secondary-outline"))
 
     def _build_toolbar(self) -> None:
         bar = ttk.Frame(self.root, padding=(4, 3))
         bar.pack(side="top", fill="x")
-        actions = {"Go": self.go, "Break": self.halt, "Step": self.step, "Over": self.over,
-                   "Out": self.out, "Asm": self.stepi, "Reset": self.reset}
         self.buttons: dict[str, ttk.Button] = {}
-        for name, glyph, icon, kind, key in self.TOOLBAR:
-            b = theme.button(bar, name, actions[name], kind=kind, icon=icon, glyph=glyph,
-                             tip=f"{name} ({key})" if key else name,
-                             **({} if theme.AVAILABLE else {"width": 9}))
+        for name, id, glyph, icon, kind in self.TOOLBAR:
+            b = theme.button(bar, name, lambda i=id: self.commands.run(i), kind=kind, icon=icon,
+                             glyph=glyph, tip=name, **({} if theme.AVAILABLE else {"width": 9}))
             b.pack(side="left", padx=2)
             self.buttons[name] = b
+        self._update_tips()
         # bascule clair / sombre (lune en clair, soleil en sombre)
         self.theme_button = None
         if theme.AVAILABLE:
@@ -301,6 +346,18 @@ class App:
                                              icon="sun-fill" if self.palette.dark else "moon-fill",
                                              icon_only=True, tip="Thème clair / sombre")
             self.theme_button.pack(side="right")
+
+    def _update_tips(self) -> None:
+        """Infobulles de la barre d'outils : nom et raccourci courant (« Go (F5) »)."""
+        for name, id, *_rest in self.TOOLBAR:
+            key = self.commands.key(id)
+            theme.set_tip(self.buttons[name], f"{name} ({key})" if key else name)
+
+    def show_view(self, kind: str):
+        """Montre la vue `kind` (ouverte à sa place par défaut si elle ne l'est pas)."""
+        cls = view_classes()[kind]
+        where = next((e["where"] for e in DEFAULT_LAYOUT if e["kind"] == kind), "bottom")
+        return self.views.show(cls, where)
 
     def _build_body(self) -> None:
         outer = ttk.PanedWindow(self.root, orient="vertical")
@@ -345,13 +402,6 @@ class App:
         self.chrono_label.pack(side="right", padx=6)
         self.task_label.pack(side="left", padx=(6, 0))
         ttk.Label(bar, textvariable=self.status).pack(side="left", padx=6)
-
-    def _bind_keys(self) -> None:
-        keys = {"<F5>": self.go, "<F8>": self.halt, "<F11>": self.step, "<F10>": self.over,
-                "<Shift-F11>": self.out, "<F7>": self.stepi, "<Control-o>": self._ask_program,
-                "<Control-r>": self.reprogram, "<Control-s>": self.save_config}
-        for k, fn in keys.items():
-            self.root.bind_all(k, lambda _e, f=fn: (f(), "break")[1])
 
     # ================================================================== session
     def attach(self, session: Session) -> None:
@@ -1551,6 +1601,7 @@ class App:
     # ================================================================== layout
     def restore_layout(self) -> None:
         layout = DEFAULT_LAYOUT
+        problems: list[str] = []
         if self.layout_file and os.path.exists(self.layout_file):
             try:
                 with open(self.layout_file, encoding="utf-8") as fh:
@@ -1560,6 +1611,9 @@ class App:
                 self.recent_configs = [p for p in data.get("recent_configs", []) if isinstance(p, str)]
                 filedialog.RECENT_DIRS[:] = [p for p in data.get("dossiers_recents", [])
                                              if isinstance(p, str)][:filedialog.MAX_RECENT]
+                problems = self.commands.load(data.get("raccourcis"))
+                self.commands.recent = [i for i in data.get("commandes_recentes", [])
+                                        if isinstance(i, str) and i in self.commands]
                 # vues apparues depuis la sauvegarde : ajoutées à leur place par défaut
                 known = set(data.get("known_kinds", [e.get("kind") for e in layout]))
                 layout += [e for e in DEFAULT_LAYOUT if e["kind"] not in known]
@@ -1575,6 +1629,8 @@ class App:
         for nb in self.views.notebooks.values():
             if nb.tabs():
                 nb.select(0)
+        for problem in problems:                 # dans la console, maintenant ouverte
+            self.write_console(problem + "\n", "err")
 
     def save_layout(self) -> None:
         if not self.layout_file:
@@ -1584,7 +1640,9 @@ class App:
         data = {"geometry": self.root.geometry(), "views": self.views.layout(),
                 "known_kinds": sorted(set(view_classes()) - self.os_hidden),
                 "recent_elfs": self.recent_elfs, "recent_configs": self.recent_configs,
-                "dossiers_recents": list(filedialog.RECENT_DIRS)}
+                "dossiers_recents": list(filedialog.RECENT_DIRS),
+                "raccourcis": self.commands.overrides(),
+                "commandes_recentes": self.commands.recent}
         if theme.AVAILABLE:
             family, dark = theme.current()
             data["theme"] = {"famille": family, "sombre": dark}
