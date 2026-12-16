@@ -570,3 +570,116 @@ def test_find_line_in_trace(elf, tmp_path):
         assert "passage(s)" in app.status.get()
     finally:
         close_app(app)
+
+
+# ====================================================================== marge : exécutions, profil
+def test_profile_line_shares(elf):
+    from gdbtrace.core.symbols import SymbolTable
+    from gdbtrace.trace.profile import Profile
+    syms = SymbolTable(elf)
+    body = line_of(MAIN_C, "uint32_t t = a + b;")
+    ret = line_of(MAIN_C, "    return a;")
+    main_c = next(f for f in syms.source_files() if f.endswith("main.c"))
+    p = Profile(syms)
+    for _ in range(3):
+        p.add(syms.addresses_for_line(main_c, body)[0])
+    p.add(syms.addresses_for_line(main_c, ret)[0])
+    p.add(None)                                                  # sommeil : compté dans le total
+    assert p.line_shares(main_c) == {body: 60.0, ret: 20.0}
+    assert p.line_shares("/ailleurs/main.c") == {body: 60.0, ret: 20.0}   # nom de base
+    assert Profile(syms).line_shares(main_c) == {}
+
+
+def test_heat_and_notes():
+    from gdbtrace.views.code import count_note, heat_level, share_note
+    assert [heat_level(v, 10_000) for v in (0, 1, 10, 100, 10_000)] == [0, 1, 1, 2, 3]
+    assert count_note(1234) == "   ◂ 1 234×" and share_note(12.5) == "   ◂ 12,5 %"
+
+
+def run_traced(app, func):
+    """Go jusqu'à `func`, puis la trace de cette exécution décodée. QEMU chargé : le pas qui
+    enjambe le breakpoint revient parfois sans avoir avancé (limite connue) : trois essais."""
+    etm = app.trace.etm
+    for _ in range(3):
+        n = etm.stats["instructions"]
+        app.go()
+        stop_in(app, func)
+        if pump_until(app, lambda: etm.stats["instructions"] > n and not app.trace.etm_busy, 5.0):
+            return
+    raise AssertionError(f"pas de nouvelle trace : {etm.stats}")
+
+
+@needs_display
+def test_margin_executions_and_profile(elf, tmp_path):
+    """Marge « Exécutions » (ETM simulé) : compte de la ligne = plus grand nombre de passages
+    d'une de ses instructions dans la trace, chaleur, note ; Désassemblage : compte par
+    instruction ; « Profil » : part des échantillons ; « Couverture » suit la case de la vue
+    Couverture ; « Rien » retire tout ; mémorisée dans l'état de la vue."""
+    from test_gui import close_app, connected_app
+
+    from gdbtrace.trace.etm.qemu_log import Step
+    from gdbtrace.views.code import GUTTER, HEAT_TAGS, DisasmView
+    from gdbtrace.views.coverage import CoverageView
+    from gdbtrace.views.profile import ProfileView
+    app = connected_app(elf, tmp_path, etm_sim=True)
+    try:
+        s = app.session
+        s.break_("animate")
+        etm = app.trace.etm
+        for _ in range(3):                                      # trois tours de la boucle
+            run_traced(app, "animate")
+        v = app.source_view()
+        main_c = app.find_source("main.c")
+        v.show_file(main_c)
+        body = line_of(MAIN_C, "uint32_t t = a + b;")
+        addrs = set(app._line_addresses(main_c, body))
+        seen: dict[int, int] = {}
+        for ev in etm.last(etm.history.maxlen):
+            if isinstance(ev, Step) and ev.addr in addrs:
+                seen[ev.addr] = seen.get(ev.addr, 0) + 1
+        want = max(seen.values())
+        assert want >= 3                                           # fib(1) + fib(2) + fib(3)…
+
+        app.set_source_margin("Exécutions")
+        assert v.margin_var.get() == "Exécutions" and not app.coverage_in_source
+        assert v.margin_values[body] == want
+        line = v.text.get(f"{body}.0", f"{body}.end")
+        assert line.endswith(f"◂ {want}×") and line[GUTTER:].startswith(v.lines[body - 1])
+        assert set(v.text.tag_names(f"{body}.3")) & set(HEAT_TAGS)
+        v.set_cursor(body)
+        assert v.copy_selection_or_line() == v.lines[body - 1]     # sans la note
+        hottest = max(v.margin_values, key=v.margin_values.get)
+        assert "heat3" in v.text.tag_names(f"{hottest}.3")
+        # Désassemblage : compte de chaque instruction
+        a0 = min(addrs)
+        app.errors = []
+        app.report_error = app.errors.append
+        app.show_disassembly(a0)
+        dis = app.views.find(DisasmView)
+        assert not app.errors, app.errors
+        row = dis.cursor_row
+        assert dis.text.get(f"{row}.0", f"{row}.end").endswith(f"◂ {seen.get(a0, 0)}×") or not seen.get(a0)
+        assert dis.text.tag_ranges("note")
+        # Couverture : la case de la vue Couverture suit, et inversement
+        cv = app.views.show(CoverageView)
+        app.set_source_margin("Couverture")
+        assert cv.annotate_var.get() and app.coverage_in_source and not v.text.tag_ranges("note")
+        cv.annotate_var.set(False)
+        cv._toggle_annotate()
+        assert app.source_margin == "Rien" and v.margin_var.get() == "Rien"
+        # Profil : échantillons du PC de la vue Profil
+        pv = app.views.show(ProfileView)
+        pv.profile.symbols = app.symbols                        # comme au démarrage du profil
+        for _ in range(3):
+            pv.profile.add(a0)
+        pv.profile.add(app.symbols.function("main").start)
+        app.set_source_margin("Profil")
+        assert v.margin_values[body] == 75.0
+        assert v.text.get(f"{body}.0", f"{body}.end").endswith("◂ 75,0 %")
+        # Rien : plus de note ; état mémorisé
+        assert v.get_state()["margin"] == "Profil"
+        app.set_source_margin("Rien")
+        assert not v.text.tag_ranges("note") and not dis.text.tag_ranges("note")
+        assert not any(v.text.tag_ranges(t) for t in HEAT_TAGS)
+    finally:
+        close_app(app)

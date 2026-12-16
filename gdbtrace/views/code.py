@@ -1,6 +1,7 @@
 """List.Mix / List.Asm : vues source et désassemblage, breakpoints par double-clic."""
 from __future__ import annotations
 
+import math
 import os
 import re
 import tkinter as tk
@@ -93,10 +94,52 @@ class _CodeText(theme.Text):
         self.tag_configure("covmark_ok", foreground=p.cov_ok_ink, font=bold)
         self.tag_configure("covmark_partiel", foreground=p.cov_partial_ink, font=bold)
         self.tag_configure("covmark_jamais", foreground=p.cov_never_ink, font=bold)
+        # marge « Exécutions » / « Profil » : trois niveaux de chaleur, note de fin de ligne
+        for k, bg in enumerate(p.heat, 1):
+            self.tag_configure(f"heat{k}", background=bg, foreground=p.on(bg))
+        self.tag_configure("note", foreground=p.note)
         # recherche (Ctrl+F) : toutes les occurrences, et l'occurrence choisie encadrée
         self.tag_configure("hit", background=p.hit, foreground=p.on(p.hit))
         self.tag_configure("hit_current", background=p.hit, foreground=p.on(p.hit),
                            relief="solid", borderwidth=1, underline=True)
+
+
+HEAT_TAGS = ("heat1", "heat2", "heat3")
+
+
+def heat_level(value: float, top: float) -> int:
+    """Niveau de chaleur (1 à 3) d'un compte rapporté au plus grand, en échelle logarithmique
+    (une boucle de 10 000 tours ne doit pas écraser les lignes passées 10 fois)."""
+    if value <= 0 or top <= 0:
+        return 0
+    k = math.log1p(value) / math.log1p(top)
+    return 1 if k < 0.5 else 2 if k < 0.85 else 3
+
+
+def count_note(n: int) -> str:
+    """`◂ 1 234×` (espace fine insécable entre les milliers)."""
+    return f"   ◂ {n:,}×".replace(",", "\u202f")
+
+
+def share_note(pct: float) -> str:
+    """`◂ 12,5 %`."""
+    return f"   ◂ {pct:.1f} %".replace(".", ",")
+
+
+def _put_notes(text: tk.Text, notes: list[tuple[int, str]]) -> None:
+    """Notes de fin de ligne (tag `note`) : un seul appel Tcl pour toutes (chaque appel Tk
+    attend le GIL des fils de trace)."""
+    if notes:
+        w = str(text)
+        text.tk.eval("\n".join(f"{w} insert {ln}.end {{{note}}} note" for ln, note in notes))
+
+
+def _drop_notes(text: tk.Text) -> None:
+    """Retire les notes de fin de ligne (du bas vers le haut : les index restent justes)."""
+    r = text.tag_ranges("note")
+    if r:
+        w = str(text)
+        text.tk.eval("\n".join(f"{w} delete {r[i]} {r[i + 1]}" for i in range(len(r) - 2, -1, -2)))
 
 
 def _menu_state(ok: bool) -> str:
@@ -187,14 +230,21 @@ class _CodeMenu:
         try:
             text = t.get("sel.first", "sel.last")
         except tk.TclError:
-            row = self._cursor_row()
-            text = t.get(f"{row}.0", f"{row}.end")[self._text_col(row):]
+            text = self._line_text(self._cursor_row())
         t.clipboard_clear()
         t.clipboard_append(text)
         return text
 
     def _cursor_row(self) -> int:
         return getattr(self, "cursor_line", None) or getattr(self, "cursor_row", None) or 1
+
+    def _line_text(self, row: int) -> str:
+        """Texte de la ligne `row`, sans la marge ni la note de fin de ligne."""
+        line = self.text.get(f"{row}.0", f"{row}.end")[self._text_col(row):]
+        r = self.text.tag_nextrange("note", f"{row}.0", f"{row}.end")
+        if r:
+            line = line[:len(line) - len(self.text.get(*r))]
+        return line
 
 
 class SourceView(_CodeMenu, View):
@@ -216,6 +266,13 @@ class SourceView(_CodeMenu, View):
         self.files.bind("<<ComboboxSelected>>", lambda _e: self._file_chosen())
         self.follow = tk.BooleanVar(value=True)
         ttk.Checkbutton(bar, text="Suivre PC", variable=self.follow).pack(side="left", padx=6)
+        ttk.Label(bar, text="Marge :").pack(side="left", padx=(8, 2))
+        self.margin_var = tk.StringVar(value=app.source_margin)
+        self.margin = ttk.Combobox(bar, textvariable=self.margin_var, state="readonly", width=11,
+                                   values=app.MARGINS)
+        self.margin.pack(side="left", pady=1)
+        self.margin.bind("<<ComboboxSelected>>",
+                         lambda _e: self.app.set_source_margin(self.margin_var.get()))
         self._build_findbar()
         self.text = _CodeText(self, self.mono)
         sb = ttk.Scrollbar(self, orient="vertical", command=self.text.yview)
@@ -287,6 +344,9 @@ class SourceView(_CodeMenu, View):
 
     def _text_col(self, row: int) -> int:
         return GUTTER
+
+    def _line_text(self, row: int) -> str:
+        return self.lines[row - 1] if 0 < row <= len(self.lines) else ""
 
     def _other_view_entry(self, m, loc: dict, stopped: bool) -> None:
         m.add_command(label="Désassemblage de la ligne", state=_menu_state(stopped),
@@ -518,8 +578,48 @@ class SourceView(_CodeMenu, View):
         if self.pc_line and self.pc_line[0] == self.current_file:
             n = self.pc_line[1]
             t.tag_add("current", f"{n}.0", f"{n + 1}.0")
-        self._decorate_coverage()
+        self._decorate_margin()
         t.configure(state="disabled")
+
+    def _decorate_margin(self) -> None:
+        """Marge (`app.source_margin`) : couverture, exécutions par ligne (trace
+        d'instructions) ou part du profil, en note de fin de ligne et en chaleur de la marge."""
+        t = self.text
+        _drop_notes(t)
+        for tag in HEAT_TAGS:
+            t.tag_remove(tag, "1.0", "end")
+        self.margin_values: dict[int, float] = {}
+        self._decorate_coverage()
+        mode = self.app.source_margin
+        if mode not in ("Exécutions", "Profil") or not self.current_file or not self.lines:
+            return
+        if mode == "Exécutions":
+            etm = self.app.trace.shown_etm
+            if etm is None:
+                return
+            key = (self.current_file, id(etm.cov), etm.cov.generation)
+            if getattr(self, "_hits_key", None) != key:
+                self._hits_cache = etm.cov.line_hits(self.current_file)
+                self._hits_key = key
+            values: dict[int, float] = dict(self._hits_cache)
+            note = count_note
+        else:
+            prof = self.app.profile_data()
+            values = prof.line_shares(self.current_file) if prof is not None else {}
+            note = share_note
+        last = len(self.lines)
+        values = {ln: v for ln, v in values.items() if 0 < ln <= last and v > 0}
+        self.margin_values = values
+        if not values:
+            return
+        top = max(values.values())
+        spans: dict[str, list[str]] = {tag: [] for tag in HEAT_TAGS}
+        for ln, v in values.items():
+            spans[HEAT_TAGS[heat_level(v, top) - 1]] += [f"{ln}.1", f"{ln}.{GUTTER - 1}"]
+        for tag, idx in spans.items():
+            if idx:
+                t.tag_add(tag, *idx)
+        _put_notes(t, sorted((ln, note(v)) for ln, v in values.items()))
 
     def _decorate_coverage(self) -> None:
         """Marge : couverture de chaque ligne (✔ ok, ½ partiel, ✘ jamais), d'après la trace ETM
@@ -588,10 +688,13 @@ class SourceView(_CodeMenu, View):
         self.text.apply_palette(p)
 
     def get_state(self) -> dict:
-        return {"file": self.current_file, "follow": self.follow.get()}
+        return {"file": self.current_file, "follow": self.follow.get(), "margin": self.app.source_margin}
 
     def set_state(self, state: dict) -> None:
         self.follow.set(state.get("follow", True))
+        if state.get("margin") in self.app.MARGINS:
+            self.app.source_margin = state["margin"]
+            self.margin_var.set(state["margin"])
         if state.get("file"):
             self.show_file(state["file"])
 
@@ -836,7 +939,13 @@ class DisasmView(_CodeMenu, View):
             t.delete(ranges[i], ranges[i + 1])
         for tag in COV_TAG.values():
             t.tag_remove(tag, "1.0", "end")
+        _drop_notes(t)
+        for tag in HEAT_TAGS:
+            t.tag_remove(tag, "1.0", "end")
         etm = self.app.trace.shown_etm
+        if self.app.source_margin == "Exécutions" and etm is not None:
+            self._decorate_hits(etm.cov)
+            return
         if not getattr(self.app, "coverage_in_source", False) or etm is None:
             return
         cov = etm.cov
@@ -855,6 +964,32 @@ class DisasmView(_CodeMenu, View):
             st = files[file].get(ln)
             if st:
                 t.tag_add(COV_TAG[st], f"{row}.0", f"{row}.end")
+
+    def _decorate_hits(self, cov) -> None:
+        """Marge « Exécutions » : compte de chaque instruction (E + N) en fin de ligne, chaleur
+        sur l'adresse ; lignes C intercalées : le compte de la ligne."""
+        counts = {row: cov.instr_hits(addr) for row, addr in self.line_addr.items()}
+        counts = {row: n for row, n in counts.items() if n}
+        files: dict[str, dict[int, int]] = {}
+        src: dict[int, int] = {}
+        for row, (file, ln) in self.line_src.items():
+            if file not in files:
+                files[file] = cov.line_hits(file)
+            n = files[file].get(ln)
+            if n:
+                src[row] = n
+        if not counts and not src:
+            return
+        top = max(list(counts.values()) + list(src.values()))
+        spans: dict[str, list[str]] = {tag: [] for tag in HEAT_TAGS}
+        for row, n in counts.items():
+            spans[HEAT_TAGS[heat_level(n, top) - 1]] += [f"{row}.2", f"{row}.10"]
+        for tag, idx in spans.items():
+            if idx:
+                self.text.tag_add(tag, *idx)
+        notes = sorted([(row, count_note(n)) for row, n in counts.items()]
+                       + [(row, count_note(n)) for row, n in src.items()])
+        _put_notes(self.text, notes)
 
     def refresh(self) -> None:
         if not self.stopped:

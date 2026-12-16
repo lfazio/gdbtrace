@@ -9,6 +9,7 @@ Les échantillons sont agrégés par fonction, par ligne et par tâche RTOS.
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 from collections import Counter
@@ -97,6 +98,22 @@ class Profile:
             c = self.lines.get(func, Counter())
             total = sum(c.values()) or 1
             return [LineRow(f, ln, v, 100.0 * v / total) for (f, ln), v in c.most_common()]
+
+    def line_shares(self, path: str) -> dict[int, float]:
+        """Part (en % de tous les échantillons) de chaque ligne de `path` (marge « Profil » de
+        la Source) ; fichier comparé par son chemin normalisé, sinon par son nom de base."""
+        norm, base = os.path.normpath(path), os.path.basename(path)
+        out: dict[int, float] = {}
+        with self._lock:
+            total = self.total
+            if not total:
+                return {}
+            exact = any(os.path.normpath(f) == norm for c in self.lines.values() for f, _ in c)
+            for c in self.lines.values():
+                for (f, ln), v in c.items():
+                    if (os.path.normpath(f) == norm) if exact else (os.path.basename(f) == base):
+                        out[ln] = out.get(ln, 0.0) + 100.0 * v / total
+        return out
 
     def task_rows(self) -> list[Row]:
         with self._lock:

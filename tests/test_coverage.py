@@ -60,6 +60,14 @@ def S(a, executed=True):
     return Step(a, executed=executed)
 
 
+def test_line_hits():
+    """Marge « Exécutions » : le plus grand compte E + N d'une instruction de la ligne."""
+    db = db_for([S(0x100), S(0x102), S(0x100), S(0x102), S(0x100), S(0x102, False),
+                 S(0x104), S(0x106, False), S(0x108)])
+    assert db.line_hits("f.c") == {10: 3, 11: 1, 12: 1}          # 13 jamais exécutée : absente
+    assert db.instr_hits(0x102) == 3 and db.instr_hits(0x10C) == 0
+
+
 def test_instruction_tags_and_branches():
     db = db_for([S(0x100), S(0x102), S(0x100), S(0x102, False),     # bne : pris puis non pris
                  S(0x104), S(0x106, False), S(0x108),               # moveq : condition fausse

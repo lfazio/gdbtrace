@@ -302,6 +302,17 @@ class CoverageDB:
                     self._counts(ins, e, n, out.setdefault(ins.line, Counts()))
         return out
 
+    def line_hits(self, path: str) -> dict[int, int]:
+        """Exécutions par ligne de `path` (marge « Exécutions » de la Source) : le plus grand
+        compte (E + N) des instructions de la ligne — le corps d'une boucle de n tours vaut n.
+        Les lignes jamais exécutées n'y sont pas."""
+        return {ln: c.hits for ln, c in self.lines(path).items() if c.hits}
+
+    def instr_hits(self, addr: int) -> int:
+        """Exécutions de l'instruction à `addr` (E + N)."""
+        with self._lock:
+            return self.e.get(addr, 0) + self.n.get(addr, 0)
+
     def instructions(self, path: str, line: int) -> list[InstrInfo]:
         """Instructions de la ligne `line` de `path` (code objet de la ligne)."""
         self.universe()

@@ -144,7 +144,9 @@ class App:
         self.replay = ReplayManager(self.trace)      # retour arrière (instantanés à la reprise)
         self.trace.gui_busy = lambda: self.pump.busy
         self.cpu_hz = 25_000_000
-        self.coverage_in_source = False        # couverture ETM affichée dans la vue Source
+        #: marge de la Source et du Désassemblage (`MARGINS`) : couverture, exécutions par ligne
+        #: (trace d'instructions), part du profil, ou rien
+        self.source_margin = "Rien"
         self.etm_cycle_accurate = False        # ETM matériel en mode cycle-accurate (ETMCR bit 12)
         self.etm_timestamps = False            # horodatage de l'ETM
         # Trace › ETM par SWO… : débit SWO, port TCP servi par OpenOCD, stall, broches STM32
@@ -520,6 +522,44 @@ class App:
         self.show_source(d.file, d.line)
         self.status.set(f"{name} : {d.kind}" + (" (déclaration)" if d.declaration else "")
                         + f", {os.path.basename(d.file)}:{d.line}")
+
+    # ------------------------------------------------------------------ marge du code
+    MARGINS = ("Rien", "Couverture", "Exécutions", "Profil")
+
+    @property
+    def coverage_in_source(self) -> bool:
+        """Couverture ETM dans la marge (case « Annoter » de la vue Couverture)."""
+        return self.source_margin == "Couverture"
+
+    @coverage_in_source.setter
+    def coverage_in_source(self, on: bool) -> None:
+        if on:
+            self.set_source_margin("Couverture")
+        elif self.source_margin == "Couverture":
+            self.set_source_margin("Rien")
+
+    def set_source_margin(self, mode: str) -> None:
+        """Marge de la Source (et du Désassemblage) : partagée par les vues, suivie par la case
+        « Annoter » de la vue Couverture."""
+        from ..views.code import DisasmView, SourceView
+        from ..views.coverage import CoverageView
+        if mode not in self.MARGINS:
+            return
+        self.source_margin = mode
+        for v in list(self.views.views):
+            if isinstance(v, SourceView):
+                v.margin_var.set(mode)
+                self.safe(v._decorate)
+            elif isinstance(v, DisasmView):
+                self.safe(v._decorate, v._pc)
+            elif isinstance(v, CoverageView):
+                v.annotate_var.set(mode == "Couverture")
+
+    def profile_data(self):
+        """Profil statistique de la vue Profil (échantillons du PC), ou None."""
+        from ..views.profile import ProfileView
+        v = self.views.find(ProfileView)
+        return v.profile if v is not None else None
 
     # ------------------------------------------------------------------ actions au curseur
     def code_view(self):
