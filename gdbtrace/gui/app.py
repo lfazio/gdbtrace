@@ -245,6 +245,8 @@ class App:
             add(f"view.{kind}.float", f"{cls.title} (nouvelle fenêtre)",
                 lambda c=cls: self.views.open(c, None), "Vues")
         a = "Affichage"
+        add("display.palette", "Palette de commandes…", self.open_palette, a, "Ctrl+Maj+P",
+            remember=False)
         if theme.families():
             add("display.dark", "Sombre", lambda: self.set_theme(None, self.theme_dark_var.get()), a,
                 variable=self.theme_dark_var)
@@ -306,6 +308,8 @@ class App:
         mb.add_cascade(label="Vues", menu=v)
 
         a = theme.Menu(mb, tearoff=False)
+        item(a, "display.palette")
+        a.add_separator()
         fams = theme.families()
         if fams:
             th = theme.Menu(a, tearoff=False)
@@ -352,6 +356,16 @@ class App:
         for name, id, *_rest in self.TOOLBAR:
             key = self.commands.key(id)
             theme.set_tip(self.buttons[name], f"{name} ({key})" if key else name)
+
+    def open_palette(self):
+        """Palette de commandes (gui/palette.py) ; déjà ouverte : elle reprend le focus."""
+        from .palette import CommandPalette
+        p = CommandPalette.current
+        if p is not None and p.winfo_exists():
+            p.lift()
+            p.entry.focus_force()
+            return p
+        return CommandPalette(self)
 
     def show_view(self, kind: str):
         """Montre la vue `kind` (ouverte à sa place par défaut si elle ne l'est pas)."""
@@ -518,6 +532,10 @@ class App:
         # cible de la ligne de commande lancée avec cet ELF, puis programmation
         self.connect(path, self.target_factory(path), self.gdb_path, load=False,
                      then=lambda: self.program_elf(path, verify, then))
+
+    def open_elf(self, path: str) -> None:
+        """ELF récent (palette, page d'accueil) : programmé dans la cible."""
+        self.program_elf(path)
 
     def reprogram(self) -> None:
         """Reprogramme l'ELF courant (après une recompilation)."""

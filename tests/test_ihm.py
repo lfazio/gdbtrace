@@ -361,3 +361,95 @@ def test_shortcuts_saved_in_layout(tmp_path):
         assert "raccourci de run.step ignoré" in text
     finally:
         close_app(b)
+
+
+# ====================================================================== palette de commandes
+def open_palette(app):
+    from gdbtrace.gui.palette import CommandPalette
+    press(app, "<Control-Shift-P>")
+    p = CommandPalette.current
+    assert p is not None and p.winfo_exists()
+    return p
+
+
+def ask(p, text):
+    p.query_var.set(text)
+    p.update()
+    return p.labels()
+
+
+def test_palette_commands(app):
+    """Ctrl+Maj+P : commandes, vues, récents ; correspondance floue ; Entrée exécute (après la
+    fermeture) ; commandes récentes en tête d'une requête vide ; Échap ferme."""
+    from gdbtrace.gui.palette import CommandPalette
+    p = open_palette(app)
+    assert ask(p, "regis")[0] == "Vue : Registres"
+    p.move(1)
+    p.move(-1)
+    p.run_selected()
+    app.root.update()
+    assert CommandPalette.current is None and not p.winfo_exists()
+    view = next(v for v in app.views.views if v.kind == "registers")
+    nb = app.views.notebooks["data"]
+    assert nb.select() == str(view)
+    # commande récente en tête, raccourci affiché
+    calls = record(app, "run.reset", "run.go")
+    app.commands.run("run.reset")
+    p = open_palette(app)
+    labels = ask(p, "")
+    assert labels[0] == "Reset" and labels[1] == "Vue : Registres"
+    assert ask(p, "go")[0] == "Go" and p.items[0].detail == "F5"
+    p.event_generate("<Return>")
+    app.root.update()
+    assert calls == ["run.reset", "run.go"]
+    # configurations et ELF récents
+    opened = []
+    app.open_config = lambda path: opened.append(("config", path))
+    app.open_elf = lambda path: opened.append(("elf", path))
+    app.recent_configs = ["/chemin/qemu-freertos.yaml"]
+    app.recent_elfs = ["/chemin/demo.elf"]
+    p = open_palette(app)
+    assert ask(p, "qemu-freertos")[0] == "Configuration récente : qemu-freertos.yaml"
+    p.run_selected()
+    app.root.update()
+    p = open_palette(app)
+    assert ask(p, "demo.elf")[0] == "ELF récent : demo.elf"
+    p.run_selected()
+    app.root.update()
+    assert opened == [("config", "/chemin/qemu-freertos.yaml"), ("elf", "/chemin/demo.elf")]
+    # Échap ; rouvrir la palette ouverte la remet au premier plan
+    p = open_palette(app)
+    assert app.open_palette() is p
+    p.focus_force()
+    p.update()
+    p.event_generate("<Escape>")
+    app.root.update()
+    assert CommandPalette.current is None
+    assert ("display.palette", "Palette de commandes…", "Ctrl+Maj+P") in app.commands.accelerators()
+    assert not app.errors
+
+
+def test_palette_symbols(app, elf):
+    """@ : symboles de l'ELF sans gdb ; une fonction ouvre sa source, une variable va dans la
+    vue Watch ; sans programme : dit."""
+    from gdbtrace.core.symbols import SymbolTable, symbol_rows
+    p = open_palette(app)
+    assert ask(p, "@main") == ["Pas de symboles : programme non chargé"]
+    p.close()
+    app.symbols = SymbolTable(elf)
+    shown, watched = [], []
+    app.show_source = lambda f, line: shown.append((os.path.basename(f), line))
+    app.add_watch = lambda expr, fmt="natural": watched.append(expr)
+    p = open_palette(app)
+    labels = ask(p, "@main")
+    assert labels[0] == "main" and p.items[0].category == "fonction"
+    assert p.items[0].detail.startswith("main.c:")
+    p.run_selected()
+    app.root.update()
+    var = next(r["nom"] for r in symbol_rows(app.symbols, "", "variables") if len(r["nom"]) > 3)
+    p = open_palette(app)
+    assert ask(p, "@" + var)[0] == var and p.items[0].category == "variable"
+    p.run_selected()
+    app.root.update()
+    assert shown and shown[0][0] == "main.c" and watched == [var]
+    assert not app.errors

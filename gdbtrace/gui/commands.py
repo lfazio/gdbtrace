@@ -135,15 +135,16 @@ def fold(text: str) -> str:
 
 def fuzzy(query: str, text: str) -> float | None:
     """Score de `query` dans `text` (sous-suite, sans casse ni accents), None si absente.
-    Plus grand = meilleur : début de mot et lettres consécutives comptent, un texte court
-    l'emporte à égalité."""
+    Plus grand = meilleur : une sous-chaîne en début de mot d'abord (le texte le plus court
+    en tête : « Vue : Registres » avant « Registres (nouvelle fenêtre) »), puis une
+    sous-suite, où débuts de mot et lettres consécutives comptent."""
     q, t = fold(query).strip(), fold(text)
     if not q:
         return 0.0
     if q in t:                                    # sous-chaîne : en tête des résultats
         i = t.index(q)
         word = i == 0 or not t[i - 1].isalnum()
-        return 1000.0 + (200 if word else 0) - i - len(t) * 0.01
+        return 1000.0 + (200 if word else 0) - 0.1 * i - 0.5 * len(t)
     score, pos, run = 0.0, 0, 0
     for c in q:
         if c == " ":
@@ -167,6 +168,7 @@ class Command:
     category: str
     key: str = ""                       # raccourci par défaut
     variable: Any = None                # case à cocher : la variable Tk du menu
+    remember: bool = True               # comptée parmi les commandes récentes (palette)
 
 
 class Commands:
@@ -189,11 +191,11 @@ class Commands:
 
     # ------------------------------------------------------------------ commandes
     def add(self, id: str, label: str, fn: Callable[[], Any], category: str, key: str = "",
-            variable: Any = None) -> Command:
+            variable: Any = None, remember: bool = True) -> Command:
         if id in self._cmds:
             raise ValueError(f"commande en double : {id}")
         key = normalize(key)
-        cmd = Command(id, label, fn, category, key, variable)
+        cmd = Command(id, label, fn, category, key, variable, remember)
         self._cmds[id] = cmd
         self._keys[id] = key
         return cmd
@@ -213,7 +215,8 @@ class Commands:
         cmd = self._cmds[id]
         if cmd.variable is not None and not from_menu:
             cmd.variable.set(not cmd.variable.get())
-        self.recent = [id] + [i for i in self.recent if i != id][:self.MAX_RECENT - 1]
+        if cmd.remember:
+            self.recent = [id] + [i for i in self.recent if i != id][:self.MAX_RECENT - 1]
         return self.safe(cmd.fn)
 
     # ------------------------------------------------------------------ raccourcis
