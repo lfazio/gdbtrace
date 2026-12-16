@@ -294,6 +294,57 @@ class TraceManager:
             self._task_from_log = self._task_from_log or bool(entries)
             return len(entries)
 
+    # ------------------------------------------------------------------ trace par tâche
+    def task_trace_reason(self) -> str | None:
+        """Pourquoi la trace d'instructions ne peut pas être découpée par tâche (None : elle
+        le peut)."""
+        from .tasktrace import TASK_LOG_SYMBOL, TASK_LOG_WRITER
+        if self.etm is None:
+            return "pas de trace d'instructions"
+        if self.shown_core is not None:
+            return "trace par tâche : cœur de la session seulement (journal des tâches)"
+        if self.task_log is None:
+            return f"pas de journal des tâches ({TASK_LOG_SYMBOL}) dans l'ELF"
+        if self.task_writer is None:
+            return (f"écrivain du journal des tâches ({self.task_hook or TASK_LOG_WRITER}) "
+                    "absent de l'ELF (--task-hook)")
+        return None
+
+    def task_segments(self, read=None, current: int | None = None, name_of=None):
+        """Segments de tâche de l'historique de la trace du cœur de la session
+        (trace/tasksegments.py), ou None (`task_trace_reason`). `read` : lecture de la mémoire,
+        cible arrêtée (le journal est relu d'abord) ; `current` : bloc de contrôle de la tâche
+        courante à l'arrêt ; `name_of` : nom d'un bloc de contrôle. Gardés tant que la trace et
+        le journal ne changent pas. Rend (segments, événements, position du premier)."""
+        if self.task_trace_reason() is not None:
+            return None
+        if read is not None:
+            try:
+                self.poll_task_log(read)
+            except Exception as exc:  # noqa: BLE001 - journal illisible : déjà lu suffit
+                self.on_error(f"journal des tâches illisible : {exc}")
+        from .tasksegments import segment
+        etm = self.etm
+        log = self.task_log
+        with self._task_log_lock:
+            switches = list(self.task_switches)
+            head = log.head if log is not None and log.read_entries + log.lost else None
+            if head is None and switches:
+                head = switches[-1][0] + 1
+            writer = self.task_writer
+        key = (etm.generation, etm.resets, etm.events_total, head, current, writer, id(name_of) if
+               name_of is not None else None)
+        cached = self._segments_cache
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        events = etm.last(etm.history.maxlen or len(etm.history))
+        base = etm.events_total - len(events)
+        segs = segment(events, base, writer, switches, head if head is not None else 0,
+                       current, name_of)
+        result = (segs, events, base)
+        self._segments_cache = (key, result)
+        return result
+
     # ------------------------------------------------------------------ ETM
     def setup_etm(self, elf: str, symbols, cycle_accurate: bool = False,
                   version: int = 3) -> str | None:

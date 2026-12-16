@@ -177,7 +177,13 @@ class EtmTrace:
             self.history.extend(events)
             self._account(events)
             self.cov.add(events)
-            n = sum(1 for e in events if isinstance(e, Step))
+            n = gaps = 0
+            for e in events:
+                if isinstance(e, Step):
+                    n += 1
+                elif isinstance(e, TraceGap):
+                    gaps += 1
+            self.gaps += gaps
             self.fed_instructions += n
             self.fed_errors += errors
             self.generation += 1

@@ -8,6 +8,7 @@ pas les cycles : les durées viennent du modèle de cycles (`etm/cycles.py`), «
 from __future__ import annotations
 
 from .etm.cycles import CORTEX_M0P, annotate
+from .etm.qemu_log import TraceGap
 from .etm.qemu_sim import QemuEtmSim
 from .mtb import MtbDecoder, MtbState, configure, encode, last, read_packets, restart
 
@@ -22,6 +23,13 @@ def buffer_from_symbols(symbols) -> tuple[int, int] | None:
         if name in objects and objects[name][1]:
             return objects[name]
     return None
+
+
+def with_gap(events: list, wrapped: bool) -> list:
+    """Un tampon qui a débordé n'a gardé que la fin de l'exécution : le début est perdu, la
+    fenêtre commence par un trou (`TraceGap`), comme une trace ETM interrompue. Sans lui, la
+    trace par tâche compterait les écritures du journal d'une fenêtre à l'autre."""
+    return [TraceGap(), *events] if wrapped else events
 
 
 class MtbCapture:
@@ -56,7 +64,7 @@ class MtbCapture:
         events = self.decoder.decode(packets, end_pc=pc, start_pc=None if st.wrapped else self.last_pc)
         restart(self.s.write_u32, self.base, st)
         self.last_pc, self.last_packets = pc, packets
-        return annotate(events, self.decoder.image, self.model)
+        return with_gap(annotate(events, self.decoder.image, self.model), st.wrapped)
 
     def peek(self) -> list:
         """Paquets du tampon, sans le remettre à zéro."""
@@ -149,7 +157,7 @@ class QemuMtbSim(QemuEtmSim):
         errors = self.decoder.stats.errors
         decoded = self.decoder.decode(kept, end_pc=end_pc,
                                       start_pc=None if wrapped else self.last_pc)
-        self.etm.feed_events(annotate(decoded, self.image, self.model),
+        self.etm.feed_events(with_gap(annotate(decoded, self.image, self.model), wrapped),
                              errors=self.decoder.stats.errors - errors)
         self.last_pc, self.last_packets = end_pc, kept
         return 8 * len(kept)

@@ -369,6 +369,7 @@ class ScriptAPI:
         #: périphériques décrits par le SVD chargé (None sinon)
         self.device = device
         self._rtos = None                       # disposition du RTOS (core/rtos), calculée à l'arrêt
+        self._seg_namer = None                  # noms des tâches de la trace par tâche
         #: capture SWO/ITM (TraceManager), fournie par l'interface ou le mode batch
         self.trace = None
         #: table des symboles de l'ELF (chargée à la demande)
@@ -555,6 +556,7 @@ class ScriptAPI:
         if not is_image(elf):                   # HEX, binaire : les symboles ne changent pas
             self.symbols = None                 # rechargés à la demande
             self._rtos = None
+            self._seg_namer = None
             if self.on_program is not None:
                 self.on_program(elf)
         if not quiet:
@@ -1126,6 +1128,75 @@ class ScriptAPI:
         count = export_csv(listing_rows(etm.last(n), etm.image, self._symbols()), path)
         print(f"{count} lignes de trace écrites dans {path}")
         return count
+
+    # trace par tâche (trace/tasksegments.py)
+    def _task_segments(self, required: bool = True):
+        """(segments, événements, position du premier) de la trace du cœur de la session,
+        cible arrêtée : journal des tâches relu, tâche courante par l'expression du RTOS,
+        noms relus dans les blocs de contrôle. None si la trace ne se découpe pas par tâche
+        (`required` : l'exception qui dit pourquoi)."""
+        tm = self.trace
+        if tm is None or tm.etm is None:
+            if required:
+                self._etm()
+            return None
+        self._etm()                                 # fin du décodage
+        reason = tm.task_trace_reason()
+        if reason is not None:
+            if required:
+                raise RuntimeError(reason)
+            return None
+        if self.s.state != "stopped":
+            if required:
+                raise RuntimeError("trace par tâche : cible arrêtée seulement")
+            return None
+        current = None
+        layout = None
+        try:
+            layout = self._rtos_layout()
+        except RuntimeError:
+            layout = None                           # sans RTOS reconnu : blocs par leur adresse
+        if layout is not None:
+            try:
+                current = int(self.s.evaluate(
+                    f"(unsigned long)({rtosmod.current_expr(layout)})").split()[0], 0)
+            except (GdbError, ValueError, IndexError):
+                current = None
+            if self._seg_namer is None:
+                self._seg_namer = rtosmod.namer(layout, self.mem)
+        return tm.task_segments(self.s.read_memory, current, self._seg_namer)
+
+    def trace_tasks(self, segments: int = 10, show: bool = True) -> dict:
+        """Trace par tâche : chaque partie de la trace d'instructions rattachée à sa tâche
+        (journal des tâches `gdbtrace_task_log`, une entrée par changement, écrite par
+        `gdbtrace_task_log_write` : la n-ième écriture tracée est la n-ième entrée). Bilan par
+        tâche (segments, instructions, cycles, part), les `segments` derniers segments (index
+        de `trace_list` : -1 = le dernier événement), et ce qui reste inconnu (« ? »). Rend
+        {"tâches": [...], "segments": [...], "notes": [...]}."""
+        segs, events, base = self._task_segments()
+        total = segs.total
+        shares = segs.summary(events, base)
+        last = segs.segments[-segments:] if segments else segs.segments
+        out = {"tâches": [sh.as_dict() for sh in shares],
+               "segments": [{"tâche": sg.name, "bloc": sg.tcb, "entrée": sg.seq,
+                             "début": sg.start - total, "fin": sg.end - total - 1}
+                            for sg in last],
+               "notes": list(segs.notes)}
+        if show:
+            print(f"trace par tâche : {segs.writes} changement(s) de tâche dans "
+                  f"{total - base} événements")
+            print(f"  {'tâche':<20} {'segments':>8} {'instructions':>12} {'cycles':>12} {'part':>7}")
+            for sh in shares:
+                print(f"  {sh.name:<20} {sh.segments:>8} {sh.instructions:>12} {sh.cycles:>12} "
+                      f"{sh.percent:>6.1f} %")
+            if last:
+                print("  derniers segments (index de trace_list) :")
+                for sg in last:
+                    print(f"    {sg.start - total:>8} … {sg.end - total - 1:>8}  {sg.name}"
+                          + (f"  (entrée {sg.seq})" if sg.seq is not None else ""))
+            for note in segs.notes:
+                print(f"  {note}")
+        return out
 
     def coverage(self, top: int | None = 20):
         """Couverture de code par fonction d'après la trace ETM (voir aussi `gdbtrace.cov`)."""
