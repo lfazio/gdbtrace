@@ -469,8 +469,10 @@ simples restent permis : `_build_base_styles` construit leurs styles de base à 
 (ttkbootstrap ne le fait qu'à la création d'un de ses widgets : Treeview blanc en sombre
 sinon). Boîtes de dialogue par `gui/dialogs.py` (`Dialog` au contrat de
 `simpledialog.Dialog`, `ask_string`, `ask_yes_no_cancel`…), jamais `simpledialog` ni
-`messagebox` ; `Dialog.current` pour les piloter dans les tests ; `filedialog` reste celui de
-Tk. Sans ttkbootstrap : « clam », palette d'avant (`FALLBACK`), boutons à libellés
+`messagebox` ; `Dialog.current` pour les piloter dans les tests. Fichiers par
+`gui/filedialog.py` (jalon 33, mêmes fonctions que `tkinter.filedialog`, jamais celui-ci ;
+`RECENT_DIRS` dans le layout) ; dans les tests, une touche générée vers une boîte demande
+`focus_force()` d'abord. Sans ttkbootstrap : « clam », palette d'avant (`FALLBACK`), boutons à libellés
 (`tests/test_theme.py`, sous-processus). `Style` de ttkbootstrap : singleton lié à la première
 racine ; une `tk.Tk` détruite le laisse périmé (`reset_if_stale`, `release` à `App.quit`).
 

@@ -7,10 +7,10 @@ quand même ». Cible en marche, les valeurs sont rafraîchies par le canal live
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import ttk
 
 from ..core import svd
-from ..gui import dialogs, theme
+from ..gui import dialogs, filedialog, theme
 from ..gui.view_base import View
 
 PLACEHOLDER = "::loading"

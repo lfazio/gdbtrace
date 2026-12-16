@@ -8,7 +8,7 @@ le widget qui prend le focus, `validate()` refuse la saisie (la boîte reste ouv
 `show_error`, `show_info` remplacent celles de tkinter, mêmes paramètres.
 
 `Dialog.current` : la boîte ouverte (les tests la pilotent par `after`, puis `ok()` /
-`cancel()`). Les sélecteurs de fichiers restent ceux de Tk (`filedialog`).
+`cancel()`). Sélecteurs de fichiers : `gui/filedialog.py` (même contrat).
 """
 from __future__ import annotations
 

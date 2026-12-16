@@ -8,7 +8,7 @@ import os
 import sys
 import tkinter as tk
 import traceback
-from tkinter import filedialog, ttk
+from tkinter import ttk
 from typing import Any, Callable
 
 from ..core import rtos as _rtos
@@ -20,7 +20,7 @@ from ..core.session import Breakpoint, Frame, Session
 from ..core.symbols import SymbolTable
 from ..core.target import TargetServer
 from ..trace.manager import TraceManager
-from . import dialogs, theme
+from . import dialogs, filedialog, theme
 from .event_pump import EventPump
 from .view_base import View, ViewManager
 
@@ -1558,6 +1558,8 @@ class App:
                 layout = list(data.get("views", DEFAULT_LAYOUT))
                 self.recent_elfs = [p for p in data.get("recent_elfs", []) if isinstance(p, str)]
                 self.recent_configs = [p for p in data.get("recent_configs", []) if isinstance(p, str)]
+                filedialog.RECENT_DIRS[:] = [p for p in data.get("dossiers_recents", [])
+                                             if isinstance(p, str)][:filedialog.MAX_RECENT]
                 # vues apparues depuis la sauvegarde : ajoutées à leur place par défaut
                 known = set(data.get("known_kinds", [e.get("kind") for e in layout]))
                 layout += [e for e in DEFAULT_LAYOUT if e["kind"] not in known]
@@ -1581,7 +1583,8 @@ class App:
         # sans configuration les rouvre à leur place par défaut
         data = {"geometry": self.root.geometry(), "views": self.views.layout(),
                 "known_kinds": sorted(set(view_classes()) - self.os_hidden),
-                "recent_elfs": self.recent_elfs, "recent_configs": self.recent_configs}
+                "recent_elfs": self.recent_elfs, "recent_configs": self.recent_configs,
+                "dossiers_recents": list(filedialog.RECENT_DIRS)}
         if theme.AVAILABLE:
             family, dark = theme.current()
             data["theme"] = {"famille": family, "sombre": dark}

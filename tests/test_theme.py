@@ -257,6 +257,16 @@ def test_fallback_without_ttkbootstrap(tmp_path):
             d.ok()
         app.root.after(50, answer)
         assert dialogs.ask_string("T", "x", parent=app.root) == "ok"
+        from gdbtrace.gui import filedialog
+        def pick():
+            d = dialogs.Dialog.current
+            if d is None:
+                app.root.after(20, pick)
+                return
+            d.name_var.set("pyproject.toml")
+            d.ok()
+        app.root.after(50, pick)
+        assert filedialog.askopenfilename(parent=app.root, initialdir={os.getcwd()!r}).endswith("pyproject.toml")
         app.quit()
         print("repli : ok")
     """)

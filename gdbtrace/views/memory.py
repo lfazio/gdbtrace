@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import os
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import ttk
 
 from ..core import memtools
 
 IMAGE_TYPES = [("Binaire", "*.bin"), ("Intel HEX", "*.hex *.ihex"), ("S-record", "*.srec *.s19 *.s28 *.s37 *.mot"),
                ("ELF", "*.elf *.axf *.out"), ("Tous", "*")]
 
-from ..gui import dialogs, theme
+from ..gui import dialogs, filedialog, theme
 from ..gui.view_base import View
 
 WIDTH = 16

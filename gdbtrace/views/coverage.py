@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import os
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import ttk
 
+from ..gui import filedialog
 from ..gui.view_base import View
 from ..trace.coverage import NEVER, OK, PARTIAL
 

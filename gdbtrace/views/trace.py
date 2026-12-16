@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import os
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import ttk
 
 from ..trace.etm.listing import export_csv, find_rows, listing_rows
+from ..gui import filedialog
 from ..gui.view_base import View
 from .profile import _source_line
 

@@ -12,10 +12,10 @@ from __future__ import annotations
 
 import os
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import ttk
 from typing import Callable
 
-from . import dialogs, theme
+from . import dialogs, filedialog, theme
 from ..core.config import (CIBLE_KEYS, OS_TYPES, SERVER_TYPES, TRUE_BY_DEFAULT, ConfigError,
                            SessionConfig)
 
