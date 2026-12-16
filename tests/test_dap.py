@@ -281,13 +281,22 @@ def test_freertos_tasks_as_threads(rtos_elf, tmp_path):
         c.ok("configurationDone")
         st = c.event("stopped")
         assert st["reason"] == "function breakpoint"
-        threads = {t["name"]: t["id"] for t in c.ok("threads")["threads"]}
-        tasks = {n.split()[1]: i for n, i in threads.items() if n.startswith("tâche ")}
-        assert {"producer", "consumer", "IDLE"} <= set(tasks), threads
+        # producer (même priorité que worker) peut n'avoir pas encore tourné au premier arrêt
+        # (frame d'entrée de pxPortInitialiseStack, `cmd` pas initialisée) ou être préemptée
+        # entre deux lignes de sa boucle : on la veut dans un appel (vTaskDelay, xQueueSend…)
+        for _ in range(5):
+            threads = {t["name"]: t["id"] for t in c.ok("threads")["threads"]}
+            tasks = {n.split()[1]: i for n, i in threads.items() if n.startswith("tâche ")}
+            assert {"producer", "consumer", "IDLE"} <= set(tasks), threads
+            pframes = c.ok("stackTrace", threadId=tasks["producer"])["stackFrames"]
+            if next((i for i, f in enumerate(pframes) if f["name"] == "producer_task"), 0) > 0:
+                break
+            c.ok("continue", threadId=st["threadId"])
+            st = c.event("stopped")
+            assert st["reason"] == "function breakpoint"
         frames = c.ok("stackTrace", threadId=tasks["consumer"])["stackFrames"]
         assert frames and any(f["name"] != "??" for f in frames)
-        # frame de producer_task (suspendue dans vTaskDelay) : `cmd`, structure dépliable
-        pframes = c.ok("stackTrace", threadId=tasks["producer"])["stackFrames"]
+        # frame de producer_task (suspendue dans un appel) : `cmd`, structure dépliable
         pf = next(f for f in pframes if f["name"] == "producer_task")
         scopes = {s["name"]: s["variablesReference"]
                   for s in c.ok("scopes", frameId=pf["id"])["scopes"]}
