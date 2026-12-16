@@ -225,6 +225,9 @@ class App:
         add("source.definition", "Aller à la définition", self.goto_definition, e, "F12")
         add("nav.back", "Position précédente", self.nav_back, e, "Alt+Gauche")
         add("nav.forward", "Position suivante", self.nav_forward, e, "Alt+Droite")
+        add("source.toggle_bp", "Breakpoint au curseur", self.toggle_bp_at_cursor, e, "F9")
+        add("source.context_menu", "Menu contextuel du code", self.code_context_menu, e,
+            "Maj+F10", remember=False)
         c = "Configuration"
         add("config.new", "Nouvelle configuration…", self.new_config, c)
         add("config.open", "Ouvrir une configuration…", self._ask_open_config, c)
@@ -243,6 +246,8 @@ class App:
         add("run.reset", "Reset", self.reset, r)
         add("run.go_all", "Go (tous les cœurs)", self.go_all, r)
         add("run.halt_all", "Break (tous les cœurs)", self.halt_all, r)
+        add("run.to_cursor", "Go jusqu'au curseur", self.run_to_cursor, r, "Ctrl+F10")
+        add("run.set_pc", "Placer le PC au curseur", self.set_pc_at_cursor, r)
         add("run.go_till", "Go.Till (jusqu'à une condition)…", self._ask_go_till, r)
         add("run.step_loop", "Step.Till / Step.Change…", self._ask_step_loop, r)
         add("run.fault_catch", "Arrêt sur faute", self.toggle_fault_catch, r, variable=self.fault_catch_var)
@@ -291,6 +296,8 @@ class App:
         item(e, "source.definition")
         item(e, "nav.back")
         item(e, "nav.forward")
+        e.add_separator()
+        item(e, "source.toggle_bp")
         mb.add_cascade(label="Édition", menu=e)
         self.edit_menu = e
 
@@ -313,6 +320,8 @@ class App:
                    "run.reset", "run.go_all", "run.halt_all"):
             item(r, id)
         r.add_separator()
+        item(r, "run.to_cursor")
+        item(r, "run.set_pc")
         item(r, "run.go_till")
         item(r, "run.step_loop")
         r.add_separator()
@@ -511,6 +520,169 @@ class App:
         self.show_source(d.file, d.line)
         self.status.set(f"{name} : {d.kind}" + (" (déclaration)" if d.declaration else "")
                         + f", {os.path.basename(d.file)}:{d.line}")
+
+    # ------------------------------------------------------------------ actions au curseur
+    def code_view(self):
+        """Vue de code visée par une action au curseur : la Source ou le Désassemblage qui a le
+        focus, sinon la Source."""
+        from ..views.code import DisasmView, SourceView
+        v = self.focused_view()
+        if isinstance(v, (SourceView, DisasmView)):
+            return v
+        return self.views.find(SourceView) or self.source_view()
+
+    def cursor_location(self, view=None) -> dict | None:
+        """Lieu du curseur de la vue de code : {"file", "line"} ou {"addr"} (instruction)."""
+        v = view or self.code_view()
+        return v.cursor_location() if v is not None else None
+
+    def code_context_menu(self) -> None:
+        """Maj+F10 : menu contextuel de la vue de code, à la ligne du curseur."""
+        v = self.code_view()
+        if v is not None:
+            v.context_menu()
+
+    def toggle_bp_at_cursor(self, view=None) -> None:
+        """F9 : breakpoint posé ou retiré à la ligne du curseur."""
+        loc = self.cursor_location(view)
+        if loc is None:
+            self.status.set("pas de ligne au curseur (cliquer sur une ligne)")
+            return
+        self.toggle_breakpoint_at(**loc)
+
+    def breakpoint_with_options(self, view=None) -> None:
+        """Breakpoint au curseur (posé s'il n'y est pas), puis ses options."""
+        from ..views.data import BreakOptionsDialog
+        loc = self.cursor_location(view)
+        if loc is None or not self._need("stopped"):
+            self.status.set("Arrêter la cible pour modifier les breakpoints")
+            return
+        bp = self._breakpoint_at(**loc)
+        if bp is None:
+            self.toggle_breakpoint_at(**loc)
+            bp = self._breakpoint_at(**loc)
+        if bp is None:
+            return
+        d = BreakOptionsDialog(self.root, bp, self.session.break_action(bp.number))
+        if d.values:
+            self.run_action(lambda: self.session.break_options(bp.number, **d.values),
+                            then=lambda _r: self.breakpoints_changed())
+
+    def _breakpoint_at(self, file: str | None = None, line: int | None = None,
+                       addr: int | None = None):
+        for bp in self.cached_breakpoints:
+            if addr is not None and bp.addr and bp.addr.startswith("0x") and int(bp.addr, 16) == addr:
+                return bp
+            if file and line and bp.line == line and bp.file and \
+                    os.path.basename(bp.file) == os.path.basename(file):
+                return bp
+        return None
+
+    def run_to_cursor(self, view=None) -> None:
+        """Ctrl+F10, Go jusqu'ici : breakpoint masqué sur la ligne (toutes ses adresses) ou
+        l'instruction du curseur, retiré à la reprise suivante ; un autre breakpoint arrête
+        avant, comme Go."""
+        loc = self.cursor_location(view)
+        if loc is None:
+            self.status.set("pas de ligne au curseur (cliquer sur une ligne)")
+            return
+        if not self._need("stopped"):
+            self.status.set("Go jusqu'ici : arrêter d'abord la cible")
+            return
+        where = loc["addr"] if "addr" in loc else f"{loc['file']}:{loc['line']}"
+        label = f"{where:#x}" if isinstance(where, int) else f"{os.path.basename(loc['file'])}:{loc['line']}"
+        self.status.set(f"Go jusqu'à {label}")
+        self.run_action(lambda: self.session.go_break(where))
+
+    def set_pc_at_cursor(self, view=None) -> None:
+        """Placer le PC ici : première adresse de la ligne dans la fonction courante ; hors
+        d'elle, après confirmation (la pile ne correspondra plus). Refusé sous une tâche suivie
+        (registres en lecture seule)."""
+        loc = self.cursor_location(view)
+        if loc is None:
+            self.status.set("pas de ligne au curseur (cliquer sur une ligne)")
+            return
+        if not self._need("stopped"):
+            self.status.set("Placer le PC : arrêter d'abord la cible")
+            return
+        syms, fr = self.symbols, self.current_frame
+        if "addr" in loc:
+            addrs = [loc["addr"]]
+        else:
+            addrs = self._line_addresses(loc["file"], loc["line"])
+        if not addrs:
+            self.status.set(f"{os.path.basename(loc['file'])}:{loc['line']} : pas de code à cette ligne")
+            return
+        fn = syms.function_at(fr.pc) if syms is not None and fr is not None else None
+        inside = [a for a in addrs if fn is not None and fn.start <= a < max(fn.end, fn.start + 1)]
+        if inside:
+            addr = min(inside)
+        else:
+            if not dialogs.ask_yes_no(
+                    "Placer le PC", "Cette ligne est hors de la fonction courante : la pile et les "
+                    "registres ne lui correspondront plus.\nPlacer le PC quand même ?",
+                    parent=self.root):
+                return
+            addr = min(addrs)
+        self.safe(self.session.write_register, "pc", addr)
+        self.status.set(f"PC = {addr:#x}")
+        self.refresh_all()
+
+    def _line_addresses(self, file: str, line: int) -> list[int]:
+        """Adresses de code d'une ligne (table des lignes du DWARF), fichier comparé par son
+        chemin, sinon par son nom de base."""
+        syms = self.symbols
+        if syms is None:
+            return []
+        addrs = syms.addresses_for_line(file, line)
+        if not addrs:
+            base = os.path.basename(file)
+            addrs = [e.address for e in syms.lines if e.line == line and os.path.basename(e.file) == base]
+        return sorted(set(addrs))
+
+    def show_disassembly(self, addr: int) -> None:
+        """Désassemblage centré sur `addr` (suivi du PC coupé), cible arrêtée."""
+        from ..views.code import DisasmView
+        if not self._need("stopped"):
+            self.status.set("Désassemblage : arrêter d'abord la cible")
+            return
+        v = self.views.show(DisasmView, "code")
+        v.follow.set(False)
+        v.addr_var.set(f"{addr:#x}")
+        self.safe(v._show, addr)
+        v.set_cursor_addr(addr)
+
+    def memory_of(self, expr: str) -> None:
+        """Afficher en mémoire : adresse de l'expression (lvalue), vue Mémoire."""
+        if not self._need("stopped"):
+            self.status.set("Afficher en mémoire : arrêter d'abord la cible")
+            return
+        try:
+            addr = self.session.address_of_expr(expr)
+        except Exception as exc:  # noqa: BLE001
+            self.status.set(f"{expr} : pas en mémoire ({exc})")
+            return
+        self.show_memory(addr)
+
+    def has_instruction_trace(self) -> bool:
+        """Une trace d'instructions (ETM, MTB, simulée) a déjà décodé quelque chose."""
+        etm = self.trace.shown_etm
+        return etm is not None and bool(etm.stats.get("instructions"))
+
+    def find_in_trace(self, query: str) -> list[int]:
+        """Chercher dans la trace : vue Trace montrée, toutes les occurrences surlignées
+        (`find_rows` : `ligne main.c:42`, une adresse…), la première choisie."""
+        from ..views.trace import TraceView
+        if not self.has_instruction_trace():
+            self.status.set("pas de trace d'instructions")
+            return []
+        tv = self.views.show(TraceView, "code")
+        tv.render()
+        tv.find_var.set(query)
+        hits = tv.find_all()
+        self.status.set(f"trace : {len(hits)} passage(s) pour « {query} »" if hits
+                        else f"trace : rien pour « {query} »")
+        return hits
 
     def _source_file(self) -> str | None:
         from ..views.code import SourceView
@@ -1479,13 +1651,7 @@ class App:
         if not self._need("stopped"):
             self.status.set("Arrêter la cible pour modifier les breakpoints")
             return
-        existing = None
-        for bp in self.cached_breakpoints:
-            if addr is not None and bp.addr and bp.addr.startswith("0x") and int(bp.addr, 16) == addr:
-                existing = bp
-            elif file and line and bp.line == line and bp.file and \
-                    os.path.basename(bp.file) == os.path.basename(file):
-                existing = bp
+        existing = self._breakpoint_at(file, line, addr)
         if existing:
             self.safe(self.session.delete_break, existing.number)
         else:

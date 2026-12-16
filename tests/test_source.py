@@ -205,10 +205,19 @@ def test_edit_commands_follow_the_focus(app):
     m = app.edit_menu
     labels = [m.entrycget(i, "label") for i in range(m.index("end") + 1) if m.type(i) != "separator"]
     assert labels == ["Chercher…", "Aller à la ligne…", "Aller à la définition",
-                      "Position précédente", "Position suivante"]
+                      "Position précédente", "Position suivante", "Breakpoint au curseur"]
     keys = {m.entrycget(i, "label"): m.entrycget(i, "accelerator")
             for i in range(m.index("end") + 1) if m.type(i) != "separator"}
     assert keys["Aller à la définition"] == "F12" and keys["Position précédente"] == "Alt+Gauche"
+    assert keys["Breakpoint au curseur"] == "F9"
+    rm = app.root.nametowidget(app.root.cget("menu"))
+    run = next(rm.nametowidget(rm.entrycget(i, "menu")) for i in range(rm.index("end") + 1)
+               if rm.type(i) == "cascade" and rm.entrycget(i, "label") == "Run")
+    runs = {run.entrycget(i, "label"): run.entrycget(i, "accelerator")
+            for i in range(run.index("end") + 1) if run.type(i) != "separator"}
+    assert runs["Go jusqu'au curseur"] == "Ctrl+F10" and "Placer le PC au curseur" in runs
+    for cid in ("source.context_menu", "run.to_cursor", "run.set_pc", "source.toggle_bp"):
+        assert cid in [c.id for c in app.commands]
     assert app.edit_menu.entrycget(0, "accelerator") == "Ctrl+F"
     tv = app.views.show(TraceView, "code")
     tv.listing.focus_force()
@@ -403,5 +412,161 @@ def test_hover_values(elf, tmp_path):
         assert v.hover.tip.win is None
         app.halt()
         assert pump_until(app, lambda: app.session.state == "stopped")
+    finally:
+        close_app(app)
+
+
+# ====================================================================== menu, Go jusqu'ici
+def test_find_rows_by_line():
+    from gdbtrace.trace.etm.listing import TraceRow, find_rows
+    rows = [TraceRow(-6, "instruction", 0x10, "f", "a", "/x/main.c", 4),
+            TraceRow(-5, "instruction", 0x12, "f", "b", "/x/main.c", 4),
+            TraceRow(-4, "instruction", 0x14, "f", "c", "/x/main.c", 5),
+            TraceRow(-3, "exception", None, "", "SysTick"),
+            TraceRow(-2, "instruction", 0x10, "f", "a", "/x/main.c", 4),
+            TraceRow(-1, "instruction", 0x10, "g", "a", "/y/other.c", 4)]
+    assert find_rows(rows, "ligne main.c:4") == [0, 4]          # chaque passage, une fois
+    assert find_rows(rows, "line /autre/chemin/main.c:5") == [2]  # nom de base comparé
+    assert find_rows(rows, "ligne main.c:9") == [] and find_rows(rows, "ligne main.c") == []
+
+
+def stop_in(app, func):
+    assert pump_until(app, lambda: app.session.state == "stopped" and app.current_frame is not None
+                      and app.current_frame.func == func), app.current_frame
+
+
+@needs_display
+def test_context_menu_and_run_to_cursor(elf, tmp_path):
+    """Menu de la ligne (entrées grisées en marche), F9, Go jusqu'ici (Ctrl+F10 : arrivée à la
+    ligne, aucun breakpoint laissé), Placer le PC ici (dans la fonction ; hors d'elle après
+    confirmation), Watch, Désassemblage ↔ Source."""
+    from test_gui import close_app, connected_app
+    from test_ihm import drive
+
+    from gdbtrace.views.code import DisasmView
+    from gdbtrace.views.data import WatchView
+    app = connected_app(elf, tmp_path)
+    try:
+        s = app.session
+        s.break_("main", temporary=True)
+        app.go()
+        stop_in(app, "main")
+        v = app.source_view()
+        main_c = app.find_source("main.c")
+        v.show_file(main_c)
+        app.root.update()
+
+        def labels(m):
+            return {m.entrycget(i, "label"): i for i in range(m.index("end") + 1)
+                    if m.type(i) == "command"}
+        inc = line_of(MAIN_C, "counter++;")
+        v.set_cursor(inc)
+        v.click = (inc, v.lines[inc - 1].index("counter") + 1)
+        m = v.build_menu()
+        items = labels(m)
+        for want in ("Breakpoint ici", "Breakpoint avec options…", "Go jusqu'ici", "Placer le PC ici",
+                     "Ajouter « counter » au Watch", "Afficher « counter » en mémoire",
+                     "Aller à la définition de « counter »", "Désassemblage de la ligne", "Copier"):
+            assert want in items, (want, list(items))
+        assert m.entrycget(items["Go jusqu'ici"], "accelerator") == "Ctrl+F10"
+        assert m.entrycget(items["Chercher la ligne dans la trace"], "state") == "disabled"   # sans trace
+        m.invoke(items["Ajouter « counter » au Watch"])
+        app.root.update()
+        assert "counter" in app.views.find(WatchView).roots
+
+        # F9 au curseur, deux fois
+        v.text.focus_force()
+        app.root.update()
+        v.text.event_generate("<F9>")
+        app.root.update()
+        assert [bp.line for bp in app.cached_breakpoints] == [inc]
+        assert labels(v.build_menu()).get("Retirer le breakpoint") is not None
+        v.text.event_generate("<F9>")
+        app.root.update()
+        assert app.cached_breakpoints == []
+
+        # Go jusqu'ici par Ctrl+F10 : arrêt sur la ligne, rien ne reste
+        v.text.event_generate("<Control-F10>")
+        assert pump_until(app, lambda: s.state == "stopped" and app.current_frame is not None
+                          and app.current_frame.line == inc)
+        assert s.breakpoints() == [] and app.cached_breakpoints == []
+        pump_until(app, lambda: False, 0.2)
+
+        # Placer le PC ici, dans main : la ligne d'après la boucle d'animation
+        nxt = line_of(MAIN_C, "animate(counter);")
+        v.set_cursor(nxt)
+        app.set_pc_at_cursor(v)
+        import re
+        pc = int(re.search(r"0x[0-9a-f]+", s.evaluate("$pc")).group(), 16)
+        assert pc == min(app._line_addresses(main_c, nxt))
+        assert app.current_frame.line == nxt
+        # hors de la fonction : confirmation refusée, PC inchangé
+        v.set_cursor(line_of(MAIN_C, "uint32_t t = a + b;"))
+        drive(app.root, lambda d: d.choose(1))                    # « Non »
+        app.set_pc_at_cursor(v)
+        assert app.current_frame.line == nxt
+
+        # Désassemblage de la ligne, puis retour à la Source par le menu
+        v.set_cursor(inc)
+        v._disassemble_line()
+        dis = app.views.find(DisasmView)
+        loc = dis.cursor_location()
+        assert loc == {"addr": min(app._line_addresses(main_c, inc))}
+        dm = dis.build_menu()
+        dl = labels(dm)
+        assert "Source de l'instruction" in dl and "Chercher l'instruction dans la trace" in dl
+        v.set_cursor(1)
+        dm.invoke(dl["Source de l'instruction"])
+        assert app.source_view().cursor_line == inc
+
+        # en marche : grisé
+        app.go()
+        assert pump_until(app, lambda: s.state == "running" and v.pc_line is None)
+        m = v.build_menu()
+        items = labels(m)
+        for name in ("Go jusqu'ici", "Placer le PC ici", "Breakpoint ici", "Désassemblage de la ligne"):
+            assert m.entrycget(items[name], "state") == "disabled", name
+        assert m.entrycget(items["Copier"], "state") == "normal"
+        assert v.copy_selection_or_line() == v.lines[inc - 1]
+        app.halt()
+        assert pump_until(app, lambda: s.state == "stopped")
+    finally:
+        close_app(app)
+
+
+@needs_display
+def test_find_line_in_trace(elf, tmp_path):
+    """Chercher la ligne dans la trace (ETM simulé) : chaque passage de la ligne, la ligne
+    choisie dans le listing est bien celle du source."""
+    from test_gui import close_app, connected_app
+
+    from gdbtrace.views.trace import TraceView
+    app = connected_app(elf, tmp_path, etm_sim=True)
+    try:
+        s = app.session
+        body = line_of(MAIN_C, "uint32_t t = a + b;")
+        s.break_("animate")                   # après update_sensor, donc après fib
+        app.go()
+        stop_in(app, "animate")
+        assert pump_until(app, lambda: app.trace.etm.stats["instructions"] > 100 and not app.trace.etm_busy)
+        v = app.source_view()
+        v.show_file(app.find_source("main.c"))
+        v.set_cursor(body)
+        m = v.build_menu()
+        k = next(i for i in range(m.index("end") + 1) if m.type(i) == "command"
+                 and m.entrycget(i, "label") == "Chercher la ligne dans la trace")
+        assert m.entrycget(k, "state") == "normal"
+        m.invoke(k)
+        tv = app.views.find(TraceView)
+        hits = tv._hits
+        assert hits, app.status.get()
+        rows = tv.rows
+        runs = [i for i, r in enumerate(rows) if r.kind == "instruction" and r.line == body
+                and r.file and r.file.endswith("main.c")
+                and not (i and rows[i - 1].line == body and rows[i - 1].kind == "instruction")]
+        assert hits == runs
+        sel = tv.listing.selection()
+        assert sel and tv._row_iids.index(sel[0]) == hits[0]
+        assert "passage(s)" in app.status.get()
     finally:
         close_app(app)

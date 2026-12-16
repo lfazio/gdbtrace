@@ -3,6 +3,7 @@ Trace.FindAll) et exporté (CSV), commun à la vue, aux scripts et au serveur MC
 from __future__ import annotations
 
 import csv
+import os
 from dataclasses import dataclass
 
 from .qemu_log import CycleMark, ExcEntry, ExcReturn, TimeMark, TraceGap
@@ -29,6 +30,7 @@ class TraceRow:
 
 
 TASK_WORDS = ("tâche", "tache", "task")
+LINE_WORDS = ("ligne", "line")
 
 
 def listing_rows(events, image, symbols, offset: int = 0, segments=None,
@@ -87,6 +89,8 @@ def find_rows(rows: list[TraceRow], query: str) -> list[int]:
     - `tâche NOM` (trace par tâche) : chaque reprise de la tâche (début de ses segments) ;
       suivi d'une autre recherche (`tâche producer exception`), celle-ci parmi les lignes de
       la tâche ;
+    - `ligne FICHIER:N` (ou `line`) : chaque exécution de la ligne N du fichier (nom de base
+      comparé), c'est-à-dire la première instruction de chaque passage ;
     - sinon : le texte dans l'instruction, la fonction ou le fichier (sans casse)."""
     q = query.strip()
     if not q:
@@ -101,6 +105,16 @@ def find_rows(rows: list[TraceRow], query: str) -> list[int]:
         if not tail:
             return [i for k, i in enumerate(mine) if k == 0 or mine[k - 1] != i - 1]
         return [mine[j] for j in find_rows([rows[i] for i in mine], tail)]
+    if first.lower() in LINE_WORDS:
+        file, _, num = rest.strip().rpartition(":")
+        try:
+            line = int(num)
+        except ValueError:
+            return []
+        base = os.path.basename(file.strip())
+        on = [r.kind == "instruction" and r.line == line and bool(r.file)
+              and os.path.basename(r.file) == base for r in rows]
+        return [i for i, ok in enumerate(on) if ok and (i == 0 or not on[i - 1])]
     try:
         addr = int(q, 16) if not low.startswith("0x") else int(q, 0)
         hexlike = all(c in "0123456789abcdefx" for c in low)

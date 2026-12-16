@@ -1107,11 +1107,16 @@ class Session:
         self.gdb.command("-exec-continue")
         return num
 
-    def _hidden_break(self, addr: int, condition: str | None = None) -> str:
+    def _hidden_break(self, addr: int | str, condition: str | None = None) -> str:
         """Breakpoint masqué de breakpoints() (`_transient`) à `addr`, conditionné par
         `condition` : matériel si le FPB l'atteint (code en flash : rien à réécrire), sinon
-        logiciel. Rend son numéro."""
+        logiciel. `addr` peut être un lieu de gdb (`main.c:42`, une fonction) : gdb pose toutes
+        les adresses de la ligne, comme pour un breakpoint ordinaire. Rend son numéro."""
         cond = f'-c "{_mi_quote(condition)}" ' if condition else ""
+        if isinstance(addr, str):
+            num = self.gdb.command(f'-break-insert {cond}"{_mi_quote(addr)}"')["bkpt"]["number"]
+            self._transient.add(num)
+            return num
         num = None
         if not self.riscv and self._hw_breakpoint_reaches(addr):
             try:
@@ -1130,10 +1135,12 @@ class Session:
         except GdbError:                        # déjà supprimé
             pass
 
-    def go_break(self, addr: int, condition: str | None = None) -> str:
-        """Go jusqu'à `addr` quand `condition` (expression gdb) est vraie : breakpoint masqué,
-        retiré à la reprise suivante comme le watchpoint de Go.Till (`go_task` : reprise d'une
-        tâche du RTOS). N'attend pas l'arrêt. Rend le numéro du breakpoint."""
+    def go_break(self, addr: int | str, condition: str | None = None) -> str:
+        """Go jusqu'à `addr` (adresse, ou lieu de gdb : `main.c:42`) quand `condition`
+        (expression gdb) est vraie : breakpoint masqué, retiré à la reprise suivante comme le
+        watchpoint de Go.Till (`go_task` : reprise d'une tâche du RTOS ; Go jusqu'ici de la
+        Source). Un autre breakpoint arrête avant, comme Go. N'attend pas l'arrêt. Rend le
+        numéro du breakpoint."""
         self._drop_transient()
         num = self._hidden_break(addr, condition)
         self._continuing = True

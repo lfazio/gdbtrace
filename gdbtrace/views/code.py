@@ -99,7 +99,105 @@ class _CodeText(theme.Text):
                            relief="solid", borderwidth=1, underline=True)
 
 
-class SourceView(View):
+def _menu_state(ok: bool) -> str:
+    return "normal" if ok else "disabled"
+
+
+def _short(expr: str, n: int = 28) -> str:
+    return expr if len(expr) <= n else expr[:n - 1] + "…"
+
+
+class _CodeMenu:
+    """Menu contextuel commun à la Source et au Désassemblage (clic droit, Maj+F10), sur la
+    ligne du curseur : breakpoint, Go jusqu'ici, Placer le PC ici, Watch, Mémoire, définition,
+    Désassemblage / Source, Chercher dans la trace, Copier. Les entrées qui demandent une cible
+    arrêtée sont grisées sinon."""
+
+    menu = None
+
+    def _right_click(self, event) -> str:
+        self.hover.cancel()
+        self._clicked(event)
+        self.context_menu(event.x_root, event.y_root)
+        return "break"
+
+    def context_menu(self, x: int | None = None, y: int | None = None) -> None:
+        m = self.build_menu()
+        if m is None:
+            return
+        if x is None or y is None:               # clavier : sous la ligne du curseur
+            box = self.text.bbox(f"{self._cursor_row()}.0") or (0, 0, 0, 0)
+            x = self.text.winfo_rootx() + box[0] + 40
+            y = self.text.winfo_rooty() + box[1] + box[3]
+        try:
+            m.tk_popup(x, y)
+        finally:
+            m.grab_release()
+
+    def build_menu(self):
+        """Menu de la ligne du curseur (None sans ligne), entrées selon l'état de la cible."""
+        loc = self.cursor_location()
+        if loc is None:
+            return None
+        app, cmds = self.app, self.app.commands
+        stopped = self.stopped
+        if self.menu is not None:
+            try:
+                self.menu.destroy()
+            except tk.TclError:
+                pass
+        m = self.menu = theme.Menu(self, tearoff=False)
+        has_bp = app._breakpoint_at(**loc) is not None
+        m.add_command(label="Retirer le breakpoint" if has_bp else "Breakpoint ici",
+                      accelerator=cmds.key("source.toggle_bp"), state=_menu_state(stopped),
+                      command=lambda: app.toggle_bp_at_cursor(self))
+        m.add_command(label="Breakpoint avec options…", state=_menu_state(stopped),
+                      command=lambda: app.breakpoint_with_options(self))
+        m.add_separator()
+        m.add_command(label="Go jusqu'ici", accelerator=cmds.key("run.to_cursor"),
+                      state=_menu_state(stopped), command=lambda: app.run_to_cursor(self))
+        m.add_command(label="Placer le PC ici", state=_menu_state(stopped),
+                      command=lambda: app.set_pc_at_cursor(self))
+        m.add_separator()
+        expr, word = self.expression_at_cursor(), self.word_at_cursor()
+        if expr:
+            m.add_command(label=f"Ajouter « {_short(expr)} » au Watch", state=_menu_state(self.connected),
+                          command=lambda: app.add_watch(expr))
+            m.add_command(label=f"Afficher « {_short(expr)} » en mémoire", state=_menu_state(stopped),
+                          command=lambda: app.memory_of(expr))
+        if word:
+            m.add_command(label=f"Aller à la définition de « {_short(word)} »",
+                          accelerator=cmds.key("source.definition"),
+                          command=lambda: app.goto_definition(word))
+        self._other_view_entry(m, loc, stopped)
+        if "addr" in loc:
+            query = f"{loc['addr']:#x}"
+            label = "Chercher l'instruction dans la trace"
+        else:
+            query = f"ligne {os.path.basename(loc['file'])}:{loc['line']}"
+            label = "Chercher la ligne dans la trace"
+        m.add_command(label=label, state=_menu_state(app.has_instruction_trace()),
+                      command=lambda: app.find_in_trace(query))
+        m.add_separator()
+        m.add_command(label="Copier", command=self.copy_selection_or_line)
+        return m
+
+    def copy_selection_or_line(self) -> str:
+        t = self.text
+        try:
+            text = t.get("sel.first", "sel.last")
+        except tk.TclError:
+            row = self._cursor_row()
+            text = t.get(f"{row}.0", f"{row}.end")[self._text_col(row):]
+        t.clipboard_clear()
+        t.clipboard_append(text)
+        return text
+
+    def _cursor_row(self) -> int:
+        return getattr(self, "cursor_line", None) or getattr(self, "cursor_row", None) or 1
+
+
+class SourceView(_CodeMenu, View):
     title = "Source"
     kind = "source"
 
@@ -126,6 +224,7 @@ class SourceView(View):
         sb.pack(side="right", fill="y")
         self.text.bind("<Double-1>", self._toggle_bp)
         self.text.bind("<ButtonRelease-1>", self._clicked, add="+")
+        self.text.bind("<Button-3>", self._right_click)
         self.current_file: str | None = None
         self.lines: list[str] = []
         self.cursor_line: int | None = None
@@ -168,6 +267,40 @@ class SourceView(View):
         if self.cursor_line:
             return self.current_file, self.cursor_line
         return self.current_file, int(self.text.index("@0,0").split(".")[0])
+
+    def cursor_location(self) -> dict | None:
+        if not self.current_file or not self.cursor_line or not self.lines:
+            return None
+        return {"file": self.current_file, "line": self.cursor_line}
+
+    def expression_at_cursor(self) -> str:
+        """Sélection (si elle ne change rien), sinon l'expression au dernier point cliqué."""
+        try:
+            sel = self.text.get("sel.first", "sel.last").strip()
+        except tk.TclError:
+            sel = ""
+        if sel:
+            return sel if hover.safe_expression(sel) else ""
+        if self.click and self.click[0] == self.cursor_line and 0 < self.click[0] <= len(self.lines):
+            return hover.expression_at(self.lines[self.click[0] - 1], self.click[1])
+        return ""
+
+    def _text_col(self, row: int) -> int:
+        return GUTTER
+
+    def _other_view_entry(self, m, loc: dict, stopped: bool) -> None:
+        m.add_command(label="Désassemblage de la ligne", state=_menu_state(stopped),
+                      command=self._disassemble_line)
+
+    def _disassemble_line(self) -> None:
+        loc = self.cursor_location()
+        if loc is None:
+            return
+        addrs = self.app._line_addresses(loc["file"], loc["line"])
+        if not addrs:
+            self.app.status.set(f"{os.path.basename(loc['file'])}:{loc['line']} : pas de code à cette ligne")
+            return
+        self.app.show_disassembly(addrs[0])
 
     def word_at_cursor(self) -> str:
         """Sélection (une ligne), sinon l'identifiant au dernier point cliqué."""
@@ -482,7 +615,7 @@ def source_lines(path: str) -> list[str]:
     return _SOURCE_CACHE[path]
 
 
-class DisasmView(View):
+class DisasmView(_CodeMenu, View):
     """List.Asm / List.Mix : désassemblage, avec option source C intercalée."""
     title = "Désassemblage"
     kind = "disasm"
@@ -508,6 +641,10 @@ class DisasmView(View):
         self.text.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.text.bind("<Double-1>", self._toggle_bp)
+        self.text.bind("<ButtonRelease-1>", self._clicked, add="+")
+        self.text.bind("<Button-3>", self._right_click)
+        self.cursor_row: int | None = None
+        self.click: tuple[int, int] | None = None     # (ligne de texte, colonne)
         self.line_addr: dict[int, int] = {}
         self.line_src: dict[int, tuple[str, int]] = {}     # ligne de texte -> (fichier, ligne C)
         self.line_col: dict[int, int] = {}       # ligne de texte -> colonne de l'instruction / du C
@@ -515,6 +652,74 @@ class DisasmView(View):
         self._center: int | None = None
         self._pc: int | None = None
         self.hover = hover.HoverController(self, self.text, self._hover_expr)
+
+    # ------------------------------------------------------------------ curseur, menu
+    def _clicked(self, event) -> None:
+        row, col = (int(x) for x in self.text.index(f"@{event.x},{event.y}").split("."))
+        self.click = (row, col)
+        self.set_cursor(row)
+
+    def set_cursor(self, row: int | None) -> None:
+        """Ligne du curseur : une instruction ou une ligne C intercalée."""
+        t = self.text
+        t.tag_remove("cursor", "1.0", "end")
+        if row not in self.line_addr and row not in self.line_src:
+            self.cursor_row = None
+            return
+        self.cursor_row = row
+        t.tag_add("cursor", f"{row}.0", f"{row + 1}.0")
+
+    def set_cursor_addr(self, addr: int) -> None:
+        row = next((r for r, a in self.line_addr.items() if a == addr), None)
+        self.set_cursor(row)
+        if row:
+            self.text.see(f"{row}.0")
+
+    def cursor_location(self) -> dict | None:
+        row = self.cursor_row
+        if row in self.line_addr:
+            return {"addr": self.line_addr[row]}
+        if row in self.line_src:
+            file, line = self.line_src[row]
+            return {"file": file, "line": line}
+        return None
+
+    def _text_col(self, row: int) -> int:
+        return self.line_col.get(row, 0)
+
+    def _click_text(self) -> tuple[str, int] | None:
+        """(texte C, colonne) du dernier clic s'il est sur la ligne C du curseur."""
+        if not self.click or self.click[0] != self.cursor_row or self.cursor_row not in self.line_src:
+            return None
+        row, col = self.click
+        start = self.line_col.get(row, 0)
+        if col < start:
+            return None
+        return self.text.get(f"{row}.0", f"{row}.end")[start:], col - start
+
+    def expression_at_cursor(self) -> str:
+        try:
+            sel = self.text.get("sel.first", "sel.last").strip()
+        except tk.TclError:
+            sel = ""
+        if sel:
+            return sel if hover.safe_expression(sel) else ""
+        at = self._click_text()
+        return hover.expression_at(*at) if at else ""
+
+    def word_at_cursor(self) -> str:
+        at = self._click_text()
+        return word_at(*at) if at else ""
+
+    def _other_view_entry(self, m, loc: dict, stopped: bool) -> None:
+        if "addr" in loc:
+            syms = self.app.symbols
+            le = syms.line_at(loc["addr"]) if syms else None
+            m.add_command(label="Source de l'instruction", state=_menu_state(le is not None),
+                          command=lambda: le and self.app.show_source(le.file, le.line))
+        else:
+            m.add_command(label="Ligne dans la Source",
+                          command=lambda: self.app.show_source(loc["file"], loc["line"]))
 
     def _hover_expr(self, index: str) -> str:
         """Registre survolé dans une instruction (cible arrêtée), expression C dans une ligne de
@@ -599,6 +804,7 @@ class DisasmView(View):
                 n += 1
             t.configure(state="disabled")
             self.window = (start, end)
+            self.cursor_row = None
         self._decorate(center)
 
     def _decorate(self, pc: int | None) -> None:
