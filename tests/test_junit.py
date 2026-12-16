@@ -146,11 +146,10 @@ def test_dialog_keeps_the_junit_report(tmp_path):
     sans rapport reste un simple chemin."""
     if not os.environ.get("DISPLAY"):
         pytest.skip("pas de DISPLAY")
-    import tkinter as tk
-
     from gdbtrace.core.config import SessionConfig
+    from gdbtrace.gui import theme
     from gdbtrace.gui.config_dialog import ConfigEditor
-    root = tk.Tk()
+    root = theme.make_root()        # racine thémée : le Style de ttkbootstrap s'y lie
     root.withdraw()
     try:
         data = {"cible": {"elf": "fw.elf"}, "script": {"fichier": "ci.py", "junit": "r.xml"}}

@@ -36,7 +36,14 @@ except Exception:  # noqa: BLE001 - absent ou cassé : IHM au thème ttk de base
     AVAILABLE = False
 
 if AVAILABLE:
-    Text, Listbox, Menu, Toplevel = tb.Text, tb.Listbox, tb.Menu, tb.Toplevel
+    Text, Listbox, Menu = tb.Text, tb.Listbox, tb.Menu
+
+    class Toplevel(tb.Toplevel):
+        """`ttkbootstrap.Toplevel` au contrat de `tk.Toplevel` : le parent en premier argument
+        (celui de ttkbootstrap est le titre)."""
+
+        def __init__(self, master: tk.Misc | None = None, **kw):
+            super().__init__(master=master, iconphoto=None, **kw)
 else:
     Text, Listbox, Menu, Toplevel = tk.Text, tk.Listbox, tk.Menu, tk.Toplevel
 
@@ -201,6 +208,34 @@ def hint(master, text: str, **kw) -> ttk.Label:
     return ttk.Label(master, text=text, foreground=palette().ink2, **kw)
 
 
+#: fonds des badges sans ttkbootstrap (texte blanc), par sorte
+FALLBACK_BADGES = {"primary": "#6a3d9a", "secondary": "#8a8a8a", "success": "#208020",
+                   "info": "#1f5f8b", "warning": "#8a3c00", "danger": "#b03030"}
+
+
+def badge(master, kind: str = "secondary", pad: tuple[int, int] = (4, 1), **kw) -> tk.Widget:
+    """Étiquette pleine (barre d'état, bandeaux) : fond de la couleur `kind` du thème (primary,
+    secondary, success, info, warning, danger), texte contrasté ; suit les bascules de thème."""
+    if AVAILABLE:
+        w = tb.Label(master, bootstyle=f"@{kind}", padding=pad, **kw)
+    else:
+        w = tk.Label(master, fg="white", bg=FALLBACK_BADGES[kind], padx=pad[0], pady=pad[1], **kw)
+    w.badge_kind = kind
+    return w
+
+
+def set_badge(w, kind: str | None = None, **kw) -> None:
+    """Change la sorte d'un badge (`badge`) et ses options (texte…)."""
+    if kind is not None and kind != getattr(w, "badge_kind", None):
+        if AVAILABLE:
+            kw["bootstyle"] = f"@{kind}"
+        else:
+            kw["bg"] = FALLBACK_BADGES[kind]
+        w.badge_kind = kind
+    if kw:
+        w.configure(**kw)
+
+
 # ====================================================================== graphiques
 @dataclass(frozen=True)
 class Chart:
@@ -215,6 +250,7 @@ class Chart:
     muted: str
     grid: str
     axis: str
+    tip: str            # fond des info-bulles posées sur le graphique
     #: encre d'une étiquette posée sur une teinte (blanc, sauf sur le jaune et le gris en clair)
     label_inks: tuple
     other_label: str
@@ -230,14 +266,14 @@ CHART_LIGHT = Chart(
     dark=False,
     slots=("#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6"),
     other="#c3c2b7", surface="#fcfcfb", ink="#0b0b0b", ink2="#52514e", muted="#898781",
-    grid="#e1e0d9", axis="#c3c2b7",
+    grid="#e1e0d9", axis="#c3c2b7", tip="#ffffff",
     label_inks=("#ffffff", "#ffffff", "#ffffff", "#0b0b0b", "#ffffff", "#ffffff", "#ffffff"),
     other_label="#0b0b0b")
 CHART_DARK = Chart(
     dark=True,
     slots=("#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c", "#9085e9"),
     other="#5f5e5a", surface="#1a1a19", ink="#f0efec", ink2="#c3c2b7", muted="#898781",
-    grid="#2c2c2a", axis="#383835",
+    grid="#2c2c2a", axis="#383835", tip="#262625",
     label_inks=("#ffffff",) * 7, other_label="#ffffff")
 
 
@@ -368,5 +404,5 @@ def palette() -> Palette:
 
 
 __all__ = ["AVAILABLE", "Text", "Listbox", "Menu", "Toplevel", "Palette", "Chart", "FALLBACK",
-           "chart", "palette", "hint", "make_root", "adopt_root", "release", "reset_if_stale",
+           "chart", "palette", "hint", "badge", "set_badge", "make_root", "adopt_root", "release", "reset_if_stale",
            "families", "current", "use", "mix", "legible", "contrast", "version"]

@@ -19,11 +19,10 @@ from tkinter import ttk
 from ..gui.view_base import View
 from ..trace.timing import EXCEPTION, TimingAnalyzer, TimingResult
 
-# Palette catégorielle de référence (slots 1 à 7, validés : scripts/validate_palette.js)
-SLOTS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6"]
-OTHER = "#c3c2b7"                       # « Autres » : gris neutre (jamais une teinte générée)
-SURFACE, INK, INK2, MUTED, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#898781", "#e1e0d9"
-LABEL_INK = {SLOTS[3]: INK, OTHER: INK}  # texte noir sur le jaune et le gris, blanc ailleurs
+# Couleurs des graphiques : palette catégorielle de référence et chrome (surface, encres,
+# grille), claires ou sombres selon le thème : App.chart (gui/theme.Chart). Une entité garde son
+# numéro de slot d'une analyse et d'un thème à l'autre.
+N_SLOTS = 7
 
 ROW, TOP, LEFT = 22, 26, 6               # hauteur de rangée, place de l'axe, marge
 
@@ -123,11 +122,11 @@ class TimingView(View):
         for cid, label, width in icols:
             self.irqs.heading(cid, text=label)
             self.irqs.column(cid, width=width, stretch=False, anchor="e")
-        ttk.Label(f_irq, foreground=MUTED, wraplength=700, justify="left",
+        self.irq_note = ttk.Label(f_irq, wraplength=700, justify="left",
                   text="Durée : de l'entrée au retour, sans les exceptions plus prioritaires. Période : entre "
                        "deux entrées ; gigue = plus longue − plus courte. Entrée : cycles de l'empilement. La "
-                       "latence entre la demande d'interruption et l'entrée ne se voit pas dans la trace."
-                  ).pack(side="bottom", fill="x", padx=4, pady=2)
+                       "latence entre la demande d'interruption et l'entrée ne se voit pas dans la trace.")
+        self.irq_note.pack(side="bottom", fill="x", padx=4, pady=2)
         isb = ttk.Scrollbar(f_irq, orient="vertical", command=self.irqs.yview)
         self.irqs.configure(yscrollcommand=isb.set)
         self.irqs.pack(side="left", fill="both", expand=True)
@@ -136,7 +135,7 @@ class TimingView(View):
         self.dist = DistributionPanel(f_dist, self)
         self.chart = FlameChart(f_chart, self)
         self.result: TimingResult | None = None
-        self.color_of: dict[str, str] = {}
+        self.color_of: dict[str, int] = {}     # entité → numéro de slot de App.chart
         self._sort_key, self._sort_rev = "gross", True
         self._generation = -1
         self._busy = False
@@ -251,16 +250,26 @@ class TimingView(View):
         self.color_of = {n: c for n, c in self.color_of.items() if n in stats}
         used = set(self.color_of.values())
         for st in sorted(stats.values(), key=lambda s: (-s.gross, s.name)):
-            if len(used) == len(SLOTS):
+            if len(used) == N_SLOTS:
                 break
             if st.name in self.color_of or st.gross <= 0:
                 continue
-            free = next(c for c in SLOTS if c not in used)
+            free = next(c for c in range(N_SLOTS) if c not in used)
             self.color_of[st.name] = free
             used.add(free)
 
+    def slot(self, name: str) -> int | None:
+        """Numéro de slot de l'entité, None pour « Autres »."""
+        return self.color_of.get(name)
+
     def color(self, name: str) -> str:
-        return self.color_of.get(name, OTHER)
+        return self.app.chart.color(self.color_of.get(name))
+
+    def apply_theme(self, p) -> None:
+        super().apply_theme(p)
+        self.irq_note.configure(foreground=p.muted)
+        self.dist.apply_theme(p)
+        self.chart.apply_theme(p)
 
     # ------------------------------------------------------------------ unités
     def fmt(self, cycles: float | None) -> str:
@@ -419,14 +428,15 @@ class DistributionPanel:
                           state="readonly", width=8)
         cb.pack(side="left", padx=2)
         cb.bind("<<ComboboxSelected>>", lambda _e: self.render())
-        self.info = ttk.Label(top, text="", foreground=MUTED)
+        self.info = ttk.Label(top, text="")
         self.info.pack(side="left", padx=8)
         body = ttk.PanedWindow(master, orient="horizontal")
         body.pack(fill="both", expand=True)
         left = ttk.Frame(body)
-        self.canvas = tk.Canvas(left, background=SURFACE, highlightthickness=0, height=220)
+        # surface du graphique (pas celle du thème) : tk.Canvas, fond posé par apply_theme
+        self.canvas = tk.Canvas(left, background=view.app.chart.surface, highlightthickness=0, height=220)
         self.canvas.pack(fill="both", expand=True)
-        self.tip = ttk.Label(left, text="", foreground=INK2)
+        self.tip = ttk.Label(left, text="")
         self.tip.pack(fill="x", padx=4)
         right = ttk.Frame(body)
         body.add(left, weight=3)
@@ -446,6 +456,12 @@ class DistributionPanel:
         self.result: TimingResult | None = None
         self.dist = None
         self._where: dict[str, int] = {}
+
+    def apply_theme(self, p) -> None:
+        self.info.configure(foreground=p.muted)
+        self.tip.configure(foreground=p.ink2)
+        self.canvas.configure(background=self.view.app.chart.surface)
+        self.draw()
 
     # ------------------------------------------------------------------ données
     def set_result(self, result: TimingResult) -> None:
@@ -510,9 +526,10 @@ class DistributionPanel:
     def draw(self) -> None:
         c = self.canvas
         c.delete("all")
+        ch = self.view.app.chart
         d = self.dist
         if d is None or not d.count:
-            c.create_text(8, 16, anchor="w", fill=MUTED,
+            c.create_text(8, 16, anchor="w", fill=ch.muted,
                           text="Pas d'appel complet : lancez la cible, arrêtez-la, puis Analyser.")
             return
         w, h = max(c.winfo_width(), 200), max(c.winfo_height(), 120)
@@ -522,8 +539,8 @@ class DistributionPanel:
         k = 1
         while k * step <= peak:                       # grille horizontale récessive
             y = y1 - (y1 - y0) * k * step / peak
-            c.create_line(x0, y, x1, y, fill=GRID)
-            c.create_text(x0 - 4, y, anchor="e", text=f"{k * step:g}", fill=MUTED, font=("TkDefaultFont", 8))
+            c.create_line(x0, y, x1, y, fill=ch.grid)
+            c.create_text(x0 - 4, y, anchor="e", text=f"{k * step:g}", fill=ch.muted, font=("TkDefaultFont", 8))
             k += 1
         n = len(d.bins)
         slot = (x1 - x0) / n
@@ -532,14 +549,14 @@ class DistributionPanel:
                 continue
             top = y1 - (y1 - y0) * b.count / peak
             c.create_rectangle(x0 + i * slot + 1, min(top, y1 - 1), x0 + (i + 1) * slot - 1, y1,
-                               fill=SLOTS[0], outline="")
-        c.create_line(x0, y1, x1, y1, fill=INK2)       # ligne de base
+                               fill=ch.slots[0], outline="")
+        c.create_line(x0, y1, x1, y1, fill=ch.ink2)       # ligne de base
         for i in sorted({0, n // 2, n}):              # bornes : début, milieu, fin
             edge = d.bins[i].low if i < n else d.bins[-1].high
             c.create_text(x0 + i * slot, y1 + 4, anchor="n" if 0 < i < n else ("nw" if i == 0 else "ne"),
-                          text=self._fmt(edge), fill=INK2, font=("TkDefaultFont", 8))
-        c.create_text(x1, h - 2, anchor="se", text=d.unit, fill=MUTED, font=("TkDefaultFont", 8))
-        c.create_text(x0 - 4, y0 - 4, anchor="se", text="appels", fill=MUTED, font=("TkDefaultFont", 8))
+                          text=self._fmt(edge), fill=ch.ink2, font=("TkDefaultFont", 8))
+        c.create_text(x1, h - 2, anchor="se", text=d.unit, fill=ch.muted, font=("TkDefaultFont", 8))
+        c.create_text(x0 - 4, y0 - 4, anchor="se", text="appels", fill=ch.muted, font=("TkDefaultFont", 8))
 
     def bin_at(self, x: float):
         d = self.dist
@@ -577,9 +594,10 @@ class FlameChart:
         top = ttk.Frame(master)
         top.pack(fill="x")
         ttk.Button(top, text="Tout afficher", command=self.reset_zoom).pack(side="left", padx=2, pady=2)
-        ttk.Label(top, text="molette : zoom — glisser : déplacer — clic : source — pointillés : appel partiel",
-                  foreground=MUTED).pack(side="left", padx=8)
-        self.canvas = tk.Canvas(master, background=SURFACE, highlightthickness=0, height=260)
+        self.help = ttk.Label(top, text="molette : zoom — glisser : déplacer — clic : source — "
+                                        "pointillés : appel partiel")
+        self.help.pack(side="left", padx=8)
+        self.canvas = tk.Canvas(master, background=view.app.chart.surface, highlightthickness=0, height=260)
         self.canvas.pack(fill="both", expand=True)
         self.legend = ttk.Frame(master)
         self.legend.pack(fill="x", pady=2)
@@ -599,6 +617,16 @@ class FlameChart:
         c.bind("<MouseWheel>", lambda e: self.zoom(e.x, 1.25 if e.delta > 0 else 0.8))
         c.bind("<Button-4>", lambda e: self.zoom(e.x, 1.25))
         c.bind("<Button-5>", lambda e: self.zoom(e.x, 0.8))
+
+    @property
+    def ch(self):
+        return self.view.app.chart
+
+    def apply_theme(self, p) -> None:
+        self.help.configure(foreground=p.muted)
+        self.canvas.configure(background=self.ch.surface)
+        self.draw()
+        self._draw_legend()
 
     # ------------------------------------------------------------------ données et vue
     def set_data(self, result: TimingResult) -> None:
@@ -639,9 +667,10 @@ class FlameChart:
         c.delete("all")
         self.items.clear()
         self._hover = None
+        ch = self.ch
         r = self.result
         if r is None or not r.intervals:
-            c.create_text(LEFT + 4, TOP, anchor="w", fill=MUTED,
+            c.create_text(LEFT + 4, TOP, anchor="w", fill=ch.muted,
                           text="Pas encore de trace : lancez la cible puis arrêtez-la.")
             return
         h = c.winfo_height()
@@ -656,10 +685,11 @@ class FlameChart:
             y0 = TOP + iv.depth * ROW + 1
             if y0 > h:
                 continue
-            fill = self.view.color(iv.name)
+            slot = self.view.slot(iv.name)
+            fill = ch.color(slot)
             # 1 px de fond de chaque côté : 2 px d'espace entre deux appels voisins
             rid = c.create_rectangle(x0 + 1, y0, max(x0 + 2, x1 - 1), y0 + ROW - 2, fill=fill,
-                                     outline=INK if (iv.partial_start or iv.partial_end) else "",
+                                     outline=ch.ink if (iv.partial_start or iv.partial_end) else "",
                                      dash=(2, 2) if (iv.partial_start or iv.partial_end) else (),
                                      width=1)
             self.items[rid] = idx
@@ -667,11 +697,12 @@ class FlameChart:
                 chars = int((x1 - x0 - 8) / 7)
                 label = iv.name if len(iv.name) <= chars else iv.name[:max(1, chars - 1)] + "…"
                 c.create_text(x0 + 5, y0 + (ROW - 2) / 2, anchor="w", text=label,
-                              fill=LABEL_INK.get(fill, "#ffffff"), font=("TkDefaultFont", 8),
+                              fill=ch.label_ink(slot), font=("TkDefaultFont", 8),
                               tags=("label",))
 
     def _draw_axis(self, h: int) -> None:
         c = self.canvas
+        ch = self.ch
         v = self.view
         to_unit = (lambda t: t) if v.unit == "cycles" else (lambda t: t * 1e6 / v.app.cpu_hz)
         from_unit = (lambda u: u) if v.unit == "cycles" else (lambda u: u * v.app.cpu_hz / 1e6)
@@ -683,26 +714,28 @@ class FlameChart:
             u = k * step
             if u >= u0:
                 x = self.x_of(from_unit(u))
-                c.create_line(x, TOP - 4, x, h, fill=GRID)                 # grille récessive
+                c.create_line(x, TOP - 4, x, h, fill=ch.grid)              # grille récessive
                 if x < right:
                     c.create_text(x + 2, TOP - 6, anchor="sw", text=f"{u:,.10g}".replace(",", " "),
-                                  fill=MUTED, font=("TkDefaultFont", 8))
+                                  fill=ch.muted, font=("TkDefaultFont", 8))
             k += 1
-        c.create_text(c.winfo_width() - LEFT, TOP - 6, anchor="se", text=v.unit, fill=MUTED,
+        c.create_text(c.winfo_width() - LEFT, TOP - 6, anchor="se", text=v.unit, fill=ch.muted,
                       font=("TkDefaultFont", 8))
-        c.create_line(LEFT, TOP - 1, c.winfo_width() - LEFT, TOP - 1, fill="#c3c2b7")
+        c.create_line(LEFT, TOP - 1, c.winfo_width() - LEFT, TOP - 1, fill=ch.axis)
 
     def _draw_legend(self) -> None:
         for w in self.legend.winfo_children():
             w.destroy()
-        names = [n for n, col in sorted(self.view.color_of.items(), key=lambda kv: SLOTS.index(kv[1]))
+        p = self.view.app.palette
+        names = [n for n, slot in sorted(self.view.color_of.items(), key=lambda kv: kv[1])
                  if self.result and n in self.result.stats]
         for n in names + ["Autres"]:
-            col = self.view.color(n) if n != "Autres" else OTHER
-            sw = tk.Canvas(self.legend, width=12, height=12, background=SURFACE, highlightthickness=0)
+            col = self.view.color(n) if n != "Autres" else self.ch.other
+            # pastille sur le fond du thème (la légende n'est pas sur le graphique)
+            sw = tk.Canvas(self.legend, width=12, height=12, background=p.surface, highlightthickness=0)
             sw.create_rectangle(1, 1, 11, 11, fill=col, outline="")
             sw.pack(side="left", padx=(8, 2))
-            ttk.Label(self.legend, text=n, foreground=INK2).pack(side="left")
+            ttk.Label(self.legend, text=n, foreground=p.ink2).pack(side="left")
 
     # ------------------------------------------------------------------ interaction
     def _item_at(self, x: float, y: float) -> int | None:
@@ -725,7 +758,7 @@ class FlameChart:
         if item != self._hover:
             self._hide_tip()
             self._hover = item
-            self.canvas.itemconfigure(item, outline=INK, width=2)      # la marque survolée réagit
+            self.canvas.itemconfigure(item, outline=self.ch.ink, width=2)   # la marque survolée réagit
         iv = self.result.intervals[self.items[item]]
         v = self.view
         dur = f"{v.fmt(iv.duration)} {v.unit}"
@@ -738,16 +771,17 @@ class FlameChart:
 
     def _show_tip(self, x: float, y: float, value: str, detail: str) -> None:
         c = self.canvas
+        ch = self.ch
         c.delete("tip")
         tx = min(x + 14, max(LEFT, c.winfo_width() - 260))
         ty = y + 16 if y < c.winfo_height() - 50 else y - 46
-        t1 = c.create_text(tx + 8, ty + 6, anchor="nw", text=value, fill=INK,
+        t1 = c.create_text(tx + 8, ty + 6, anchor="nw", text=value, fill=ch.ink,
                            font=("TkDefaultFont", 10, "bold"), tags=("tip",))   # la valeur d'abord
-        t2 = c.create_text(tx + 8, ty + 24, anchor="nw", text=detail, fill=INK2,
+        t2 = c.create_text(tx + 8, ty + 24, anchor="nw", text=detail, fill=ch.ink2,
                            font=("TkDefaultFont", 8), tags=("tip",))
         x0, y0, x1, y1 = c.bbox(t1)
         _, _, x2, y2 = c.bbox(t2)
-        bg = c.create_rectangle(tx, ty, max(x1, x2) + 8, y2 + 6, fill="#ffffff", outline=GRID, tags=("tip",))
+        bg = c.create_rectangle(tx, ty, max(x1, x2) + 8, y2 + 6, fill=ch.tip, outline=ch.grid, tags=("tip",))
         c.tag_lower(bg, t1)
 
     def _hide_tip(self) -> None:
@@ -755,7 +789,7 @@ class FlameChart:
         if self._hover is not None and self._hover in self.items:
             iv = self.result.intervals[self.items[self._hover]]
             partial = iv.partial_start or iv.partial_end
-            self.canvas.itemconfigure(self._hover, outline=INK if partial else "", width=1)
+            self.canvas.itemconfigure(self._hover, outline=self.ch.ink if partial else "", width=1)
         self._hover = None
 
     def _press(self, e) -> None:

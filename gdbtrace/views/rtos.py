@@ -11,10 +11,9 @@ import tkinter as tk
 from tkinter import ttk
 
 from ..core import rtos as rtosmod
+from ..gui import theme
 from ..gui.view_base import View
 
-STATE_COLORS = {"Running": "#107010", "Ready": "#000000", "Blocked": "#2050a0",
-                "Suspended": "#888888", "Deleted": "#b00000"}
 LIVE_ATTEMPTS = 4
 
 
@@ -49,16 +48,11 @@ class RtosView(View):
                                      ("free", "Libre min.", 75), ("cpu", "CPU", 60),
                                      ("wait", "Attend", 150), ("tcb", "TCB", 80)],
                                 ("Tâche", 110), stretch="wait")
-        for state, color in STATE_COLORS.items():
-            self.tasks.tag_configure(state, foreground=color)
         bold = (self.mono.actual("family"), self.mono.actual("size"), "bold")
         self.tasks.tag_configure("current", font=bold)
-        self.tasks.tag_configure("stackwarn", background="#ffd8d8")
-        self.tasks.tag_configure("overflow", background="#ff9090")
-        self.tasks.tag_configure("followed", background="#e4d8f4")
         # double-clic : la tâche est suivie (Registres, Pile, Source… sur son contexte)
         self.tasks.bind("<Double-1>", self._follow)
-        self.menu = tk.Menu(self, tearoff=False)
+        self.menu = theme.Menu(self, tearoff=False)
         self.menu.add_command(label="Suivre cette tâche", command=self._follow)
         self.menu.add_command(label="Revenir au cœur", command=self._unfollow)
         self.menu.add_command(label="Contexte dans une fenêtre", command=self._open_context)
@@ -76,6 +70,14 @@ class RtosView(View):
         self.snap: rtosmod.RtosSnapshot | None = None
         self._warned: set[tuple[int, str]] = set()   # débordements déjà signalés
         self._status("")
+
+    def apply_theme(self, p) -> None:
+        super().apply_theme(p)
+        for state, color in p.state_inks.items():
+            self.tasks.tag_configure(state, foreground=color)
+        self.tasks.tag_configure("stackwarn", background=p.stackwarn_bg)
+        self.tasks.tag_configure("overflow", background=p.overflow_bg, foreground=p.on(p.overflow_bg))
+        self.tasks.tag_configure("followed", background=p.followed_bg)
 
     @staticmethod
     def _tree(master, cols, first, stretch: str | None = None):
@@ -286,7 +288,7 @@ class RtosView(View):
             self.tabs.select(state["tab"])
 
 
-class TaskContextWindow(tk.Toplevel):
+class TaskContextWindow(theme.Toplevel):
     """Registres et pile d'appels d'une tâche ; double-clic sur une frame → source."""
 
     def __init__(self, view: RtosView, task: rtosmod.Task, regs: dict[str, int], frames: list):

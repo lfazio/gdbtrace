@@ -8,6 +8,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from ..core.symbols import symbol_rows
+from ..gui import theme
 from ..gui.view_base import View
 
 MAX_ROWS = 2000          # au-delà, le filtre doit resserrer (un appel Tk par ligne)
@@ -45,7 +46,7 @@ class SymbolsView(View):
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.tree.bind("<Double-1>", lambda _e: self._open())
-        self.menu = tk.Menu(self, tearoff=False)
+        self.menu = theme.Menu(self, tearoff=False)
         self.menu.add_command(label="Source / mémoire", command=self._open)
         self.menu.add_command(label="Ajouter au Watch", command=self._watch)
         self.menu.add_command(label="Désassembler", command=self._disasm)

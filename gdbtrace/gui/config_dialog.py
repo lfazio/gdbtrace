@@ -15,6 +15,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Callable
 
+from . import theme
 from ..core.config import (CIBLE_KEYS, OS_TYPES, SERVER_TYPES, TRUE_BY_DEFAULT, ConfigError,
                            SessionConfig)
 
@@ -60,7 +61,7 @@ QEMU_MACHINES = ["mps2-an385", "mps2-an386", "mps2-an500", "microbit", "mps2-an5
                  "virt"]   # virt : RISC-V (choisie d'office pour un ELF RISC-V)
 
 
-class ConfigEditor(tk.Toplevel):
+class ConfigEditor(theme.Toplevel):
     """Boîte de dialogue d'une configuration. `on_ok(config)` reçoit la configuration validée."""
 
     def __init__(self, parent: tk.Misc, config: SessionConfig,
@@ -86,8 +87,8 @@ class ConfigEditor(tk.Toplevel):
 
         bottom = ttk.Frame(self)
         bottom.pack(fill="x", padx=6, pady=(0, 6))
-        tk.Label(bottom, textvariable=self.error_var, fg="#b00000", anchor="w", justify="left",
-                 wraplength=620).pack(side="left", fill="x", expand=True)
+        ttk.Label(bottom, textvariable=self.error_var, foreground=theme.palette().danger, anchor="w",
+                  justify="left", wraplength=620).pack(side="left", fill="x", expand=True)
         ttk.Button(bottom, text="Annuler", command=self.cancel).pack(side="right")
         ttk.Button(bottom, text="OK", command=self.ok).pack(side="right", padx=4)
         self.bind("<Escape>", lambda _e: self.cancel())
@@ -119,7 +120,7 @@ class ConfigEditor(tk.Toplevel):
             return
         ttk.Label(master, text=label).grid(row=row, column=0, sticky="nw", padx=(0, 6), pady=1)
         if kind == "list":
-            t = tk.Text(master, height=3, width=width - 2, wrap="none")
+            t = theme.Text(master, height=3, width=width - 2, wrap="none")
             t.grid(row=row, column=1, sticky="ew", pady=1)
             self.texts[(section, key)] = t
         elif kind.startswith("choice:"):
@@ -169,12 +170,12 @@ class ConfigEditor(tk.Toplevel):
             messagebox.showinfo("Puce du pack", "aucune puce : donner un CMSIS-Pack (--pack), ou installer "
                                 "des packs (cmsis-toolbox : cpackget)", parent=self)
             return
-        top = tk.Toplevel(self)
+        top = theme.Toplevel(self)
         top.title("Puce du CMSIS-Pack")
         top.transient(self)
         filt = tk.StringVar(top)               # celle de cette fenêtre, pas l'interpréteur par défaut
         ttk.Entry(top, textvariable=filt, width=40).pack(fill="x", padx=6, pady=4)
-        lb = tk.Listbox(top, height=16, width=60)
+        lb = theme.Listbox(top, height=16, width=60)
         lb.pack(fill="both", expand=True, padx=6)
         shown: list = []
 
@@ -216,13 +217,13 @@ class ConfigEditor(tk.Toplevel):
                      width=16).grid(row=0, column=1, sticky="w")
         ttk.Label(fr, text="Autres images (-device loader), une par ligne").grid(
             row=1, column=0, sticky="nw", padx=(0, 6), pady=(4, 0))
-        t = tk.Text(fr, height=2, width=48, wrap="none")
+        t = theme.Text(fr, height=2, width=48, wrap="none")
         t.grid(row=1, column=1, sticky="ew", pady=(4, 0))
         self.texts[("serveur", "qemu-load")] = t
         fr.columnconfigure(1, weight=1)
         fr = self.server_frames["openocd"] = ttk.LabelFrame(holder, text="OpenOCD", padding=6)
         ttk.Label(fr, text="Fichiers de configuration (-f), un par ligne").grid(row=0, column=0, sticky="nw")
-        t = tk.Text(fr, height=3, width=48, wrap="none")
+        t = theme.Text(fr, height=3, width=48, wrap="none")
         t.grid(row=0, column=1, sticky="ew")
         self.texts[("serveur", "openocd")] = t
         ttk.Button(fr, text="Ajouter…", command=lambda: self._browse("serveur", "openocd", "cfg")).grid(

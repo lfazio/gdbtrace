@@ -17,7 +17,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from ..gui.view_base import View
-from .timing import GRID, INK, INK2, MUTED, OTHER, SLOTS, SURFACE, nice_step
+from .timing import N_SLOTS, nice_step
 
 ROW, TOP, LEFT, NAME_W = 20, 22, 6, 110
 #: couloirs dessinés au plus : au-delà, l'image de la chronologie dépasserait ce que X accepte
@@ -41,7 +41,7 @@ class TaskTimeView(View):
         cb.pack(side="left", padx=2)
         cb.bind("<<ComboboxSelected>>", lambda _e: self.render(force=True))
         ttk.Button(bar, text="Effacer", command=self._clear).pack(side="left", padx=4)
-        self.info = ttk.Label(bar, text="", foreground=INK2)
+        self.info = ttk.Label(bar, text="")
         self.info.pack(side="left", padx=8)
         pw = ttk.PanedWindow(self, orient="vertical")
         pw.pack(fill="both", expand=True)
@@ -58,7 +58,8 @@ class TaskTimeView(View):
             self.tree.column(cid, width=width, anchor="e")
         self.tree.pack(fill="both", expand=True)
         self.tree.bind("<Double-1>", lambda _e: self._goto_task(self.tree.focus()))
-        self.canvas = tk.Canvas(bottom, background=SURFACE, highlightthickness=0)
+        # surface du graphique (App.chart), pas celle du thème
+        self.canvas = tk.Canvas(bottom, background=app.chart.surface, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda _e: self.render(force=True))
         self.canvas.bind("<Motion>", self._motion)
@@ -67,9 +68,16 @@ class TaskTimeView(View):
         self._tcb_of_row: dict[str, int] = {}
         self._gen = None
         self._bars: list[tuple[float, float, float, object]] = []   # (x0, x1, y, tranche)
-        self._colors: dict[int, str] = {}
+        self._colors: dict[int, int] = {}           # TCB → numéro de slot de App.chart
         self.redraw_when_shown(self.render)
         self.after(500, self._tick)
+
+    def apply_theme(self, p) -> None:
+        super().apply_theme(p)
+        self.info.configure(foreground=p.ink2)
+        self.canvas.configure(background=self.app.chart.surface)
+        if self.shown:
+            self.render(force=True)
 
     @property
     def sink(self):
@@ -176,7 +184,7 @@ class TaskTimeView(View):
             self.info.configure(text=f"{sink.switches} changements de tâche sur {conv(sink.span):,.1f} {unit}, "
                                      f"{conv(sink.exception_cycles):,.1f} {unit} en exceptions{warn}".replace(",", " "))
         # couleur = identité : les 7 premières par temps brut, ordre fixe ; les autres « Autres »
-        self._colors = {t.tcb: SLOTS[i] if i < len(SLOTS) else OTHER for i, t in enumerate(rows)}
+        self._colors = {t.tcb: i for i, t in enumerate(rows) if i < N_SLOTS}
         self.tree.delete(*self.tree.get_children())
         self._tcb_of_row = {}
         span = sink.span or 1
@@ -190,6 +198,7 @@ class TaskTimeView(View):
 
     def _draw(self, rows) -> None:
         c = self.canvas
+        ch = self.app.chart
         c.delete("all")
         self._bars = []
         slices = self.sink.timeline(WINDOW)
@@ -209,14 +218,14 @@ class TaskTimeView(View):
         k = 0
         while k * step <= conv(t1 - t0) + 1e-12:               # axe récessif
             x = x0 + k * step / conv(t1 - t0) * (x1 - x0)
-            self._grid.append(c.create_line(x, TOP - 4, x, h, fill=GRID))
+            self._grid.append(c.create_line(x, TOP - 4, x, h, fill=ch.grid))
             if x < x1 - 30:
-                c.create_text(x + 2, TOP - 6, anchor="sw", text=f"{k * step:,.10g}".replace(",", " "), fill=MUTED)
+                c.create_text(x + 2, TOP - 6, anchor="sw", text=f"{k * step:,.10g}".replace(",", " "), fill=ch.muted)
             k += 1
-        c.create_text(x1, TOP - 6, anchor="se", text=unit, fill=MUTED)
+        c.create_text(x1, TOP - 6, anchor="se", text=unit, fill=ch.muted)
         for t in rows:
             y = TOP + lane[t.tcb] * ROW
-            c.create_text(LEFT, y + ROW / 2, anchor="w", text=t.name, fill=INK)
+            c.create_text(LEFT, y + ROW / 2, anchor="w", text=t.name, fill=ch.ink)
         # barres : une image, un appel Tk par couloir (des milliers de rectangles prenaient des
         # secondes pendant une capture : chaque appel Tk y attend le GIL des fils de décodage) ;
         # `_bars` garde une entrée par tranche pour le survol
@@ -231,8 +240,8 @@ class TaskTimeView(View):
             a, b = max(0, int(xa) - left), min(width, int(xb + 0.999) - left)
             if b > a:
                 if pixels[i] is None:
-                    pixels[i] = [SURFACE] * width
-                pixels[i][a:b] = [self._colors.get(sl.tcb, OTHER)] * (b - a)
+                    pixels[i] = [ch.surface] * width
+                pixels[i][a:b] = [ch.color(self._colors.get(sl.tcb))] * (b - a)
         img = tk.PhotoImage(width=width, height=max(1, len(rows) * ROW))
         for i, px in enumerate(pixels):
             if px is not None:              # une ligne, répétée sur la hauteur de la barre
@@ -266,11 +275,12 @@ class TaskTimeView(View):
                 + (f" dont {conv(sl.isr):,.2f} en exceptions" if sl.isr else "")
                 + ("\ndouble-clic : aller dans la trace" if sl.seq is not None else "")
                 ).replace(",", " ")
-        tid = c.create_text(ev.x + 12, ev.y + 12, anchor="nw", text=text, fill=INK, tags=("hover",))
+        ch = self.app.chart
+        tid = c.create_text(ev.x + 12, ev.y + 12, anchor="nw", text=text, fill=ch.ink, tags=("hover",))
         bx = c.bbox(tid)
         if bx:
-            bg = c.create_rectangle(bx[0] - 6, bx[1] - 4, bx[2] + 6, bx[3] + 4, fill="#ffffff",
-                                    outline=GRID, tags=("hover",))
+            bg = c.create_rectangle(bx[0] - 6, bx[1] - 4, bx[2] + 6, bx[3] + 4, fill=ch.tip,
+                                    outline=ch.grid, tags=("hover",))
             c.tag_lower(bg, tid)
 
     # ------------------------------------------------------------------ aller dans la trace

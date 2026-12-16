@@ -12,9 +12,9 @@ import os
 import tkinter as tk
 from tkinter import ttk
 
+from ..gui import theme
 from ..gui.view_base import View
 
-BANNER_BG, BANNER_FG = "#8a3c00", "#ffffff"
 NAMES = [f"r{i}" for i in range(13)] + ["sp", "lr", "pc", "xpsr", "msp", "psp", "control",
                                          "primask", "basepri", "faultmask"]
 
@@ -42,7 +42,7 @@ class ReplayView(View):
         e = ttk.Entry(bar, textvariable=self.index_var, width=8)
         e.pack(side="left")
         e.bind("<Return>", lambda _e: self._goto_entry())
-        self.banner = tk.Label(self, text="", anchor="w", padx=6)
+        self.banner = theme.badge(self, "secondary", pad=(6, 2), text="", anchor="w")
         self.banner.pack(fill="x")
         pw = ttk.PanedWindow(self, orient="horizontal")
         pw.pack(fill="both", expand=True)
@@ -54,7 +54,6 @@ class ReplayView(View):
         self.regs.heading("value", text="Valeur")
         self.regs.column("#0", width=80, stretch=False)
         self.regs.column("value", width=110, anchor="e")
-        self.regs.tag_configure("unknown", foreground="#898781")
         self.regs.pack(fill="both", expand=True)
         self.stack = ttk.Treeview(right, columns=(), show="tree", selectmode="browse", height=6)
         self.stack.heading("#0", text="Pile")
@@ -71,11 +70,15 @@ class ReplayView(View):
         self.watch.column("value", width=110, anchor="e")
         self.watch.pack(fill="both", expand=True)
         self.watch.bind("<Delete>", lambda _e: self._remove_var())
-        self.notes = ttk.Label(self, text="", foreground="#52514e", wraplength=700, justify="left")
+        self.notes = ttk.Label(self, text="", wraplength=700, justify="left")
         self.notes.pack(fill="x", padx=4)
         self.vars: list[str] = []
         self.last: dict | None = None
         self._busy = False
+
+    def apply_theme(self, p) -> None:
+        super().apply_theme(p)
+        self.notes.configure(foreground=p.ink2)
 
     # ------------------------------------------------------------------ actions
     @property
@@ -93,7 +96,7 @@ class ReplayView(View):
         if self.api is None or not self.stopped or self._busy:
             return
         self._busy = True
-        self.banner.configure(text="rejeu…", bg="#c3c2b7", fg="#0b0b0b")
+        theme.set_badge(self.banner, "secondary", text="rejeu…")
 
         def done(st):
             self._busy = False
@@ -148,34 +151,34 @@ class ReplayView(View):
         self.render(self.last if self.api is not None and self.api.pos is not None else None)
 
     def on_running(self) -> None:
-        self.banner.configure(text="cible en marche : le retour arrière porte sur la trace à l'arrêt",
-                              bg="#c3c2b7", fg="#0b0b0b")
+        theme.set_badge(self.banner, "secondary",
+                        text="cible en marche : le retour arrière porte sur la trace à l'arrêt")
 
     def on_disconnected(self) -> None:
         self.last = None
-        self.banner.configure(text="pas de session", bg="#c3c2b7", fg="#0b0b0b")
+        theme.set_badge(self.banner, "secondary", text="pas de session")
 
     def render(self, st: dict | None) -> None:
         for t in (self.regs, self.stack, self.watch):
             t.delete(*t.get_children())
         if st is not None and "erreur" in st:
-            self.banner.configure(text=st["erreur"], bg="#c3c2b7", fg="#0b0b0b")
+            theme.set_badge(self.banner, "secondary", text=st["erreur"])
             return
         self.last = st
         if st is None or st.get("réel"):
             mgr = getattr(self.app, "replay", None)
             on = mgr is not None and mgr.enabled
-            self.banner.configure(text="État réel" + ("" if on else " — cocher Activer : instantané à "
-                                                      "chaque reprise, puis lancer et arrêter la cible"),
-                                  bg="#1f5f8b" if on else "#c3c2b7", fg=BANNER_FG if on else "#0b0b0b")
+            theme.set_badge(self.banner, "info" if on else "secondary",
+                            text="État réel" + ("" if on else " — cocher Activer : instantané à "
+                                                "chaque reprise, puis lancer et arrêter la cible"))
             self.notes.configure(text="")
             if st is None:
                 return
         else:
             loc = f"{os.path.basename(st['fichier'])}:{st['ligne']}" if st["fichier"] else ""
             pc = f"{st['pc']:08x}" if st["pc"] is not None else "?"
-            self.banner.configure(text=f"RETOUR ARRIÈRE — index {st['index']} : {pc} "
-                                       f"{st['fonction'] or '??'} {loc}", bg=BANNER_BG, fg=BANNER_FG)
+            theme.set_badge(self.banner, "warning", text=f"RETOUR ARRIÈRE — index {st['index']} : {pc} "
+                                                         f"{st['fonction'] or '??'} {loc}")
             if st["fichier"] and st["ligne"]:
                 self.app.show_source(st["fichier"], st["ligne"])
         regs = st["registres"]

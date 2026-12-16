@@ -11,6 +11,7 @@ from ..core import memtools
 IMAGE_TYPES = [("Binaire", "*.bin"), ("Intel HEX", "*.hex *.ihex"), ("S-record", "*.srec *.s19 *.s28 *.s37 *.mot"),
                ("ELF", "*.elf *.axf *.out"), ("Tous", "*")]
 
+from ..gui import theme
 from ..gui.view_base import View
 
 WIDTH = 16
@@ -44,7 +45,7 @@ class MemoryView(View):
         ttk.Checkbutton(bar, text="Live", variable=self.live_var,
                         command=lambda: self.app.safe(self._update_subscription)).pack(side="left", padx=6)
         tools = ttk.Menubutton(bar, text="Outils")
-        menu = tk.Menu(tools, tearoff=False)
+        menu = theme.Menu(tools, tearoff=False)
         menu.add_command(label="Enregistrer la plage… (bin, hex, srec)", command=self._ask_save)
         menu.add_command(label="Charger une image en RAM…", command=self._ask_load)
         menu.add_command(label="Remplir la plage…", command=self._ask_fill)
@@ -53,11 +54,7 @@ class MemoryView(View):
         tools.configure(menu=menu)
         tools.pack(side="left", padx=2)
 
-        self.text = tk.Text(self, font=self.mono, wrap="none", height=16, width=78,
-                            background="#fbfbf6")
-        self.text.tag_configure("addr", foreground="#3050a0")
-        self.text.tag_configure("changed", foreground="#d00000")
-        self.text.tag_configure("ascii", foreground="#606060")
+        self.text = theme.Text(self, font=self.mono, wrap="none", height=16, width=78)
         sb = ttk.Scrollbar(self, orient="vertical", command=self.text.yview)
         self.text.configure(yscrollcommand=sb.set)
         self.text.pack(side="left", fill="both", expand=True)
@@ -70,6 +67,11 @@ class MemoryView(View):
         self.status = ""
 
     # ------------------------------------------------------------------ lecture
+    def apply_theme(self, p) -> None:
+        self.text.tag_configure("addr", foreground=p.addr)
+        self.text.tag_configure("changed", foreground=p.changed)
+        self.text.tag_configure("ascii", foreground=p.ink2)
+
     def _resolve(self) -> int:
         s = self.addr_var.get().strip()
         try:

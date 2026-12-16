@@ -9,6 +9,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 
+from ..gui import theme
 from ..gui.view_base import View
 
 
@@ -18,13 +19,9 @@ class ConsoleView(View):
 
     def __init__(self, master, app, **kw):
         super().__init__(master, app, **kw)
-        self.out = tk.Text(self, font=self.mono, wrap="word", height=10, background="#f7f7f7")
-        self.out.tag_configure("cmd", foreground="#3050a0")
-        self.out.tag_configure("gdb", foreground="#707070")
-        self.out.tag_configure("target", foreground="#007000")
-        self.out.tag_configure("err", foreground="#d00000")
-        self.out.tag_configure("action", foreground="#8a5a00")    # messages des breakpoints à action
-        sb =ttk.Scrollbar(self, orient="vertical", command=self.out.yview)
+        self.out = theme.Text(self, font=self.mono, wrap="word", height=10)
+        self.apply_theme(app.palette)
+        sb = ttk.Scrollbar(self, orient="vertical", command=self.out.yview)
         self.out.configure(yscrollcommand=sb.set, state="disabled")
         line = ttk.Frame(self)
         line.pack(side="bottom", fill="x")
@@ -41,6 +38,13 @@ class ConsoleView(View):
         self.history: list[str] = []
         self.hpos = 0
         app.console_views.append(self)
+
+    def apply_theme(self, p) -> None:
+        self.out.tag_configure("cmd", foreground=p.accent)
+        self.out.tag_configure("gdb", foreground=p.console_gdb)
+        self.out.tag_configure("target", foreground=p.console_target)
+        self.out.tag_configure("err", foreground=p.error)
+        self.out.tag_configure("action", foreground=p.note)    # messages des breakpoints à action
 
     def destroy(self) -> None:
         if self in self.app.console_views:

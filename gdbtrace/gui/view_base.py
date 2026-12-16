@@ -30,7 +30,7 @@ def mono_font() -> tkfont.Font:
 
 #: tags des `Treeview` communs à toutes les vues → jeton d'encre de la palette
 TREE_TAGS = {"changed": "changed", "disabled": "dim", "dim": "dim", "missing": "dim",
-             "error": "error"}
+             "unread": "dim", "unknown": "dim", "off": "dim", "error": "error"}
 
 
 class View(ttk.Frame):

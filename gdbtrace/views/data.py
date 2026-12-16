@@ -13,6 +13,7 @@ from tkinter import messagebox, simpledialog, ttk
 
 from ..core.formats import FORMATS, GDB_FORMAT, from_zero_hex, normalize
 from ..core.live_vars import LeafLayout, compute_layout, decode
+from ..gui import theme
 from ..gui.view_base import View
 
 
@@ -29,7 +30,7 @@ class FormatMenu:
         if self.menu is not None:
             self.menu.destroy()
         self.var.set(current)
-        m = self.menu = tk.Menu(self.view, tearoff=False)
+        m = self.menu = theme.Menu(self.view, tearoff=False)
         m.add_command(label="Format d'affichage", state="disabled")
         for key, label in FORMATS.items():
             m.add_radiobutton(label=label, value=key, variable=self.var,
@@ -46,8 +47,6 @@ def _tree(master, columns: list[tuple[str, str, int]], tree_col: tuple[str, int]
     for cid, label, width in columns:
         tv.heading(cid, text=label)
         tv.column(cid, width=width, stretch=cid == columns[-1][0])
-    tv.tag_configure("changed", foreground="#d00000")
-    tv.tag_configure("disabled", foreground="#999999")
     sb = ttk.Scrollbar(master, orient="vertical", command=tv.yview)
     tv.configure(yscrollcommand=sb.set)
     tv.pack(side="left", fill="both", expand=True)
@@ -92,13 +91,13 @@ class BreakOptionsDialog(simpledialog.Dialog):
             ttk.Label(master, text=label).grid(row=2 * r, column=0, sticky="w")
             e = ttk.Entry(master, textvariable=var, width=40)
             e.grid(row=2 * r, column=1, padx=4, pady=(4, 0), sticky="w")
-            ttk.Label(master, text=hint, foreground="#555555").grid(row=2 * r + 1, column=1, sticky="w", padx=4)
+            theme.hint(master, hint).grid(row=2 * r + 1, column=1, sticky="w", padx=4)
             first = first or e
         ttk.Checkbutton(master, text="S'arrêter après le message", variable=self.stop_var).grid(
             row=6, column=1, sticky="w", padx=4, pady=(4, 0))
         if act is not None and act.fn is not None:
-            ttk.Label(master, text="Action Python posée par un script : conservée.",
-                      foreground="#555555").grid(row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
+            theme.hint(master, "Action Python posée par un script : conservée.").grid(
+                row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
         return first
 
     def validate(self) -> bool:
@@ -185,7 +184,7 @@ class BreakpointsView(View):
         self.tree.selection_set(item)
         if self.menu is not None:
             self.menu.destroy()
-        m = self.menu = tk.Menu(self, tearoff=False)
+        m = self.menu = theme.Menu(self, tearoff=False)
         m.add_command(label="Options…", command=self._edit_options)
         m.add_command(label="Activer / désactiver", command=self._toggle)
         m.add_command(label="Supprimer", command=self._delete)
@@ -244,7 +243,6 @@ class WatchView(View):
         self.tree.bind("<Button-3>", self._menu)
         self.exprs: list[str] = []          # expressions racines (persistées)
         self.roots: dict[str, str] = {}     # expression racine -> item de l'arbre
-        self.tree.tag_configure("error", foreground="#b00020")
         self.varobj: dict[str, str] = {}    # item de l'arbre -> nom du varobj gdb
         self.item_of: dict[str, str] = {}   # varobj -> item
         self.numchild: dict[str, int] = {}  # item -> nombre d'enfants
@@ -560,7 +558,7 @@ class StackView(View):
     def __init__(self, master, app, **kw):
         super().__init__(master, app, **kw)
         # tâche suivie (vue RTOS) : son nom, montré seulement quand il y en a une
-        self.task_info = ttk.Label(self, text="", foreground="#6a3d9a")
+        self.task_info = ttk.Label(self, text="")
         pw = ttk.PanedWindow(self, orient="vertical")
         pw.pack(fill="both", expand=True)
         self._pw = pw
@@ -579,6 +577,10 @@ class StackView(View):
         #: formats d'affichage des locales : « fonction/nom » -> format (persisté)
         self.formats: dict[str, str] = {}
         self.format_menu = FormatMenu(self)
+
+    def apply_theme(self, p) -> None:
+        super().apply_theme(p)
+        self.task_info.configure(foreground=p.followed)
 
     def _key(self, name: str) -> str:
         func = self.bt[0].func if self.bt else ""

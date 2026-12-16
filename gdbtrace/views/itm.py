@@ -4,10 +4,9 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import filedialog, simpledialog, ttk
 
-from ..trace.config import SwoConfig
+from ..gui import theme
 from ..gui.view_base import View
-
-PORT_COLORS = ["#000000", "#2050a0", "#107010", "#a05000", "#800080", "#007070"]
+from ..trace.config import SwoConfig
 
 
 def parse_ports(text: str) -> set[int] | None:
@@ -51,13 +50,10 @@ class ItmView(View):
         ttk.Button(bar, text="Effacer", command=self.clear).pack(side="left", padx=2)
         ttk.Button(bar, text="Enregistrer…", command=self._save).pack(side="left")
 
-        self.out = tk.Text(self, font=self.mono, wrap="word", height=10, background="#fcfcf8")
-        for i, c in enumerate(PORT_COLORS):
-            self.out.tag_configure(f"p{i}", foreground=c)
-        self.out.tag_configure("meta", foreground="#888888")
+        self.out = theme.Text(self, font=self.mono, wrap="word", height=10)
         sb = ttk.Scrollbar(self, orient="vertical", command=self.out.yview)
         self.out.configure(yscrollcommand=sb.set, state="disabled")
-        self.status = ttk.Label(self, text="", foreground="#555555")
+        self.status = ttk.Label(self, text="")
         self.status.pack(side="bottom", fill="x")
         self.out.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
@@ -65,6 +61,12 @@ class ItmView(View):
         self._pending: list[tuple[int, str, int]] = []
         self.app.trace.line_listeners.append(self.on_line)
         self._tick()
+
+    def apply_theme(self, p) -> None:
+        for i, c in enumerate(p.port_inks):
+            self.out.tag_configure(f"p{i}", foreground=c)
+        self.out.tag_configure("meta", foreground=p.dim)
+        self.status.configure(foreground=p.ink2)
 
     def destroy(self) -> None:
         if self.on_line in self.app.trace.line_listeners:
@@ -90,7 +92,7 @@ class ItmView(View):
                 continue
             if show_ts:
                 args += [f"{ts:>10} ", "meta"]
-            args += [f"[{port}] ", "meta", text + "\n", f"p{port % len(PORT_COLORS)}"]
+            args += [f"[{port}] ", "meta", text + "\n", f"p{port % len(self.app.palette.port_inks)}"]
         if not args:
             return
         self.out.configure(state="normal")

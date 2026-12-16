@@ -33,8 +33,10 @@ class CountersView(View):
         for cid, label, width in cols:
             self.tree.heading(cid, text=label)
             self.tree.column(cid, width=width, stretch=cid == "label", anchor="w" if cid == "label" else "e")
-        self.tree.tag_configure("approx", foreground="#9a5b00")
         self.tree.pack(fill="both", expand=True)
+
+    def apply_theme(self, p) -> None:
+        self.tree.tag_configure("approx", foreground=p.note)
 
     @property
     def counters(self):

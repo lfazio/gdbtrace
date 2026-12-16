@@ -468,7 +468,7 @@ def etm_diagnostics(app) -> str:
 def test_timing_view_with_simulated_etm(etm_app):
     """Vue Timing : statistiques et chronogramme d'une exécution réelle (ETM simulé)."""
     from gdbtrace.views.code import SourceView
-    from gdbtrace.views.timing import OTHER, SLOTS, TimingView
+    from gdbtrace.views.timing import TimingView
     app = etm_app
     tv = app.views.show(TimingView)
     assert tv.result is None
@@ -499,10 +499,12 @@ def test_timing_view_with_simulated_etm(etm_app):
     tv._render()
     assert tv.table.set("delay", "max") == f"{d.max:,}".replace(",", " ")
     # couleurs : par identité, slots dans l'ordre, au plus 7, le reste en « Autres »
-    assert 0 < len(tv.color_of) <= 7 and set(tv.color_of.values()) <= set(SLOTS)
+    # (numéros de slot : la teinte suit l'entité d'un thème à l'autre)
+    ch = app.chart
+    assert 0 < len(tv.color_of) <= 7 and set(tv.color_of.values()) <= set(range(7))
     ranked = sorted(r.stats.values(), key=lambda s: (-s.gross, s.name))
-    assert [tv.color(s.name) for s in ranked[:7]] == SLOTS[:7]       # premier résultat : ordre fixe
-    assert len(ranked) <= 7 or tv.color(ranked[-1].name) == OTHER
+    assert [tv.color(s.name) for s in ranked[:7]] == list(ch.slots[:7])   # premier résultat : ordre fixe
+    assert len(ranked) <= 7 or tv.color(ranked[-1].name) == ch.other
     # chronogramme : rectangles visibles, zoom, survol, clic → source
     tv.tabs.select(next(t for t in tv.tabs.tabs() if tv.tabs.tab(t, "text") == "Chronogramme"))
     pump(app, lambda: False, timeout=0.3)
@@ -1239,7 +1241,7 @@ def test_tasktime_view(rtos_app, tmp_path):
     left = v.canvas.coords(images[0])[0]
     for x0, x1, y, sl in v._bars:                         # chaque tranche à sa couleur de tâche
         rgb = v._image.get(int((x0 + x1) / 2 - left), int(y - TOP + ROW / 2))
-        assert "#%02x%02x%02x" % tuple(rgb) == v._colors[sl.tcb]
+        assert "#%02x%02x%02x" % tuple(rgb) == app.chart.color(v._colors.get(sl.tcb))
     x0, x1, y, _sl = v._bars[0]
     v._motion(type("E", (), {"x": (x0 + x1) / 2, "y": y + 8})())
     tip = [v.canvas.itemcget(i, "text") for i in v.canvas.find_withtag("hover") if v.canvas.type(i) == "text"]

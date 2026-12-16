@@ -104,14 +104,9 @@ class TraceView(View):
                                            ("task", "Tâche", 90)],
                                   ("#", 70), stretch="src")
         self.listing["displaycolumns"] = ("addr", "func", "instr", "src")
-        self.listing.tag_configure("exc", foreground="#a05000")
-        self.listing.tag_configure("func", foreground="#3050a0")
-        self.listing.tag_configure("hit", background="#fff1a8")
         self.listing.bind("<Double-1>", lambda _e: self._goto(self.listing))
         self.flow = self._tree(f_flow, [("func", "Fonction", 320), ("addr", "Adresse", 90)],
                                ("#", 70), stretch="func")
-        self.flow.tag_configure("exception", foreground="#a05000")
-        self.flow.tag_configure("task", foreground="#207020")
         self.flow.bind("<Double-1>", lambda _e: self._goto(self.flow))
 
         self._locs: dict[str, tuple[str, int]] = {}
@@ -123,6 +118,14 @@ class TraceView(View):
         app.trace.etm_listeners.append(self._on_new_trace)
         self.render(force=True)
         self.after(1000, self._tick)
+
+    def apply_theme(self, p) -> None:
+        super().apply_theme(p)
+        self.listing.tag_configure("exc", foreground=p.exc)
+        self.listing.tag_configure("func", foreground=p.func)
+        self.listing.tag_configure("hit", background=p.hit)
+        self.flow.tag_configure("exception", foreground=p.exc)
+        self.flow.tag_configure("task", foreground=p.task)
 
     @staticmethod
     def _tree(master, cols, first, stretch):

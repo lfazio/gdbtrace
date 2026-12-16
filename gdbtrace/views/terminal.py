@@ -6,10 +6,10 @@ import threading
 import tkinter as tk
 from tkinter import ttk
 
+from ..gui import theme
 from ..gui.view_base import View
 
 MAX_LINES = 5000
-COLORS = {"rtt": "#1d4f91", "semihosting": "#000000"}
 
 
 class TerminalView(View):
@@ -30,10 +30,7 @@ class TerminalView(View):
         e.pack(side="left", fill="x", expand=True, padx=2, pady=2)
         e.bind("<Return>", lambda _e: self._send())
         ttk.Button(entry, text="Envoyer", command=self._send).pack(side="left", padx=2)
-        self.text = tk.Text(self, font=self.mono, wrap="char", height=10, state="disabled",
-                            background="#fbfbf6")
-        for source, color in COLORS.items():
-            self.text.tag_configure(source, foreground=color)
+        self.text = theme.Text(self, font=self.mono, wrap="char", height=10, state="disabled")
         sb = ttk.Scrollbar(self, orient="vertical", command=self.text.yview)
         self.text.configure(yscrollcommand=sb.set)
         self.text.pack(side="left", fill="both", expand=True)
@@ -43,6 +40,10 @@ class TerminalView(View):
         self._pending: list[tuple[str, str]] = []
         self._posted = False
         self._hook()
+
+    def apply_theme(self, p) -> None:
+        self.text.tag_configure("rtt", foreground=p.rtt)
+        self.text.tag_configure("semihosting", foreground=p.semihosting)
 
     # ------------------------------------------------------------------ source
     def _hook(self) -> None:

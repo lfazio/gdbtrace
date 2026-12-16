@@ -15,7 +15,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from ..gui.view_base import View
-from .timing import GRID, INK, INK2, MUTED, SLOTS, SURFACE, nice_step
+from .timing import N_SLOTS, nice_step
 
 LANE, GAP, PAD_L, PAD_R, AXIS = 64, 10, 8, 84, 20     # PAD_R : bornes min/max et unité
 DWT, SAMPLED = "DWT (trace)", "échantillonné"
@@ -52,7 +52,7 @@ class VarTraceView(View):
         ttk.Button(bar, text="Tracer", command=self.trace_expr).pack(side="left", padx=2)
         ttk.Button(bar, text="Retirer", command=self._remove).pack(side="left")
         ttk.Button(bar, text="Effacer", command=self._clear).pack(side="left", padx=2)
-        self.info = ttk.Label(bar, text="", foreground=INK2)
+        self.info = ttk.Label(bar, text="")
         self.info.pack(side="left", padx=8)
 
         pw = ttk.PanedWindow(self, orient="horizontal")
@@ -68,7 +68,8 @@ class VarTraceView(View):
             self.tree.heading(cid, text=label)
             self.tree.column(cid, width=width, anchor="w" if cid == "last" else "e")
         self.tree.pack(fill="both", expand=True)
-        self.canvas = tk.Canvas(right, background=SURFACE, highlightthickness=0)
+        # surface du graphique (App.chart), pas celle du thème
+        self.canvas = tk.Canvas(right, background=app.chart.surface, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda _e: self.render(force=True))
         self.canvas.bind("<Motion>", self._motion)
@@ -178,6 +179,7 @@ class VarTraceView(View):
 
     def _draw(self, vars_) -> None:
         c = self.canvas
+        ch = self.app.chart
         c.delete("all")
         w = max(c.winfo_width(), 200)
         self._lanes = []
@@ -192,7 +194,7 @@ class VarTraceView(View):
         times = [p[0] for _v, pts in series for p in pts]
         if not times:
             c.create_text(w / 2, 40, text="Les valeurs s'affichent ici pendant que la cible tourne",
-                          fill=MUTED)
+                          fill=ch.muted)
             return
         t0, t1 = min(times), max(times)
         if t1 <= t0:
@@ -208,18 +210,18 @@ class VarTraceView(View):
             t = k * step / scale
             if t >= t0:
                 x = X(t)
-                c.create_line(x, AXIS, x, AXIS + len(series) * (LANE + GAP), fill=GRID)
+                c.create_line(x, AXIS, x, AXIS + len(series) * (LANE + GAP), fill=ch.grid)
                 if x < x1 - 24:                      # pas de libellé collé au bord droit
-                    c.create_text(x + 2, AXIS - 4, anchor="sw", text=f"{k * step:g}", fill=MUTED)
+                    c.create_text(x + 2, AXIS - 4, anchor="sw", text=f"{k * step:g}", fill=ch.muted)
             k += 1
-        c.create_text(x1 + 6, AXIS - 4, anchor="sw", text=unit, fill=MUTED)
+        c.create_text(x1 + 6, AXIS - 4, anchor="sw", text=unit, fill=ch.muted)
         for i, (v, pts) in enumerate(series):
             y0 = AXIS + i * (LANE + GAP) + 16
             y1 = y0 + LANE - 22
-            color = SLOTS[i % len(SLOTS)]
-            c.create_text(x0, y0 - 4, anchor="sw", text=v.expr, fill=INK, font=("TkDefaultFont", 9, "bold"))
+            color = ch.color(i if i < N_SLOTS else None)     # au-delà : « Autres » (chaque graphe a son nom)
+            c.create_text(x0, y0 - 4, anchor="sw", text=v.expr, fill=ch.ink, font=("TkDefaultFont", 9, "bold"))
             if not pts:
-                c.create_text(x0, (y0 + y1) / 2, anchor="w", text="pas encore de valeur", fill=MUTED)
+                c.create_text(x0, (y0 + y1) / 2, anchor="w", text="pas encore de valeur", fill=ch.muted)
                 continue
             lo, hi = min(p[1] for p in pts), max(p[1] for p in pts)
             span = (hi - lo) or 1.0
@@ -233,9 +235,9 @@ class VarTraceView(View):
             coords += [x1, coords[-1]]
             if len(coords) >= 4:
                 c.create_line(*coords, fill=color, width=2)
-            c.create_line(x0, y1 + 3, x1, y1 + 3, fill=GRID)
-            c.create_text(x1 + 6, y0, anchor="nw", text=_short(hi), fill=MUTED)
-            c.create_text(x1 + 6, y1, anchor="sw", text=_short(lo), fill=MUTED)
+            c.create_line(x0, y1 + 3, x1, y1 + 3, fill=ch.grid)
+            c.create_text(x1 + 6, y0, anchor="nw", text=_short(hi), fill=ch.muted)
+            c.create_text(x1 + 6, y1, anchor="sw", text=_short(lo), fill=ch.muted)
             self._lanes.append((v, y0, y1, pts, [p[0] for p in pts]))
 
     def _motion(self, ev) -> None:
@@ -254,15 +256,23 @@ class VarTraceView(View):
             k = bisect.bisect_right(ts, t) - 1
             if k >= 0:
                 lines.append(f"{v.expr} = {v.text(pts[k][2])}")
-        c.create_line(ev.x, AXIS, ev.x, c.winfo_height(), fill=INK2, tags=("hover",), dash=(2, 2))
+        ch = self.app.chart
+        c.create_line(ev.x, AXIS, ev.x, c.winfo_height(), fill=ch.ink2, tags=("hover",), dash=(2, 2))
         tx = ev.x + 10 if ev.x < w / 2 else ev.x - 10
         tid = c.create_text(tx, AXIS + 4, anchor="nw" if ev.x < w / 2 else "ne", text="\n".join(lines),
-                            fill=INK, tags=("hover",))
+                            fill=ch.ink, tags=("hover",))
         bx = c.bbox(tid)
         if bx:
-            bg = c.create_rectangle(bx[0] - 6, bx[1] - 4, bx[2] + 6, bx[3] + 4, fill="#ffffff",
-                                    outline=GRID, tags=("hover",))
+            bg = c.create_rectangle(bx[0] - 6, bx[1] - 4, bx[2] + 6, bx[3] + 4, fill=ch.tip,
+                                    outline=ch.grid, tags=("hover",))
             c.tag_lower(bg, tid)
+
+    def apply_theme(self, p) -> None:
+        super().apply_theme(p)
+        self.info.configure(foreground=p.ink2)
+        self.canvas.configure(background=self.app.chart.surface)
+        if self.shown:
+            self.render(force=True)
 
     # ------------------------------------------------------------------ état
     def on_program_changed(self) -> None:

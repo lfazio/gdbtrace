@@ -32,8 +32,6 @@ def _tree(parent, columns, first: tuple[str, int]) -> ttk.Treeview:
     tree.configure(yscrollcommand=sb.set)
     tree.pack(side="left", fill="both", expand=True)
     sb.pack(side="right", fill="y")
-    tree.tag_configure("dim", foreground="#777777")
-    tree.tag_configure("off", foreground="#777777")
     return tree
 
 

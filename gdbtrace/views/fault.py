@@ -32,8 +32,6 @@ class FaultView(View):
         self.tree.column("#0", width=150, stretch=False)
         self.tree.column("value", width=110, stretch=False)
         self.tree.column("info", width=420)
-        self.tree.tag_configure("cause", foreground="#b00000")
-        self.tree.tag_configure("dim", foreground="#777777")
         sb = ttk.Scrollbar(self, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -41,6 +39,12 @@ class FaultView(View):
         self.tree.bind("<Double-1>", lambda _e: self._goto())
         self.report: fault.FaultReport | None = None
         self.report_stop = -1              # Session.stop_count de l'analyse
+
+    def apply_theme(self, p) -> None:
+        super().apply_theme(p)
+        self.tree.tag_configure("cause", foreground=p.danger)
+        if self.report is not None:
+            self.render()
 
     # ------------------------------------------------------------------ cycle de vie
     def refresh(self, force: bool = False) -> None:
@@ -68,7 +72,7 @@ class FaultView(View):
         self.tree.delete(*self.tree.get_children())
         if r is None:
             return
-        self.info.configure(text=r.summary(), foreground="#b00000" if r.in_fault else "")
+        self.info.configure(text=r.summary(), foreground=self.app.palette.danger if r.in_fault else "")
         self.goto.configure(state="normal" if r.fault_file and r.fault_line else "disabled")
         t = self.tree
         if r.in_fault:

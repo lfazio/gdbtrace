@@ -5,6 +5,7 @@ import os
 import tkinter as tk
 from tkinter import ttk
 
+from ..gui import theme
 from ..gui.view_base import View
 
 BP_MARK = "●"
@@ -12,25 +13,32 @@ COV_TAG = {"ok": "cov_ok", "partiel": "cov_partial", "jamais": "cov_never"}
 COV_MARK = {"ok": "✔", "partiel": "½", "jamais": "✘"}
 
 
-class _CodeText(tk.Text):
+class _CodeText(theme.Text):
+    """Zone de code (Source, Désassemblage) : couleurs des tags d'après la palette du thème."""
+
     def __init__(self, master, font, **kw):
-        super().__init__(master, font=font, wrap="none", background="#ffffff", **kw)
-        self.tag_configure("current", background="#fff2a8")
-        self.tag_configure("bp", foreground="#d00000")
-        self.tag_configure("gutter", foreground="#909090")
-        self.tag_configure("func", foreground="#3050a0", font=(font.actual("family"), font.actual("size"), "bold"))
-        self.tag_configure("src", foreground="#2f6f3f", background="#f4f7f2")       # List.Mix : ligne C
-        self.tag_configure("srcno", foreground="#7a9a80", background="#f4f7f2")
-        # couverture (après les autres : prioritaires) : ok, partiel, jamais ; note d'instruction
-        self.tag_configure("cov_ok", background="#d6f2d6")
-        self.tag_configure("cov_partial", background="#fbe7b5")
-        self.tag_configure("cov_never", background="#f6d6d6")
-        self.tag_configure("covnote", foreground="#8a5a00")
-        bold = (font.actual("family"), font.actual("size"), "bold")
-        self.tag_configure("covmark_ok", foreground="#1d6b2f", font=bold)
-        self.tag_configure("covmark_partiel", foreground="#8a5a00", font=bold)
-        self.tag_configure("covmark_jamais", foreground="#a01f1f", font=bold)
+        super().__init__(master, font=font, wrap="none", **kw)
+        self._font = font
+        self.apply_palette(theme.palette())
         self.configure(state="disabled", cursor="arrow")
+
+    def apply_palette(self, p: theme.Palette) -> None:
+        font = self._font
+        bold = (font.actual("family"), font.actual("size"), "bold")
+        self.tag_configure("current", background=p.current, foreground=p.on(p.current))
+        self.tag_configure("bp", foreground=p.danger)
+        self.tag_configure("gutter", foreground=p.gutter)
+        self.tag_configure("func", foreground=p.func, font=bold)
+        self.tag_configure("src", foreground=p.src, background=p.src_bg)      # List.Mix : ligne C
+        self.tag_configure("srcno", foreground=p.srcno, background=p.src_bg)
+        # couverture (après les autres : prioritaires) : ok, partiel, jamais ; note d'instruction
+        self.tag_configure("cov_ok", background=p.cov_ok_bg)
+        self.tag_configure("cov_partial", background=p.cov_partial_bg)
+        self.tag_configure("cov_never", background=p.cov_never_bg)
+        self.tag_configure("covnote", foreground=p.note)
+        self.tag_configure("covmark_ok", foreground=p.cov_ok_ink, font=bold)
+        self.tag_configure("covmark_partiel", foreground=p.cov_partial_ink, font=bold)
+        self.tag_configure("covmark_jamais", foreground=p.cov_never_ink, font=bold)
 
 
 class SourceView(View):
@@ -173,6 +181,9 @@ class SourceView(View):
         path, self.current_file = self.current_file, None       # relu : il a pu changer
         if path:
             self.show_file(path)
+
+    def apply_theme(self, p) -> None:
+        self.text.apply_palette(p)
 
     def get_state(self) -> dict:
         return {"file": self.current_file, "follow": self.follow.get()}
@@ -372,6 +383,9 @@ class DisasmView(View):
     def on_program_changed(self) -> None:
         self.window = None
         self._center = None
+
+    def apply_theme(self, p) -> None:
+        self.text.apply_palette(p)
 
     def get_state(self) -> dict:
         return {"mixed": self.mixed.get()}

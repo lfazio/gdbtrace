@@ -70,7 +70,7 @@ class RegistersView(View):
     def __init__(self, master, app, **kw):
         super().__init__(master, app, **kw)
         # tâche suivie (vue RTOS) : ses registres, relus sur sa pile ; en-tête montré alors
-        self.task_info = ttk.Label(self, text="", foreground="#6a3d9a")
+        self.task_info = ttk.Label(self, text="")
         self.tree = ttk.Treeview(self, columns=("hex", "dec", "info"), show="tree headings",
                                  selectmode="browse")
         self.tree.heading("#0", text="Reg")
@@ -81,8 +81,6 @@ class RegistersView(View):
         self.tree.column("hex", width=90, stretch=False)
         self.tree.column("dec", width=100, stretch=False)
         self.tree.column("info", width=160)
-        self.tree.tag_configure("changed", foreground="#d00000")
-        self.tree.tag_configure("dim", foreground="#888888")
         sb = ttk.Scrollbar(self, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -90,6 +88,10 @@ class RegistersView(View):
         self.tree.bind("<Double-1>", self._edit)
         self.show_all = False
         self.prev: dict[str, int] = {}
+
+    def apply_theme(self, p) -> None:
+        super().apply_theme(p)
+        self.task_info.configure(foreground=p.followed)
 
     def refresh(self) -> None:
         if not self.stopped:

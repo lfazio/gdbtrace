@@ -21,7 +21,6 @@ def _bar(percent: float, width: int = 10) -> str:
     n = percent / 100 * width
     return "█" * int(n) + ("▌" if n - int(n) >= 0.5 else "")
 
-STATUS_INK = {OK: "#1d6b2f", PARTIAL: "#8a5a00", NEVER: "#a01f1f"}
 MARK = {OK: "✔", PARTIAL: "½", NEVER: "✘"}
 
 
@@ -66,8 +65,6 @@ class CoverageView(View):
         for cid, label, width in cols:
             self.tree.heading(cid, text=label)
             self.tree.column(cid, width=width, stretch=False, anchor="w" if cid in ("status", "bar") else "e")
-        for st, ink in STATUS_INK.items():
-            self.tree.tag_configure(st, foreground=ink)
         self.tree.tag_configure("file", font=("TkDefaultFont", 9, "bold"))
         sb = ttk.Scrollbar(body, orient="vertical", command=self.tree.yview)
         hb = ttk.Scrollbar(body, orient="horizontal", command=self.tree.xview)
@@ -84,6 +81,10 @@ class CoverageView(View):
         app.trace.etm_listeners.append(self._on_new_trace)
         self.render(force=True)
         self.after(1000, self._tick)
+
+    def apply_theme(self, p) -> None:
+        for st, ink in ((OK, p.cov_ok_ink), (PARTIAL, p.cov_partial_ink), (NEVER, p.cov_never_ink)):
+            self.tree.tag_configure(st, foreground=ink)
 
     def destroy(self) -> None:
         if self._on_new_trace in self.app.trace.etm_listeners:

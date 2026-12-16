@@ -106,9 +106,6 @@ class FilesView(View):
         bold.configure(weight="bold")
         self._bold = bold
         self.tree.tag_configure("current", font=bold)
-        self.tree.tag_configure("dir", foreground="#52514e")
-        self.tree.tag_configure("func", foreground="#3050a0")
-        self.tree.tag_configure("missing", foreground="#999999")
         self.tree.bind("<Double-1>", self._activate)
         self.tree.bind("<Return>", self._activate)
         self.tree.bind("<<TreeviewOpen>>", self._expand)
@@ -120,6 +117,11 @@ class FilesView(View):
         self.populate()
 
     # ------------------------------------------------------------------ contenu
+    def apply_theme(self, p) -> None:
+        super().apply_theme(p)
+        self.tree.tag_configure("dir", foreground=p.ink2)
+        self.tree.tag_configure("func", foreground=p.func)
+
     def _functions_by_file(self) -> dict[str, list[tuple[int, str]]]:
         if self._funcs is None:
             sym = self.app.symbols

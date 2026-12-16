@@ -17,6 +17,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from ..core.gdb_backend import GdbError
+from ..gui import theme
 from ..gui.view_base import View
 
 
@@ -46,12 +47,15 @@ class ThreadsView(View):
         sb.pack(side="right", fill="y")
         bold = (self.mono.actual("family"), self.mono.actual("size"), "bold")
         self.tree.tag_configure("current", font=bold)
-        self.tree.tag_configure("running", foreground="#208020")
         self.tree.bind("<Double-1>", self._select)
         self.tree.bind("<Button-3>", self._menu)
         self.threads = []
 
     # ------------------------------------------------------------------ contenu
+    def apply_theme(self, p) -> None:
+        super().apply_theme(p)
+        self.tree.tag_configure("running", foreground=p.success)
+
     def _load(self) -> None:
         s = self.session
         if s is None or s.state not in ("stopped", "running"):
@@ -104,7 +108,7 @@ class ThreadsView(View):
         s = self.session
         non_stop = s is not None and s.non_stop
         state = self.tree.set(item, "state")
-        m = tk.Menu(self, tearoff=False)
+        m = theme.Menu(self, tearoff=False)
         m.add_command(label="Suivre ce thread", command=lambda: self.app.select_thread(item))
         m.add_separator()
         m.add_command(label="Arrêter ce thread", command=lambda: self.app.stop_thread(item),

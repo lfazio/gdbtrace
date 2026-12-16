@@ -10,6 +10,7 @@ import tkinter as tk
 from tkinter import filedialog, simpledialog, ttk
 
 from ..core import svd
+from ..gui import theme
 from ..gui.view_base import View
 
 PLACEHOLDER = "::loading"
@@ -42,8 +43,6 @@ class PeripheralsView(View):
                                   ("value", "Valeur", 130), ("info", "Description", 240)):
             self.tree.heading(cid, text=label)
             self.tree.column(cid, width=width, stretch=cid == "info")
-        self.tree.tag_configure("changed", foreground="#d00000")
-        self.tree.tag_configure("unread", foreground="#999999")
         self.tree.tag_configure("periph", font=(self.mono.actual("family"), self.mono.actual("size"), "bold"))
         sb = ttk.Scrollbar(body, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
@@ -290,7 +289,7 @@ class PeripheralsView(View):
         if not f.enums:
             val = simpledialog.askstring("Écrire", f"{f.name} {f.bits} =", parent=self)
             return int(val, 0) if val else None
-        dlg = tk.Toplevel(self)
+        dlg = theme.Toplevel(self)
         dlg.title(f.name)
         dlg.transient(self.winfo_toplevel())
         choices = [f"{v}: {n}" for v, n in sorted(f.enums.items())]
@@ -319,7 +318,7 @@ class PeripheralsView(View):
         if r is None:
             return
         self.tree.focus(item)
-        m = tk.Menu(self, tearoff=False)
+        m = theme.Menu(self, tearoff=False)
         if r.access != svd.WRITE_ONLY:
             m.add_command(label=f"Lire {r.name} quand même (effet de bord possible)",
                           command=lambda: self.stopped and self.app.safe(self._read_stopped, p, [r], True))
