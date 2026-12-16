@@ -247,6 +247,7 @@ class App:
         a = "Affichage"
         add("display.palette", "Palette de commandes…", self.open_palette, a, "Ctrl+Maj+P",
             remember=False)
+        add("display.shortcuts", "Raccourcis clavier…", self.edit_shortcuts, a)
         if theme.families():
             add("display.dark", "Sombre", lambda: self.set_theme(None, self.theme_dark_var.get()), a,
                 variable=self.theme_dark_var)
@@ -309,6 +310,7 @@ class App:
 
         a = theme.Menu(mb, tearoff=False)
         item(a, "display.palette")
+        item(a, "display.shortcuts")
         a.add_separator()
         fams = theme.families()
         if fams:
@@ -366,6 +368,14 @@ class App:
             p.entry.focus_force()
             return p
         return CommandPalette(self)
+
+    def edit_shortcuts(self) -> bool:
+        """Affichage › Raccourcis clavier… (gui/shortcuts.py) ; True si OK."""
+        from .shortcuts import ShortcutsDialog
+        dlg = ShortcutsDialog(self.root, self.commands)
+        if dlg.applied:
+            self.status.set("Raccourcis clavier appliqués")
+        return dlg.applied
 
     def show_view(self, kind: str):
         """Montre la vue `kind` (ouverte à sa place par défaut si elle ne l'est pas)."""

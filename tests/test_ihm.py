@@ -453,3 +453,86 @@ def test_palette_symbols(app, elf):
     app.root.update()
     assert shown and shown[0][0] == "main.c" and watched == [var]
     assert not app.errors
+
+
+# ====================================================================== raccourcis configurables
+def test_shortcuts_dialog(app):
+    """Affichage › Raccourcis clavier… : capture (Échap, Suppr, combinaison refusée puis
+    acceptée), conflit (Non : rien ; Oui : l'autre commande le perd), Par défaut, Annuler ne
+    change rien, OK applique (menu, liaison, infobulle)."""
+    from gdbtrace.gui import theme
+    from gdbtrace.gui.shortcuts import CaptureDialog, ShortcutsDialog
+    calls = record(app, "run.go", "run.halt", "run.reset")
+    state = {}
+
+    def table(d):
+        assert isinstance(d, ShortcutsDialog)
+        state["dlg"] = d
+        d.filter_var.set("reset")
+        d.render()
+        assert d.tree.get_children() == ("run.reset",)
+        d.select("run.go")
+        d.after(10, d.edit)
+
+    def capture_escape(c):
+        assert isinstance(c, CaptureDialog) and c.shown.cget("text") == "F5"
+        c.focus_force()
+        c.update()
+        c.event_generate("<Escape>")
+
+    def edit_again(d):
+        assert d is state["dlg"] and d.keys["run.go"] == "F5"
+        d.after(10, d.edit)
+
+    def capture_keys(c):
+        c.key_pressed(FakeEvent("Control_L", 0x4))            # modificateur seul : on attend
+        assert c.winfo_exists() and c.result is None
+        c.key_pressed(FakeEvent("q"))                         # refusé : caractère seul
+        assert "F1" in c.error.cget("text") and c.result is None
+        c.key_pressed(FakeEvent("F8"))                        # pris par Break : question
+
+    def conflict_no(q):
+        q.choose(1)
+
+    def after_no(d):
+        assert d.keys["run.go"] == "F5" and d.keys["run.halt"] == "F8"
+        d.after(10, lambda: d.assign("run.go", "F8"))
+
+    def conflict_yes(q):
+        q.choose(0)
+
+    def finish(d):
+        assert d.keys["run.go"] == "F8" and d.keys["run.halt"] == ""
+        assert "changed" in d.tree.item("run.go", "tags")
+        d.select("run.reset")
+        d.after(10, d.edit)
+
+    def capture_reset(c):
+        c.key_pressed(FakeEvent("r", 0x4 | 0x8))              # Ctrl+Alt+R
+
+    def close(d):
+        assert d.keys["run.reset"] == "Ctrl+Alt+R"
+        d.select("run.halt")
+        d.after(10, d.default)                                # F8 repris à Go : question
+        state["close"] = True
+
+    drive(app.root, table, capture_escape, edit_again, capture_keys, conflict_no, after_no,
+          conflict_yes, finish, capture_reset, close,
+          lambda q: (q.choose(1), state["dlg"].after(20, state["dlg"].ok)))
+    assert app.edit_shortcuts() is True and state.get("close")
+    cmds = app.commands
+    assert cmds.overrides() == {"run.go": "F8", "run.halt": "", "run.reset": "Ctrl+Alt+R"}
+    assert ("run.go", "Go", "F8") in cmds.accelerators()
+    if theme.AVAILABLE:
+        assert app.buttons["Go"].tip.text == "Go (F8)" and app.buttons["Break"].tip.text == "Break"
+    press(app, "<KeyPress-F8>")
+    press(app, "<Control-Alt-r>")
+    press(app, "<KeyPress-F5>")
+    assert calls == ["run.go", "run.reset"]
+    # Annuler : rien ne change ; Tout réinitialiser puis OK : les défauts
+    drive(app.root, lambda d: (d.reset_all(), d.cancel()))
+    assert app.edit_shortcuts() is False and cmds.key("run.go") == "F8"
+    drive(app.root, lambda d: (d.reset_all(), d.ok()))
+    assert app.edit_shortcuts() is True and cmds.overrides() == {}
+    assert ("display.shortcuts", "Raccourcis clavier…", "") in cmds.accelerators()
+    assert not app.errors
