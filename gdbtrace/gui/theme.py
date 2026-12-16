@@ -101,6 +101,20 @@ def legible(c: str, bg: str, ratio: float = 4.5) -> str:
     return out
 
 
+def legible_on(c: str, grounds, dark: bool, ratio: float = 4.5) -> str:
+    """`c` éclaircie (thème sombre) ou assombrie (clair) jusqu'à `ratio` sur chacun des fonds
+    `grounds` (une encre posée aussi sur la ligne courante ou un résultat de recherche)."""
+    if all(contrast(c, g) >= ratio for g in grounds):
+        return c
+    toward = "#ffffff" if dark else "#000000"
+    out = c
+    for k in range(1, 41):
+        out = mix(toward, c, k / 40)
+        if all(contrast(out, g) >= ratio for g in grounds):
+            return out
+    return out
+
+
 # ====================================================================== palette des vues
 @dataclass(frozen=True)
 class Palette:
@@ -171,11 +185,17 @@ def _palette_from(colors, dark: bool) -> Palette:
     c = colors.get
     bg, fg, ibg, ifg = c("bg"), c("fg"), c("inputbg"), c("inputfg")
 
-    def ink(color: str) -> str:          # lisible sur les zones de texte et sur le fond
-        return legible(legible(color, ibg), bg)
-
     def back(name: str, t: float) -> str:   # fond teinté (son texte : `Palette.on`)
         return mix(c(name), ibg, t)
+
+    # ligne courante, résultat de recherche : teinte plus légère en sombre (le jaune y éclaire
+    # trop le fond, les encres posées dessus devraient alors trop s'éclaircir)
+    current = back("warning", 0.20 if dark else 0.32)
+    hit = back("warning", 0.16 if dark else 0.26)
+    grounds = (ibg, bg, current, hit)
+
+    def ink(color: str) -> str:   # lisible sur les zones de texte, le fond et les surlignages
+        return legible_on(color, grounds, dark)
 
     accent, danger, success = ink(c("primary")), ink(c("danger")), ink(c("success"))
     warning, info, secondary = ink(c("warning")), ink(c("info")), ink(c("secondary"))
@@ -187,7 +207,7 @@ def _palette_from(colors, dark: bool) -> Palette:
         dark=dark, surface=bg, ink=fg, ink2=ink(mix(fg, bg, 0.75)), muted=muted,
         border=c("border"), code_bg=ibg, code_fg=ifg,
         accent=accent, danger=danger, success=success, warning=warning, info=info,
-        current=back("warning", 0.32), hit=back("warning", 0.26),
+        current=current, hit=hit,
         changed=danger, dim=muted, addr=accent, func=accent, exc=warning, task=success,
         error=danger, note=warning, gutter=muted,
         src=legible(success, src_bg), src_bg=src_bg,
@@ -468,4 +488,4 @@ def palette() -> Palette:
 __all__ = ["AVAILABLE", "Text", "Listbox", "Menu", "Toplevel", "Palette", "Chart", "FALLBACK",
            "chart", "palette", "hint", "badge", "set_badge", "button", "set_icon", "tooltip",
            "make_root", "adopt_root", "release", "reset_if_stale", "families", "current", "use",
-           "mix", "legible", "contrast", "version"]
+           "mix", "legible", "legible_on", "contrast", "version"]

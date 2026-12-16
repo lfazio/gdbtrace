@@ -453,6 +453,27 @@ utile doit passer par `get_state()` / `set_state()`. Une nouvelle vue s'enregist
 `view_classes()` et `DEFAULT_LAYOUT` (`gui/app.py`). Hooks optionnels appelés par `App`
 s'ils existent, ex. `on_svd_loaded()`.
 
+Thème (`gui/theme.py`, jalon 32) : ttkbootstrap (`AVAILABLE`), racine `theme.make_root` (une
+`ttkbootstrap.App`), famille et clair / sombre au menu Affichage et au bouton soleil / lune,
+mémorisés dans le layout (`"theme"`). **Aucune couleur en dur dans une vue** : jetons de
+`app.palette` (`Palette`, tirée des couleurs du thème ; encres ramenées à 4,5:1 sur les zones
+de texte, le fond, la ligne courante et un résultat de recherche par `legible_on`, texte
+ordinaire d'un fond teinté par `Palette.on`), posés dans `View.apply_theme(p)`
+(appelé à l'ouverture et à chaque bascule ; `super()` pour les tags communs des Treeview,
+`TREE_TAGS`). Graphiques (Timing, Temps des tâches, Variables tracées) : `app.chart`, palette
+catégorielle de référence claire ou sombre ; une entité garde son numéro de slot, pas une
+couleur. Widgets tk par `theme.Text` / `Listbox` / `Menu` / `Toplevel` (ce dernier prend le
+maître en premier, comme tk), badges par `theme.badge` / `set_badge` (jeton de surface
+`@danger`…, jamais `-inverse`, déprécié), boutons par `theme.button`. Les widgets `ttk`
+simples restent permis : `_build_base_styles` construit leurs styles de base à chaque thème
+(ttkbootstrap ne le fait qu'à la création d'un de ses widgets : Treeview blanc en sombre
+sinon). Boîtes de dialogue par `gui/dialogs.py` (`Dialog` au contrat de
+`simpledialog.Dialog`, `ask_string`, `ask_yes_no_cancel`…), jamais `simpledialog` ni
+`messagebox` ; `Dialog.current` pour les piloter dans les tests ; `filedialog` reste celui de
+Tk. Sans ttkbootstrap : « clam », palette d'avant (`FALLBACK`), boutons à libellés
+(`tests/test_theme.py`, sous-processus). `Style` de ttkbootstrap : singleton lié à la première
+racine ; une `tk.Tk` détruite le laisse périmé (`reset_if_stale`, `release` à `App.quit`).
+
 ### Trace
 
 `TraceManager` (`trace/manager.py`) possède les captures SWO et ETM, sans dépendre de la
@@ -745,7 +766,8 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   `update()`, jamais `mainloop()` : un appel Tcl depuis un autre fil y attend une seconde
   puis échoue (« main thread is not in main loop »). Le ramasse-miettes se déclenchant dans
   n'importe quel fil (conversion QEMU, décodage SWO, lecture d'un SVD), `tests/conftest.py`
-  rend muets hors du thread principal les `__del__` de `Variable`, `Image` et `Font`, et
+  rend muets hors du thread principal les `__del__` de `Variable`, `Image` et `Font` (et des
+  `PhotoImage` de Pillow : images des thèmes de ttkbootstrap), et
   ramasse les objets à la fin de chaque test (`_collect_tk_garbage`) et de chaque session
   GUI sur carte (`boards.run_gui`). Un rappel de `trace_add` est une commande Tcl qui retient
   la vue (cycle invisible du ramasse-miettes) : `View.destroy` retire les traces de ses

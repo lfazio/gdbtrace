@@ -123,7 +123,7 @@ class TraceView(View):
         super().apply_theme(p)
         self.listing.tag_configure("exc", foreground=p.exc)
         self.listing.tag_configure("func", foreground=p.func)
-        self.listing.tag_configure("hit", background=p.hit)
+        self.listing.tag_configure("hit", background=p.hit, foreground=p.on(p.hit))
         self.flow.tag_configure("exception", foreground=p.exc)
         self.flow.tag_configure("task", foreground=p.task)
 
