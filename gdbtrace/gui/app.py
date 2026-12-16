@@ -20,6 +20,7 @@ from ..core.session import Breakpoint, Frame, Session
 from ..core.symbols import SymbolTable
 from ..core.target import TargetServer
 from ..trace.manager import TraceManager
+from . import theme
 from .event_pump import EventPump
 from .view_base import View, ViewManager
 
@@ -96,13 +97,21 @@ class App:
         # Le thread GUI rend le GIL à chaque appel Tk et attend ensuite l'intervalle de bascule
         # pour le reprendre : 5 ms par défaut, soit 10 s pour dessiner 2 000 rectangles.
         sys.setswitchinterval(0.0005)
-        self.root = root or tk.Tk()
+        self.layout_file = layout_file
+        # thème (ttkbootstrap) : celui du layout enregistré, sinon clair ; la racine le porte
+        # dès sa création (aucune bascule visible au lancement)
+        family, dark = self._layout_theme()
+        if root is None:
+            self.root = theme.make_root(family, dark)
+        else:
+            self.root = root
+            theme.adopt_root(root)
+            theme.use(family, dark)
         self.root.title("gdbtrace")
         self.root.geometry("1400x900")
-        self.layout_file = layout_file
-        style = ttk.Style(self.root)
-        if "clam" in style.theme_names():
-            style.theme_use("clam")
+        #: jetons de couleur des vues (gui/theme.Palette) et des graphiques (gui/theme.Chart)
+        self.palette = theme.palette()
+        self.chart = theme.chart(self.palette.dark)
 
         self.pump = EventPump(self.root)
         self.pump.on_error = self.report_error
@@ -181,11 +190,11 @@ class App:
 
     # ================================================================== construction
     def _build_menu(self) -> None:
-        mb = tk.Menu(self.root)
-        m = tk.Menu(mb, tearoff=False)
+        mb = theme.Menu(self.root)
+        m = theme.Menu(mb, tearoff=False)
         m.add_command(label="Programmer un ELF…", command=self._ask_program, accelerator="Ctrl+O")
         m.add_command(label="Reprogrammer l'ELF courant", command=self.reprogram, accelerator="Ctrl+R")
-        self.recent_menu = tk.Menu(m, tearoff=False, postcommand=self._fill_recent_menu)
+        self.recent_menu = theme.Menu(m, tearoff=False, postcommand=self._fill_recent_menu)
         m.add_cascade(label="ELF récents", menu=self.recent_menu)
         self.verify_var = tk.BooleanVar(value=True)
         self.fault_catch_var = tk.BooleanVar(value=False)      # Run › Arrêt sur faute
@@ -201,10 +210,10 @@ class App:
         m.add_command(label="Quitter", command=self.quit)
         mb.add_cascade(label="Fichier", menu=m)
 
-        c = tk.Menu(mb, tearoff=False)
+        c = theme.Menu(mb, tearoff=False)
         c.add_command(label="Nouvelle…", command=self.new_config)
         c.add_command(label="Ouvrir…", command=self._ask_open_config)
-        self.recent_config_menu = tk.Menu(c, tearoff=False, postcommand=self._fill_recent_configs)
+        self.recent_config_menu = theme.Menu(c, tearoff=False, postcommand=self._fill_recent_configs)
         c.add_cascade(label="Récentes", menu=self.recent_config_menu)
         c.add_command(label="Modifier…", command=self.edit_config)
         c.add_separator()
@@ -215,7 +224,7 @@ class App:
         c.add_command(label="Fermer", command=self.close_config)
         mb.add_cascade(label="Configuration", menu=c)
 
-        r = tk.Menu(mb, tearoff=False)
+        r = theme.Menu(mb, tearoff=False)
         for label, fn, key in [("Go", self.go, "F5"), ("Break", self.halt, "F8"),
                                ("Step", self.step, "F11"), ("Step Over", self.over, "F10"),
                                ("Step Out (Go.Return)", self.out, "Shift+F11"),
@@ -232,18 +241,35 @@ class App:
         r.add_command(label="Remettre le chrono à zéro", command=self.reset_chrono)
         mb.add_cascade(label="Run", menu=r)
 
-        t = tk.Menu(mb, tearoff=False)
+        t = theme.Menu(mb, tearoff=False)
         t.add_command(label="ETM par SWO…", command=self._ask_etm_swo)
         t.add_command(label="ETM par l'ETR (RAM, STM32N6)", command=lambda: self.start_etm_etr())
         t.add_command(label="Filtre de trace ETM…", command=self._ask_etm_filter)
         t.add_command(label="Arrêter la capture", command=lambda: self.trace.stop())
         mb.add_cascade(label="Trace", menu=t)
 
-        v = tk.Menu(mb, tearoff=False)
+        v = theme.Menu(mb, tearoff=False)
         for kind, cls in view_classes().items():
             v.add_command(label=f"{cls.title} (nouvelle fenêtre)",
                           command=lambda c=cls: self.views.open(c, None))
         mb.add_cascade(label="Vues", menu=v)
+
+        a = theme.Menu(mb, tearoff=False)
+        family, dark = theme.current()
+        self.theme_family_var = tk.StringVar(self.root, value=family)
+        self.theme_dark_var = tk.BooleanVar(self.root, value=dark)
+        fams = theme.families()
+        if fams:
+            th = theme.Menu(a, tearoff=False)
+            for fam in fams:
+                th.add_radiobutton(label=fam, value=fam, variable=self.theme_family_var,
+                                   command=lambda: self.set_theme(self.theme_family_var.get(), None))
+            a.add_cascade(label="Thème", menu=th)
+            a.add_checkbutton(label="Sombre", variable=self.theme_dark_var,
+                              command=lambda: self.set_theme(None, self.theme_dark_var.get()))
+        else:
+            a.add_command(label="Thèmes : installer ttkbootstrap", state="disabled")
+        mb.add_cascade(label="Affichage", menu=a)
         self.root.configure(menu=mb)
 
     def _build_toolbar(self) -> None:
@@ -515,6 +541,7 @@ class App:
             except Exception:  # noqa: BLE001
                 pass
         self.pump.stop()
+        theme.release(self.root)
         self.root.destroy()
 
     # ================================================================== live / SVD
@@ -1530,11 +1557,50 @@ class App:
         data = {"geometry": self.root.geometry(), "views": self.views.layout(),
                 "known_kinds": sorted(set(view_classes()) - self.os_hidden),
                 "recent_elfs": self.recent_elfs, "recent_configs": self.recent_configs}
+        if theme.AVAILABLE:
+            family, dark = theme.current()
+            data["theme"] = {"famille": family, "sombre": dark}
         with open(self.layout_file, "w", encoding="utf-8") as fh:
             json.dump(data, fh, indent=2)
 
     def mainloop(self) -> None:
         self.root.mainloop()
+
+    # ================================================================== thème
+    def _layout_theme(self) -> tuple[str, bool]:
+        """(famille, sombre) enregistrés dans le layout, sinon le thème clair par défaut."""
+        try:
+            with open(self.layout_file, encoding="utf-8") as fh:
+                t = json.load(fh).get("theme") or {}
+            return str(t.get("famille", theme.DEFAULT_FAMILY)), bool(t.get("sombre", False))
+        except Exception:  # noqa: BLE001 - pas de layout, ou illisible (dit par restore_layout)
+            return theme.DEFAULT_FAMILY, False
+
+    def set_theme(self, family: str | None = None, dark: bool | None = None) -> bool:
+        """Affichage › Thème / Sombre : passe au thème (famille, sombre) ; None garde la valeur
+        en cours. False si ce thème n'existe pas (ou sans ttkbootstrap)."""
+        cur_family, cur_dark = theme.current()
+        family = cur_family if family is None else family
+        dark = cur_dark if dark is None else bool(dark)
+        ok = theme.use(family, dark)
+        if ok:
+            self.apply_theme()
+        family, dark = theme.current()
+        self.theme_family_var.set(family)
+        self.theme_dark_var.set(dark)
+        return ok
+
+    def apply_theme(self) -> None:
+        """Le thème a changé : jetons recalculés, puis l'App et chaque vue s'y mettent."""
+        self.palette = theme.palette()
+        self.chart = theme.chart(self.palette.dark)
+        self._theme_widgets()
+        for v in list(self.views.views):
+            self.safe(v.apply_theme, self.palette)
+        self.update_status()
+
+    def _theme_widgets(self) -> None:
+        """Couleurs des widgets propres de l'App (barre d'outils, barre d'état)."""
 
 
 def ask_yes_no(title: str, msg: str) -> bool:

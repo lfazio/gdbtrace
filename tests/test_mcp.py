@@ -136,6 +136,7 @@ def test_main_check_and_root(monkeypatch, tmp_path, capsys):
     assert os.getcwd() == ROOT and f"répertoire du projet : {ROOT}" in out
     assert rc == (0 if shutil.which("gdb-multiarch") or shutil.which("gdb") else 1)
     assert "qemu-system-arm" in out and "ST-LINK_gdbserver" in out and "module capstone" in out
+    assert "IHM : ttkbootstrap" in out
     assert "examples/firmware/demo.elf" in out
     monkeypatch.chdir(tmp_path)                                # CLAUDE_PROJECT_DIR sans --root
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", ROOT)

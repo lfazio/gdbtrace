@@ -1,9 +1,13 @@
 """Vues détachables de GdbTrace.
 
 Chaque vue est un `ttk.Frame`. Le `ViewManager` peut l'afficher dans un onglet d'un
-`ttk.Notebook` ou la détacher dans un `tk.Toplevel` (fenêtre flottante). Comme un
+`ttk.Notebook` ou la détacher dans un `Toplevel` (fenêtre flottante). Comme un
 widget tkinter ne peut pas changer de parent, détacher = détruire et recréer la vue
 avec le nouveau parent ; l'état utile est transmis via `get_state()`/`set_state()`.
+
+Couleurs : aucune en dur dans une vue. `apply_theme(p)` reçoit les jetons du thème
+(`gui/theme.Palette`) à la création de la vue et à chaque changement de thème ; les widgets
+tk classiques (`Text`, `Listbox`, `Menu`, `Toplevel`) viennent de `gui/theme`.
 """
 from __future__ import annotations
 
@@ -11,6 +15,8 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
 from typing import TYPE_CHECKING, Any, Callable
+
+from . import theme
 
 if TYPE_CHECKING:
     from .app import App
@@ -20,6 +26,11 @@ def mono_font() -> tkfont.Font:
     f = tkfont.nametofont("TkFixedFont").copy()
     f.configure(size=10)
     return f
+
+
+#: tags des `Treeview` communs à toutes les vues → jeton d'encre de la palette
+TREE_TAGS = {"changed": "changed", "disabled": "dim", "dim": "dim", "missing": "dim",
+             "error": "error"}
 
 
 class View(ttk.Frame):
@@ -65,6 +76,25 @@ class View(ttk.Frame):
     def on_disconnected(self) -> None:
         """Session fermée."""
 
+    def apply_theme(self, p: "theme.Palette") -> None:
+        """Couleurs de la vue (tags de `Text` et de `Treeview`, canvas) d'après les jetons `p`.
+        Appelé à la création (avant `set_state` et `refresh`) et à chaque changement de thème.
+        Par défaut : les tags communs des `Treeview` de la vue (`TREE_TAGS`) ; une vue qui
+        surcharge appelle `super().apply_theme(p)` puis pose ses propres couleurs."""
+        for tv in self.descendants(ttk.Treeview):
+            for tag, token in TREE_TAGS.items():
+                tv.tag_configure(tag, foreground=getattr(p, token))
+
+    def descendants(self, cls: type) -> list:
+        """Widgets de la classe `cls` contenus dans la vue (à toute profondeur)."""
+        out, todo = [], list(self.winfo_children())
+        while todo:
+            w = todo.pop()
+            if isinstance(w, cls):
+                out.append(w)
+            todo.extend(w.winfo_children())
+        return out
+
     def get_state(self) -> dict:
         return {}
 
@@ -103,7 +133,7 @@ class ViewManager:
     def __init__(self, app: "App"):
         self.app = app
         self.views: list[View] = []
-        self.toplevels: dict[View, tk.Toplevel] = {}
+        self.toplevels: dict[View, tk.Misc] = {}
         self.notebooks: dict[str, ttk.Notebook] = {}
 
     def register_notebook(self, name: str, nb: ttk.Notebook) -> None:
@@ -121,7 +151,7 @@ class ViewManager:
             nb.add(view, text=view.title)
             nb.select(view)
         else:
-            top = tk.Toplevel(self.app.root)
+            top = theme.Toplevel(self.app.root)
             top.title(f"{cls.title} — gdbtrace")
             if geometry:
                 top.geometry(geometry)
@@ -129,11 +159,12 @@ class ViewManager:
             view.pack(fill="both", expand=True)
             self.toplevels[view] = top
             top.protocol("WM_DELETE_WINDOW", view.destroy)
-            menu = tk.Menu(top, tearoff=False)
+            menu = theme.Menu(top, tearoff=False)
             for name in self.notebooks:
                 menu.add_command(label=f"Ancrer dans « {name} »",
                                  command=lambda v=view, n=name: self.move(v, n))
             top.bind("<Button-3>", lambda e, m=menu: m.tk_popup(e.x_root, e.y_root))
+        self.app.safe(view.apply_theme, self.app.palette)
         if state:
             view.set_state(state)
         self.views.append(view)
@@ -219,7 +250,7 @@ class ViewManager:
         v = self._tab_at(event, nb)
         if v is None:
             return
-        m = tk.Menu(nb, tearoff=False)
+        m = theme.Menu(nb, tearoff=False)
         m.add_command(label="Détacher (fenêtre flottante)", command=lambda: self.move(v, None))
         for name in self.notebooks:
             if self.notebooks[name] is not nb:

@@ -458,6 +458,11 @@ def environment_report() -> tuple[list[str], bool]:
     for mod, why in _MODULES:
         found = importlib.util.find_spec(mod) is not None
         lines.append(f"{'✓' if found else '✗'} module {mod}" + ("" if found else f" : absent — {why}"))
+    try:
+        lines.append(f"✓ IHM : ttkbootstrap {metadata.version('ttkbootstrap')} (thèmes clairs et sombres)")
+    except metadata.PackageNotFoundError:
+        lines.append("✗ IHM : ttkbootstrap absent — thème ttk de base, sans thème sombre "
+                     "(pip install 'ttkbootstrap>=2.2,<3')")
     if os.path.isdir("examples"):
         for elf, make in _DEMOS:
             lines.append(f"✓ {elf}" if os.path.isfile(elf) else f"✗ {elf} : à construire ({make})")

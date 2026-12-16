@@ -34,6 +34,12 @@ def _main_thread_only(cls) -> None:
 
 for _cls in (tkinter.Variable, tkinter.Image, tkinter.font.Font):
     _main_thread_only(_cls)
+try:  # images de ttkbootstrap (éléments des thèmes) : PhotoImage de Pillow, même piège
+    from PIL import ImageTk as _ImageTk
+    for _cls in (_ImageTk.PhotoImage, _ImageTk.BitmapImage):
+        _main_thread_only(_cls)
+except ImportError:
+    pass
 
 #: interpréteurs Tcl de toutes les fenêtres Tk des tests, gardés jusqu'à la fin du processus
 _TCL_INTERPRETERS = []
