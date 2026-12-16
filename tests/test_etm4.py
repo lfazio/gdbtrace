@@ -213,6 +213,10 @@ def test_resynchronisation_mid_stream(qemu_paths):
     full = as_tuples(decode(data, img)[0])
     assert full == as_tuples(events)[:len(full)]
     for cut in (len(data) // 3 + 5, len(data) // 2 + 7, 2 * len(data) // 3 + 3):  # en plein paquet
+        # jamais au début d'une A-sync (onze zéros puis 0x80 : le chemin de QEMU varie d'une
+        # exécution à l'autre, la coupure peut y tomber) : il faut alors en chercher une
+        while data[cut] == 0:
+            cut += 1
         decoded, pk, fl = decode(data[cut:], img)
         tail = as_tuples(decoded)
         assert pk.dropped > 0 and len(tail) > 1000 and fl.stats.errors == 0
