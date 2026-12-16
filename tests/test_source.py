@@ -336,6 +336,10 @@ def test_hover_values(elf, tmp_path):
     app = connected_app(elf, tmp_path)
     try:
         app._setup_live(app.session.target)
+        # pointeur hors de la fenêtre : un vrai mouvement effacerait l'infobulle du test
+        r = app.root
+        r.event_generate("<Motion>", warp=True, x=r.winfo_screenwidth() - r.winfo_rootx() - 1,
+                         y=r.winfo_screenheight() - r.winfo_rooty() - 1)
         v = app.source_view()
         main_c = app.find_source("main.c")
         fib = line_of(MAIN_C, "uint32_t t = a + b;")
@@ -386,8 +390,9 @@ def test_hover_values(elf, tmp_path):
         for bp in list(app.cached_breakpoints):
             app.toggle_breakpoint_at(file=main_c, line=bp.line)
         app.go()
-        assert pump_until(app, lambda: app.session.state == "running")
         v = app.source_view()
+        # la vue passée en marche (son `on_running` efface le survol en cours)
+        assert pump_until(app, lambda: app.session.state == "running" and v.pc_line is None)
         assert v.hover.hover_at(index(cnt, "counter")) == "counter"
         text, detail = wait_tip(app, v.hover)
         assert text.startswith("counter = ") and text.split(" = ")[1].isdigit()

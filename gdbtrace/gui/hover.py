@@ -216,8 +216,21 @@ class HoverController:
         self._after = None
         self._expr = ""
         text.bind("<Motion>", self._motion, add="+")
-        for seq in ("<Leave>", "<ButtonPress>", "<KeyPress>", "<MouseWheel>", "<Destroy>"):
+        text.bind("<Leave>", self._leave, add="+")
+        for seq in ("<ButtonPress>", "<KeyPress>", "<MouseWheel>", "<Destroy>"):
             text.bind(seq, self.cancel, add="+")
+
+    def _leave(self, event) -> None:
+        """Sortie de la zone : l'infobulle s'efface, sauf si le pointeur passe sur elle."""
+        win = self.tip.win
+        if win is not None:
+            try:
+                under = self.text.winfo_containing(event.x_root, event.y_root)
+            except (tk.TclError, KeyError):
+                under = None
+            if under is not None and str(under).startswith(str(win)):
+                return
+        self.cancel()
 
     def _motion(self, event) -> None:
         index = self.text.index(f"@{event.x},{event.y}")
