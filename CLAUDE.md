@@ -465,12 +465,34 @@ Vue `home` (Accueil, en tête du notebook « code », quittée par `attach`) : d
 configurations et ELF récents, outils trouvés ; `App.open_elf` : sans session ni fabrique de
 cible, lance une session aux options par défaut (sinon `program_elf`).
 
+Vue Source (`views/code.py`, jalon 34) :
+- Coloration : `gui/highlight.py` (sans Tk, C et assembleur, état « dans un /* */ » reporté
+  de ligne en ligne), un seul `tag_add` par tag `syn_*`. Marge de `GUTTER` = 9 colonnes
+  (colonne 0 : breakpoint, colonne 1 : couverture).
+- Édition : Ctrl+F (`start_find` de la vue qui a le focus, sinon la Source), Ctrl+G.
+- Navigation : `App.nav` (`NavHistory`, Alt+Gauche / Alt+Droite), empilée par
+  `show_source(remember=True)` ; le suivi du PC n'empile rien.
+- Définition (F12) : index DWARF `SymbolTable.definitions()`, construit en fond au premier
+  usage (`definitions_ready`) ; énumérateurs au lieu de leur enum (GCC ne les place pas).
+- Survol (`gui/hover.py`, `HoverController` de chaque vue de code) : jamais rien qui puisse
+  changer la cible (pas d'appel, d'affectation, de ++ : `expression_at`, `safe_expression`).
+  Cible arrêtée : gdb dans un fil ; en marche : les globales par le canal mémoire. Jeton
+  contre les réponses tardives ; `on_running` l'efface.
+- Menu contextuel (`_CodeMenu`, clic droit, Maj+F10) : entrées sur `cursor_location()`
+  ({file, line} ou {addr}) ; Go jusqu'ici = `Session.go_break(lieu)` (breakpoint masqué sur
+  toutes les adresses de la ligne).
+- Marge (`App.source_margin` : Rien, Couverture, Exécutions, Profil) : `coverage_in_source`
+  en est une propriété (case de la vue Couverture). Comptes par `CoverageDB.line_hits` /
+  `instr_hits` et `Profile.line_shares`. Notes de fin de ligne (tag `note`, posées et
+  retirées par un seul `tk.eval`) : lire une ligne par `self.lines`, jamais dans le widget.
+
 Thème (`gui/theme.py`, jalon 32) : ttkbootstrap (`AVAILABLE`), racine `theme.make_root` (une
 `ttkbootstrap.App`), famille et clair / sombre au menu Affichage et au bouton soleil / lune,
 mémorisés dans le layout (`"theme"`). **Aucune couleur en dur dans une vue** : jetons de
 `app.palette` (`Palette`, tirée des couleurs du thème ; encres ramenées à 4,5:1 sur les zones
 de texte, le fond, la ligne courante et un résultat de recherche par `legible_on`, texte
-ordinaire d'un fond teinté par `Palette.on`), posés dans `View.apply_theme(p)`
+ordinaire d'un fond teinté par `Palette.on` ; coloration `syn_*` lisible aussi sur
+`cursor_bg`, `bp_bg` ; chaleur `heat`), posés dans `View.apply_theme(p)`
 (appelé à l'ouverture et à chaque bascule ; `super()` pour les tags communs des Treeview,
 `TREE_TAGS`). Graphiques (Timing, Temps des tâches, Variables tracées) : `app.chart`, palette
 catégorielle de référence claire ou sombre ; une entité garde son numéro de slot, pas une

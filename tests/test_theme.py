@@ -13,6 +13,7 @@ pytestmark = pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="pas de DI
 from gdbtrace.gui import dialogs, theme  # noqa: E402
 
 needs_tb = pytest.mark.skipif(not theme.AVAILABLE, reason="ttkbootstrap absent")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def close_app(app) -> None:
@@ -294,6 +295,18 @@ def test_fallback_without_ttkbootstrap(tmp_path):
         home = app.show_view("home")
         app.root.update()
         assert home.start_buttons and home.canvas.cget("bg")
+        src = app.source_view()
+        src.show_file({os.path.join(ROOT, "examples", "firmware", "main.c")!r})
+        app.root.update()
+        assert src.text.tag_ranges("syn_keyword") and src.text.tag_cget("syn_comment", "foreground")
+        src.set_cursor(12)
+        assert src.build_menu() is not None
+        src.hover.tip.show(10, 10, "x = 1", "int")
+        assert src.hover.tip.win is not None
+        src.hover.cancel()
+        app.edit_find()
+        app.root.update()
+        assert src.findbar.winfo_ismapped()
         app.quit()
         print("repli : ok")
     """)
