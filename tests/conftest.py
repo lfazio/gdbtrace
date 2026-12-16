@@ -159,21 +159,27 @@ def check_fpu_task(s, api, stop_at: str = "worker_step") -> None:
     blocking = s.read_registers_raw(["pc"])["pc"]
     rounds = int(s.evaluate("gdbtrace_fpu_rounds"))
     assert float(s.evaluate("$s16")) == rounds + 4.0 and float(s.evaluate("$s31")) == rounds + 7.75
-    # la tâche bloquée, un autre arrêt
-    b = s.break_(stop_at)
-    s.go()
-    s.wait_stopped(10)
-    s.delete_break(b.number)
-    assert int(s.evaluate("gdbtrace_fpu_rounds")) == rounds      # le même blocage
-    t = api._find_task("fpu")
-    assert not t.current
-    regs, frames = rtos.task_context(s, api._rtos_layout(), t)
+    # la tâche bloquée, un autre arrêt. Sous charge, le tick peut la préempter à la reprise
+    # avant même le `blx` (frame 0 sur `blocking`, pas dans l'appel bloquant) : un Go de plus
+    # la laisse l'exécuter et se bloquer (20 ms ; l'arrêt suivant vient en ~5 ms)
+    for _ in range(3):
+        b = s.break_(stop_at)
+        s.go()
+        s.wait_stopped(10)
+        s.delete_break(b.number)
+        assert int(s.evaluate("gdbtrace_fpu_rounds")) == rounds  # le même blocage
+        t = api._find_task("fpu")
+        assert not t.current
+        regs, frames = rtos.task_context(s, api._rtos_layout(), t)
+        funcs = [f.func for f in frames]
+        hold = funcs.index("gdbtrace_fpu_round") - 1
+        if not (hold == 0 and frames[0].pc == blocking):
+            break
     assert {n: regs.get(n) for n in FPU_NAMES} == held
     # pile déroulée à travers gdbtrace_fpu_hold (assembleur, CFI) : sa frame se reconnaît à son
     # adresse de retour (blx r2), pas à son nom — sans DWARF à elle, gdb peut lui donner celui
     # d'une fonction retirée par --gc-sections dont la DWARF est restée à l'adresse 0 (Zephyr)
-    funcs = [f.func for f in frames]
-    assert frames[funcs.index("gdbtrace_fpu_round") - 1].pc == blocking + 2
+    assert frames[hold].pc == blocking + 2
     real = s.read_registers_raw(FPU_NAMES + ["pc", "sp"])
     with api.in_task("fpu"):
         assert s.read_registers_raw(FPU_NAMES) == held

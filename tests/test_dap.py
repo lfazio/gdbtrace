@@ -163,9 +163,15 @@ def test_session_on_qemu(elf, tmp_path):
         assert c.ok("evaluate", expression=">gdbtrace.s.state", context="repl")["result"] == "'stopped'"
         assert "Line" in c.ok("evaluate", expression="-exec info line main", context="repl")["result"]
 
-        c.ok("next", threadId=tid)                               # counter++ → update_sensor(...)
-        assert c.event("stopped")["reason"] == "step"
-        f0 = c.ok("stackTrace", threadId=tid)["stackFrames"][0]
+        # counter++ → update_sensor(...). QEMU chargé : le pas qui enjambe le breakpoint revient
+        # parfois sans avoir avancé et gdb le revoit au même endroit (limite connue) : on repart
+        for _ in range(3):
+            c.ok("next", threadId=tid)
+            reason = c.event("stopped")["reason"]
+            f0 = c.ok("stackTrace", threadId=tid)["stackFrames"][0]
+            if not (reason == "breakpoint" and f0["line"] == line):
+                break
+        assert reason == "step"
         assert f0["line"] == line_of("update_sensor(&sensors[counter % 4], counter);")
         c.ok("stepIn", threadId=tid)
         c.event("stopped")
