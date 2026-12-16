@@ -61,10 +61,12 @@ Les autres commandes (STM32N6, Cortex-M0, ETM par SWO, MTB, programmes de l'hôt
 
 ## État
 
-30 jalons, du run-control à la trace ETMv4, aux CMSIS-Packs, à TrustZone, aux puces à
+31 jalons, du run-control à la trace ETMv4, aux CMSIS-Packs, à TrustZone, aux puces à
 plusieurs cœurs, au retour arrière, à l'intégration (DAP, JUnit), à RISC-V, aux caches, aux
-option bytes, aux RTOS RIOT, ThreadX et Zephyr, et au débogage dans une tâche suspendue (démos
-RTOS sur Nucleo-F446RE et F072RB) ; le détail et ce qui reste à valider sur carte :
+option bytes, aux RTOS RIOT, ThreadX et Zephyr, au débogage dans une tâche suspendue (démos
+RTOS sur Nucleo-F446RE et F072RB) et à la trace par tâche (chaque instruction tracée rattachée
+à sa tâche : listing, recherche, durées, arbre d'appels, couverture d'une tâche) ; le détail et
+ce qui reste à valider sur carte :
 [Jalons](https://github.com/lfazio/gdbtrace/wiki/Jalons).
 
 ## Tests

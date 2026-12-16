@@ -49,7 +49,8 @@ def run(request, tmp_path_factory):
                                                  "compteurs": boards.counters_passes(app),
                                                  "systeme": boards.system_passes(app),
                                                  "caches": boards.cache_passes(app),
-                                                 "option_bytes": boards.option_bytes_passes(app)})
+                                                 "option_bytes": boards.option_bytes_passes(app),
+                                                 "trace_par_tache": boards.task_trace_passes(app)})
     finally:
         if old is None:
             os.environ.pop("STLINK_SERIAL", None)
@@ -194,6 +195,13 @@ def test_coverage(run):
         covered, total = (int(x) for x in rows[f][3].split("/"))
         assert 0 < covered <= total, (f, rows[f])
     assert "capture ETM" in view(run, "apres", "coverage")["info"]
+
+
+def test_trace_split_by_task(run):
+    """Trace par tâche (jalon 31) : l'ETMv4 par SWO découpé par le journal des tâches en RAM
+    (gdbtrace_task_log_write tracé une fois par changement) ; une trace interrompue
+    (débordement) laisse « ? » avant son dernier trou."""
+    boards.task_trace_checks(run["extra"]["trace_par_tache"])
 
 
 def test_counters_of_the_dwt(run):

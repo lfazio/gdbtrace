@@ -236,8 +236,8 @@ def test_bad_config_on_the_command_line(tmp_path):
 
 
 def test_native_and_trace_options_of_later_milestones():
-    """--pid, --non-stop, --remote-exec, --etm-timestamps, --etr-at-stop : une option de la
-    ligne de commande marche aussi dans une configuration (aller et retour)."""
+    """--pid, --non-stop, --remote-exec, --etm-timestamps, --etr-at-stop, --task-hook : une
+    option de la ligne de commande marche aussi dans une configuration (aller et retour)."""
     native = os.path.join(ROOT, "examples", "native", "pthreads")
     n6 = os.path.join(ROOT, "examples", "nucleo-n6", "nucleo-n6.elf")
     cases = [
@@ -247,8 +247,9 @@ def test_native_and_trace_options_of_later_milestones():
                                                 "remote-exec": "/srv/prog", "non-stop": True}},
          ["--remote", "127.0.0.1:2345", "--remote-exec", "/srv/prog", "--non-stop"], None),
         ({"cible": {"elf": n6}, "serveur": {"type": "stlink", "stlink-ap": 1, "ram-boot": True},
-          "trace": {"etm-config": True, "etm-port": "etr", "etm-timestamps": True, "etr-at-stop": True}},
-         ["--etm-timestamps", "--etr-at-stop"], None),
+          "trace": {"etm-config": True, "etm-port": "etr", "etm-timestamps": True, "etr-at-stop": True,
+                    "task-hook": "gdbtrace_task_switched_in"}},
+         ["--etm-timestamps", "--etr-at-stop", "--task-hook"], None),
     ]
     for data, wanted, absent in cases:
         cfg = SessionConfig(data)

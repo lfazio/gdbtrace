@@ -487,6 +487,33 @@ GUI (aussi utilisé en batch ; `post` rappelle dans le bon thread).
   seules entrées nouvelles (LivePoller en marche, gdb à l'arrêt), compte les pertes, déroule
   les horodatages 32 bits ; `TraceManager.task_log_active` : jamais avec l'ITM (mesure remise à
   zéro quand l'ITM prend le relais).
+- Trace par tâche (`trace/tasksegments.py`, jalon 31) : un seul écrivain du journal dans toutes
+  les démos, `gdbtrace_task_log_write(tcb, ts)` (`examples/common/gdbtrace_task_log.{c,h}`,
+  `noinline, used`, ITM 31 là où il existe ; un autre : `--task-hook`) ; inactif journalisé avec
+  le bloc 0, « (inactif) » (RIOT `sched_arch_idle`, ThreadX attente de l'ordonnanceur). Le
+  journal est **toujours** lu (`poll_task_log` → `task_switches`, versé au temps des tâches sans
+  capture SWO seulement), en marche par le LivePoller tant qu'une trace d'instructions est
+  active (l'anneau ne doit pas tourner entre deux lectures). Le n-ième appel tracé de
+  l'écrivain = la n-ième entrée : alignement depuis l'arrêt (`segment`), la dernière entrée
+  doit être la tâche courante (`current_expr`), sinon refus dit ; avant le dernier `TraceGap`
+  ou au-delà des entrées lues : « ? » ; avant la première entrée : « — » ; la tâche change à
+  l'appel de l'écrivain ; une écriture inachevée à l'arrêt prend la tâche courante. Positions
+  absolues (`events_total - len(history) + i`), index de Trace.List = position − `total`.
+  Calculé à l'arrêt sur l'historique (`TraceManager.task_segments`, en cache), jamais sur le
+  chemin de décodage. MTB : une fenêtre qui a tourné commence par un `TraceGap`
+  (`mtb_capture.with_gap`), sinon les appels de deux fenêtres se comptent ensemble. Temps
+  d'une tâche : ses segments versés morceau par morceau à `TimingAnalyzer` (`start`, `feed`
+  avec `base` = index du listing, `finish`) ; règle de l'analyseur : un `ExcReturn` sans
+  exception ouverte ferme les fonctions en cours comme partielles (elles étaient au
+  gestionnaire). Couverture d'une tâche : `CoverageDB.derived()` (historique gardé seulement).
+  API `task=` (`trace_list`, `trace_find`, `trace_export`, `timing`, `call_tree`,
+  `distribution`, `coverage`, `cov.*`), `trace_tasks()`, MCP idem ; vues Trace, Timing,
+  Couverture : liste « Tâche » (`views/trace.py` : `task_segments_of`, thread GUI sans attente,
+  `etm_settled()`) ; colonne « tâche » **dernière** des valeurs du Treeview, montrée en tête
+  par `displaycolumns` ; Temps des tâches : double-clic → la tranche dans la vue Trace (même
+  numéro d'entrée : `TaskSlice.seq` = `TaskSegment.seq`). Sur carte : `boards.task_trace_passes`
+  (F746, N6). FreeRTOS RISC-V : pile de `hog` à 320 mots (six cadres de `deep_work` et le
+  contexte de 31 mots débordent 256 sous `--etm-sim`).
 - Trace sur disque (`trace/record.py`) : `TraceManager.set_record` (`--trace-record`, posé par
   `setup_trace` avant les captures) ; `TraceRecorder` reçoit les octets bruts
   (`TraceSession.raw_tap` : SWO, TPIU) ou le flux ETM de l'ETR (`_etm_feed`, `_etm_recorder`),
@@ -688,7 +715,8 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   Matrice jalon × carte : `Documentations/Jalons.md`. Un
   firmware recompilé déplace `worker_step` : `etm-stop` de `nucleo-f446re.yaml` est son
   `bx lr` (vérifié par le test). Prêts, pas encore passés : démos RIOT, ThreadX et Zephyr sur
-  carte et `--rtos` (`tests/test_board_rtos.py`). Non validé sur sonde
+  carte et `--rtos` (`tests/test_board_rtos.py`), trace par tâche sur la F746 (ETMv4 par SWO)
+  et la N6 (ETR) (`test_trace_split_by_task`). Non validé sur sonde
   réelle : port de trace parallèle, MTB (dont le sens de
   l'adresse source d'une entrée d'exception : prise comme adresse de retour). ETMv4 : M7 (ETMv4.0, par SWO) et M55 (ETMv4.5, par l'ETR d'un
   STM32N6), cycle-accurate et horodatage compris ; la branche d'un BF* (v8.1-M) n'est pas

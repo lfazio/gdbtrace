@@ -71,7 +71,8 @@ def run(request, tmp_path_factory):
                                              "systeme": boards.system_passes(app),
                                              "caches": boards.cache_passes(app),
                                              "flash": n6_external_flash(app),
-                                             "horodatages": timestamp_rows(app)})
+                                             "horodatages": timestamp_rows(app),
+                                             "trace_par_tache": boards.task_trace_passes(app)})
 
 
 def timestamp_rows(app) -> int:
@@ -339,6 +340,13 @@ def test_etr_read_while_running_is_complete(request, tmp_path, run):
     assert res["streamed"] > 1.5 * res["size"] and res["gaps"] == 0 and res["errors"] == 0, res["status"]
     assert len(counts) > 2500, len(counts)                    # tick de 1 ms
     assert all((b - a) % 64 == 1 for a, b in zip(counts, counts[1:]))
+
+
+def test_trace_split_by_task(run):
+    """Trace par tâche (jalon 31) : l'ETMv4.5 écrit en RAM par l'ETR, découpé par le journal
+    des tâches en RAM ; une zone jetée (l'écriture a rattrapé la lecture) est un trou, avant
+    lequel la tâche reste « ? »."""
+    boards.task_trace_checks(run["extra"]["trace_par_tache"])
 
 
 def test_counters_of_the_pmu(run):
