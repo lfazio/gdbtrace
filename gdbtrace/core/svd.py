@@ -11,6 +11,7 @@ import copy
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from typing import Callable
 
 READ_ONLY, WRITE_ONLY, READ_WRITE = "read-only", "write-only", "read-write"
 
@@ -295,8 +296,9 @@ _IDENTITY = {"name", "baseAddress", "description", "groupName", "interrupt", "ad
              "alternatePeripheral", "prependToName", "appendToName", "headerStructName", "version"}
 
 
-def parse(source: str | bytes) -> Device:
-    """`source` : chemin de fichier, ou contenu XML (str/bytes commençant par '<')."""
+def parse(source: str | bytes, pause: Callable[[], None] | None = None) -> Device:
+    """`source` : chemin de fichier, ou contenu XML (str/bytes commençant par '<'). `pause` :
+    appelée avant chaque périphérique (laisser le GIL au thread GUI)."""
     if isinstance(source, bytes) or source.lstrip().startswith("<"):
         root = ET.fromstring(source)
     else:
@@ -316,6 +318,8 @@ def parse(source: str | bytes) -> Device:
         return regs
 
     for pel in periph_els.findall("peripheral"):
+        if pause is not None:
+            pause()
         el = pel
         src_name = pel.get("derivedFrom")
         src = by_name.get(src_name) if src_name else None

@@ -31,8 +31,6 @@ def branch_packet(addr: int, last: int, exception: int | None = None) -> bytes:
             if value >> sizes[k] == prev >> sizes[k]:
                 n = k
                 break
-        if n == 1 and value & 0x20:
-            n = 2       # 1 octet avec bit 6 à 1 : lu comme « info d'exception » (OpenCSD)
     out = bytearray([0x01 | (value & 0x3F) << 1 | (0x80 if n > 1 else 0)])
     shift = 6
     for k in range(1, n):

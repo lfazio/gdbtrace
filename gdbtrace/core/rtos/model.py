@@ -25,6 +25,20 @@ def read_cstr(read: Reader, addr: int, maxlen: int = 32) -> str:
     return raw.split(b"\0", 1)[0].decode("latin-1")
 
 
+def name_at(layout, read: Reader, ptr: int) -> str:
+    """Nom à l'adresse `ptr`, gardé dans `layout.names`. Une constante se prend dans l'ELF
+    (`layout.const`, posé par `rtos.layout_for`) : certaines puces rendent une flash fausse à la
+    sonde quand le cœur y exécute (STM32F446 à 180 MHz : la ligne précédente), et un nom mal lu
+    une fois le resterait."""
+    name = layout.names.get(ptr)
+    if name is None:
+        name = layout.const(ptr) if layout.const is not None else None
+        if name is None:
+            name = read_cstr(read, ptr)
+        layout.names[ptr] = name
+    return name
+
+
 @dataclass
 class Task:
     tcb: int                         # adresse du bloc de contrôle (TCB, TX_THREAD, thread_t…)

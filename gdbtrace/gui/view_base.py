@@ -33,6 +33,18 @@ TREE_TAGS = {"changed": "changed", "disabled": "dim", "dim": "dim", "missing": "
              "unread": "dim", "unknown": "dim", "off": "dim", "error": "error"}
 
 
+def insert_rows(tree: ttk.Treeview, rows: list[tuple[str, tuple, tuple]]) -> tuple[str, ...]:
+    """Ajoute des lignes (texte, tags, valeurs) à la fin d'un Treeview, en un seul appel Tk, et
+    rend leurs identifiants : un appel par ligne attend le GIL à chaque fois quand un fil décode
+    la trace (une demi-seconde pour 2000 lignes)."""
+    if not rows:
+        return ()
+    ids = tree.tk.call("apply", "{w rows} {set ids {}; foreach row $rows {lassign $row text tags values; "
+                       "lappend ids [$w insert {} end -text $text -tags $tags -values $values]}; "
+                       "return $ids}", str(tree), tuple(rows))
+    return tuple(str(i) for i in tree.tk.splitlist(ids))
+
+
 class View(ttk.Frame):
     title = "Vue"
     #: identifiant stable pour la sauvegarde du layout

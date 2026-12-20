@@ -25,7 +25,7 @@
 #include "ztimer.h"
 
 #define STACK 768
-
+#define NO_YIELD THREAD_CREATE_WOUT_YIELD  /* tous créés avant que le premier ne s'exécute */
 static char consumer_stack[STACK], producer_stack[STACK], worker_stack[STACK];
 static char sleeper_stack[512], hog_stack[1024];
 static msg_t consumer_queue[8];
@@ -197,14 +197,14 @@ int main(void)
     ztimer_acquire(ZTIMER_USEC);                    /* horodatages du journal */
     sched_register_cb(gdbtrace_sched_cb);
     mutex_lock(&hog_lock);
-    consumer_pid = thread_create(consumer_stack, sizeof(consumer_stack), 5, 0, consumer, NULL,
+    consumer_pid = thread_create(consumer_stack, sizeof(consumer_stack), 5, NO_YIELD, consumer, NULL,
                                  "consumer");
-    thread_create(producer_stack, sizeof(producer_stack), 6, 0, producer, NULL, "producer");
-    thread_create(worker_stack, sizeof(worker_stack), 6, 0, worker, NULL, "worker");
-    thread_create(sleeper_stack, sizeof(sleeper_stack), 8, 0, sleeper, NULL, "sleeper");
-    thread_create(hog_stack, sizeof(hog_stack), 9, 0, hog, NULL, "hog");
+    thread_create(producer_stack, sizeof(producer_stack), 6, NO_YIELD, producer, NULL, "producer");
+    thread_create(worker_stack, sizeof(worker_stack), 6, NO_YIELD, worker, NULL, "worker");
+    thread_create(sleeper_stack, sizeof(sleeper_stack), 8, NO_YIELD, sleeper, NULL, "sleeper");
+    thread_create(hog_stack, sizeof(hog_stack), 9, NO_YIELD, hog, NULL, "hog");
 #ifdef MODULE_CORTEXM_FPU
-    thread_create(fpu_stack, sizeof(fpu_stack), 6, 0, fpu, NULL, "fpu");
+    thread_create(fpu_stack, sizeof(fpu_stack), 6, NO_YIELD, fpu, NULL, "fpu");
 #endif
     for (;;) {
         if (fault_kind) {

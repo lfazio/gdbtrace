@@ -205,24 +205,44 @@ FREERTOS_OWN = {"producer_task": "producer", "consumer_task": "consumer",
                 "hog_task": "hog"}
 
 
-def task_trace_passes(app, own: dict | None = None) -> dict:
-    """Trace par tâche sur la carte (jalon 31) : deux passages par worker_step, puis la trace
-    d'instructions découpée par le journal des tâches (n-ième appel tracé de l'écrivain =
-    n-ième entrée). Relève les étiquettes des fonctions propres à une tâche, les trous de la
-    trace (débordements : ce qui les précède reste « ? »), le bilan par tâche et le temps
-    processeur de worker tiré de ses seuls segments."""
-    from gdbtrace.trace.etm.qemu_log import Step, TraceGap
-    from gdbtrace.trace.tasksegments import BEFORE, UNKNOWN
-    own = own or FREERTOS_OWN
-    s, api, tm = app.session, app.api, app.trace
+def task_trace_passes(app, own: dict | None = None, stops: int = 10) -> dict:
+    """Trace par tâche sur la carte (jalon 31) : des passages par worker_step, la trace
+    d'instructions découpée à chaque arrêt par le journal des tâches (n-ième appel tracé de
+    l'écrivain = n-ième entrée). Par SWO, l'ETM déborde souvent : un trou après le dernier
+    changement de tâche, ou à l'arrêt même, laisse la tâche inconnue ; on s'arrête au premier
+    passage dont la fin est entière et porte un changement aligné (`stops` au plus).
+    Une étiquette fausse est relevée à tous les passages."""
+    from gdbtrace.trace.etm.qemu_log import TraceGap
+    s, tm = app.session, app.trace
+    wrong, lost, info = [], 0, {}
     bp = s.break_("worker_step")
     try:
-        for _ in range(2):
+        for k in range(stops):
             s.go()
             s.wait_stopped(10)
+            tm.wait_etm(60)
+            if tm.etm is not None and tm.etm.history and type(tm.etm.last(1)[0]) is TraceGap:
+                lost += 1                           # fin perdue : tout est « ? »
+                if k + 1 < stops:
+                    continue
+            info = _task_trace(app, own or FREERTOS_OWN)
+            if "raison" in info:
+                return info
+            wrong += info["mal_étiquetées"]
+            info.update({"arrêts": k + 1, "fins_perdues": lost, "mal_étiquetées": wrong[:20]})
+            if info["connus"] >= 2 and info["étiquetées"]:
+                break
     finally:
         s.delete_break(bp.number)
-    tm.wait_etm(60)
+    return info
+
+
+def _task_trace(app, own: dict) -> dict:
+    """Découpage par tâche de la trace à cet arrêt : étiquettes des fonctions propres à une
+    tâche, trous, bilan par tâche, temps processeur de worker tiré de ses seuls segments."""
+    from gdbtrace.trace.etm.qemu_log import Step, TraceGap
+    from gdbtrace.trace.tasksegments import BEFORE, UNKNOWN
+    api, tm = app.api, app.trace
     found = api._task_segments(required=False)
     if found is None:
         return {"raison": tm.task_trace_reason() or "trace par tâche indisponible (cible en marche)"}
@@ -255,9 +275,9 @@ def task_trace_passes(app, own: dict | None = None) -> dict:
 
 def task_trace_checks(info: dict) -> None:
     """La trace de la carte se découpe par tâche : aucune instruction d'une fonction propre à
-    une tâche n'est donnée à une autre, la dernière est worker (arrêt sur worker_step), au
-    moins un changement de tâche est aligné, et le temps processeur de worker (ses segments
-    mis bout à bout) redonne ses cycles du bilan."""
+    une tâche n'est donnée à une autre (à aucun arrêt, fins perdues comprises), la dernière est
+    worker (arrêt sur worker_step), au moins un changement de tâche est aligné, et le temps
+    processeur de worker (ses segments mis bout à bout) redonne ses cycles du bilan."""
     assert "raison" not in info, info
     assert not info["mal_étiquetées"], info
     assert info["étiquetées"] > 0 and info["dernier"] == ["worker", True], info

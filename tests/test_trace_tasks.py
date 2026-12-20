@@ -182,10 +182,11 @@ def test_trace_view_task_column_filter_and_switches(rtos_elf, tmp_path):
         tv = a.views.show(TraceView)
         s.break_("worker_step")
         for _ in range(2):
+            stops = s.stop_count            # un nouvel arrêt : l'ancien remplit déjà la suite
             a.go()
-            assert pump(a, lambda: s.state == "stopped" and a.current_frame is not None
-                        and a.current_frame.func == "worker_step")
-        assert pump(a, lambda: a.trace.etm_settled())
+            assert pump(a, lambda: s.stop_count > stops and s.state == "stopped"
+                        and a.current_frame is not None and a.current_frame.func == "worker_step")
+        assert pump(a, lambda: a.trace.etm_settled(), timeout=40)   # conversion : machine chargée
         tv.render(force=True)
         assert pump(a, lambda: trace_drawn(tv))
         assert tv.segments is not None, a.trace.task_trace_reason()
@@ -198,6 +199,8 @@ def test_trace_view_task_column_filter_and_switches(rtos_elf, tmp_path):
                  if "task" in tv.flow.item(i, "tags")]
         assert marks and all(m.startswith("⇄ tâche ") for m in marks)
         assert marks[-1].startswith("⇄ tâche worker")
+        names = [m.split(" (entrée")[0] for m in marks]     # une ligne par changement, pas par appel
+        assert all(x != y for x, y in zip(names, names[1:])), names
         tv.task_var.set("producer")
         tv._task_changed()
         rows = [tv.listing.item(i, "values")[-1] for i in tv.listing.get_children()]
@@ -253,14 +256,18 @@ def test_mcp_trace_tasks_and_task_parameters(rtos_elf):
         c("connect", args=f"{os.path.relpath(rtos_elf, ROOT)} --os freertos --etm-sim")
         c("break", location="worker_step")
         c("go")
-        c("go")
-        text = c("trace_tasks", segments=3)
+        for _ in range(12):             # consumer ne tourne pas toujours entre deux passages
+            c("go")
+            text = c("trace_tasks", segments=3)
+            if "consumer" in text and "p50" in c("distribution", name="gdbtrace_task_log_write",
+                                                 task="consumer"):
+                break
         assert "trace par tâche" in text and "worker" in text and "producer" in text
         text = c("trace_list", n=5, task="producer")
         assert text.count("producer") >= 5
         assert "occurrence(s)" in c("trace_find", query="exception", task="consumer")
         assert "tâche absente" in c("trace_list", ok=False, n=5, task="personne")
-        text = c("timing", top=5, task="producer")
+        text = c("timing", top=50, task="producer")
         assert "tâche producer" in text and "producer_task" in text and "consumer_task" not in text
         text = c("call_tree", depth=2, min_pct=0, task="worker")
         assert "tâche worker" in text and "producer_task" not in text

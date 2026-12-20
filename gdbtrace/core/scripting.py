@@ -1290,22 +1290,17 @@ class ScriptAPI:
                 print(f"  {note}")
         return out
 
-    def _task_events(self, task, wait: bool = True):
+    def _task_events(self, task, wait: bool = True, measured: bool = False):
         """(segments, étiquette, [(événements, index de Trace.List du premier)]) : les
         morceaux de la trace où `task` s'exécute (trace par tâche), du plus ancien au dernier.
-        `wait` False (fil du GUI) : RuntimeError tant que le décodage n'est pas fini."""
+        `wait` False (fil du GUI) : RuntimeError tant que le décodage n'est pas fini ;
+        `measured` : cycles mesurés (pour les durées)."""
         found = self._task_segments(wait=wait)
         if found is None:
             raise RuntimeError("trace par tâche : décodage de la trace en cours")
         segs, hist, base = found
         name = self._task_name(segs, task)
-        parts = []
-        n = len(hist)
-        for lo, hi in segs.ranges(name):
-            a, b = max(lo - base, 0), min(hi - base, n)
-            if a < b:
-                parts.append((hist[a:b], base + a - segs.total))
-        return segs, name, parts
+        return segs, name, segs.parts(name, segs.measured(hist) if measured else hist, base)
 
     def _analyze(self, n: int | None = None, task=None):
         """`TimingResult` des `n` derniers événements de la trace (tout l'historique par
@@ -1317,7 +1312,7 @@ class ScriptAPI:
         an = TimingAnalyzer(etm.image, self._symbols())
         if task is None:
             return an.analyze(etm.last(n or etm.history.maxlen or 200_000))
-        _segs, _name, parts = self._task_events(task)
+        _segs, _name, parts = self._task_events(task, measured=True)
         an.start()
         for events, index in parts:
             an.feed(events, base=index)

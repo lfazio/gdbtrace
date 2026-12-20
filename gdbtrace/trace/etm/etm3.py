@@ -5,9 +5,10 @@ Encodages vérifiés contre OpenCSD (décodeur de référence d'ARM/Linaro) :
 - P-header (hors mode cycle-accurate) : format 1 `1NEEEE00` (E atomes « exécuté » puis
   0 ou 1 atome « non exécuté »), format 2 `1000FF10` (deux atomes) ;
   **un atome = une instruction** (E : exécutée / condition vraie, N : condition fausse) ;
-- adresse de branchement (bit 0 = 1), encodage « alternatif » des ETM-M : octets 2 à 4 sans
-  continuation portant 6 bits et le drapeau « info d'exception » (bit 6), 5e octet : 4 bits
-  d'adresse + ISA ; adresse compressée par rapport à la dernière adresse émise ;
+- adresse de branchement (bit 0 = 1), encodage « alternatif » des ETM-M : 1er octet, 6 bits
+  d'adresse (le bit 6 en est un : un paquet d'un seul octet n'a jamais d'info d'exception) ;
+  octets 2 à 4 sans continuation portant 6 bits et le drapeau « info d'exception » (bit 6),
+  5e octet : 4 bits d'adresse + ISA ; adresse compressée par rapport à la dernière émise ;
 - 0x76 sortie d'exception, 0x7E entrée (marqueur), 0x0C trigger, 0x66 ignore,
   0x42/0x46 timestamp, 0x04 cycle count, 0x6E context ID.
 """
@@ -277,7 +278,7 @@ class Etm3Decoder:
                     continue
                 break
             if not c & 0x80:
-                if c & 0xC0 == 0x40:
+                if n > 1 and c & 0x40:      # bit 6 du 1er octet : un bit d'adresse
                     need_exc = True
                     continue
                 break
@@ -292,8 +293,6 @@ class Etm3Decoder:
             if k == 0:
                 value |= ((c >> 1) & 0x3F)
                 bits += 6
-                if not cont and c & 0x40:
-                    exc_follows = True
             elif not cont:                  # dernier octet compressé (encodage alternatif)
                 exc_follows = bool(c & 0x40)
                 value |= (c & 0x3F) << bits

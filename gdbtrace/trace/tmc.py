@@ -22,6 +22,9 @@ l'ETR (`chips.py`) sont réécrits à chaque reprise : un reset système les rem
 """
 from __future__ import annotations
 
+import time
+from typing import Callable
+
 from .chips import TraceChip
 from .tpiu import TpiuDeformatter
 
@@ -34,6 +37,8 @@ MODE_CB, MODE_HWFIFO = 0, 2
 FFCR_ENFT, FFCR_ENTI, FFCR_FONFLIN, FFCR_FLUSHMAN, FFCR_STOPONFL = 1, 1 << 1, 1 << 4, 1 << 6, 1 << 12
 AXICTL_PRIV, AXICTL_BURST16 = 1 << 0, 0xF << 8
 UNLOCK = 0xC5ACCE55
+GDB_CHUNK = 16 * 1024      # lecture du tampon par gdb, cible arrêtée
+PAUSE_MAX = 2.0            # secondes cédées au GUI par lecture, au plus
 # ETMv4
 ETM_BASE = 0xE0041000
 TRCPRGCTLR, TRCSTATR = ETM_BASE + 0x004, ETM_BASE + 0x00C
@@ -78,6 +83,7 @@ class EtrCapture:
         self.mem_errors = 0           # écritures de l'ETR refusées par le bus (STS.MemErr)
         self.last_raw = b""           # dernier tampon lu (trames), pour le diagnostic
         self.last_wrapped = False
+        self.pause: Callable[[], None] = lambda: None    # laisse passer le GUI (TraceManager)
 
     # ------------------------------------------------------------------ accès
     def _w(self, addr: int, value: int) -> None:
@@ -168,6 +174,17 @@ class EtrCapture:
         """Trames → octets ETM (ID `trace_id`), déformateur gardé d'une lecture à l'autre."""
         return b"".join(chunk for sid, chunk in self._deformatter.feed(raw) if sid == self.trace_id)
 
+    def _read_stopped(self, addr: int, n: int) -> bytes:
+        """Lecture par gdb, cible arrêtée, en blocs : d'un seul tenant, 256 Ko retiennent gdb une
+        demi-seconde, et le thread GUI avec lui. Entre deux blocs, `pause` laisse les vues se
+        rafraîchir."""
+        out, end = [], time.monotonic() + PAUSE_MAX
+        for i in range(0, n, GDB_CHUNK):
+            if time.monotonic() < end:
+                self.pause()
+            out.append(self.s.read_memory(addr + i, min(GDB_CHUNK, n - i)))
+        return b"".join(out)
+
     def _span(self, read, start: int, stop: int) -> bytes:
         """Trames de `start` à `stop` (adresses du tampon), le tour compris."""
         if stop >= start:
@@ -230,16 +247,16 @@ class EtrCapture:
         self.runs += 1
         if self.stream_ptr is not None:         # lu en marche : le reste seulement
             ptr, self.stream_ptr = self.stream_ptr, None
-            raw = self._span(self.s.read_memory, ptr, rwp if rwp < end else self.buffer)
+            raw = self._span(self._read_stopped, ptr, rwp if rwp < end else self.buffer)
             self.last_raw, self.last_wrapped = raw, False
             data = self._etm_bytes(raw)
             self.bytes += len(data)
             return data
         wrapped = bool(sts & STS_FULL)
         if wrapped:
-            raw = self.s.read_memory(rwp, end - rwp) + self.s.read_memory(self.buffer, rwp - self.buffer)
+            raw = self._read_stopped(rwp, end - rwp) + self._read_stopped(self.buffer, rwp - self.buffer)
         else:
-            raw = self.s.read_memory(self.buffer, rwp - self.buffer) if rwp > self.buffer else b""
+            raw = self._read_stopped(self.buffer, rwp - self.buffer) if rwp > self.buffer else b""
         self.wraps += wrapped
         self.last_raw, self.last_wrapped = raw, wrapped
         data = b"".join(chunk for sid, chunk in TpiuDeformatter(aligned=True).feed(raw)

@@ -93,9 +93,20 @@ def test_branch_packet_compression_and_decode():
         out = d.feed(pkt)
         assert len(out) == 1 and not d.buf, (hex(addr), hex(last), pkt.hex())
         assert out[0].addr == addr and out[0].exception == exc
-        if exc is None and (addr ^ last) >> 7 == 0 and not (addr >> 1) & 0x20:
+        if exc is None and (addr ^ last) >> 7 == 0:
             assert len(pkt) == 1                                        # compression maximale
         last = addr
+
+
+def test_one_byte_branch_has_no_exception_flag():
+    """Vraie capture d'un ETM-M4 (Nucleo-F446RE) : `6d`, adresse de branchement d'un seul octet
+    dont le bit 6 est un bit d'adresse, pas « info d'exception » (l'octet suivant était avalé et
+    le décodage perdu jusqu'à la synchronisation suivante)."""
+    data = b"\x00" * 5 + b"\x80" + bytes.fromhex("08214302000884 6d 08216d02000884")
+    d = Etm3Decoder()
+    out = d.feed(data)
+    assert [type(p) for p in out] == [ISync, Atoms, Branch, ISync, Atoms] and d.errors == 0
+    assert out[2].addr == out[3].addr == 0x0800026C and out[2].exception is None
 
 
 def test_packets_split_across_reads():

@@ -14,11 +14,11 @@ de doute le snapshot est marqué `incoherent` et l'appelant garde le précédent
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Callable
 
 from ..gdb_backend import GdbError
 from .model import Incoherent, KernelObject, Reader, RtosSnapshot, Task  # noqa: F401 - réexportés
-from .model import read_cstr as _read_cstr
-from .model import stack_overflow
+from .model import name_at, stack_overflow
 from .model import u as _u
 
 #: contrat du registre (core/rtos/__init__.py)
@@ -149,6 +149,7 @@ class FreeRtosLayout:
     port: str = "CM3"
     #: cache des noms d'objets (chaînes en flash, constantes)
     names: dict[int, str] = field(default_factory=dict, repr=False)
+    const: Callable[[int], str | None] | None = field(default=None, repr=False)
 
     @classmethod
     def from_session(cls, session, symbols=None) -> "FreeRtosLayout":
@@ -552,9 +553,7 @@ def _objects(L, read, raw, tasks: dict[int, Task]) -> list[KernelObject]:
     out = []
     for handle, name_ptr, q, send, recv in raw:
         qtype = q[L.q_type] if L.q_type is not None else 0
-        name = L.names.get(name_ptr)
-        if name is None:                      # noms en flash : lus une seule fois
-            name = L.names[name_ptr] = _read_cstr(read, name_ptr)
+        name = name_at(L, read, name_ptr)
         obj = KernelObject(handle, name, QUEUE_TYPES.get(qtype, f"type {qtype}"),
                            count=_u(q, L.q_msgs), length=_u(q, L.q_length),
                            item_size=_u(q, L.q_item_size))

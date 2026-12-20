@@ -17,11 +17,12 @@ Contexte d'un thread suspendu (port cortex_m3/gnu, `tx_thread_schedule.S`), sous
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Callable
 
 from ..gdb_backend import GdbError
 from .freertos import CM3_SOFT, HW_FRAME, fpu_registers, task_backtrace
 from .freertos import context_registers as _cm_context_registers
-from .model import Incoherent, KernelObject, Reader, RtosSnapshot, Task, read_cstr, stack_overflow, u
+from .model import Incoherent, KernelObject, Reader, RtosSnapshot, Task, name_at, stack_overflow, u
 
 NAME = "threadx"
 LABEL = "ThreadX"
@@ -108,6 +109,7 @@ class ThreadXLayout:
     clock: int | None = None              # _tx_timer_system_clock
     objects: list[ObjectList] = field(default_factory=list)
     names: dict[int, str] = field(default_factory=dict, repr=False)
+    const: Callable[[int], str | None] | None = field(default=None, repr=False)
 
     @classmethod
     def from_session(cls, session, symbols=None) -> "ThreadXLayout":
@@ -160,10 +162,7 @@ def layout_from_session(session, symbols=None) -> ThreadXLayout:
 def _cstr(L: ThreadXLayout, read: Reader, ptr: int) -> str:
     if not ptr:
         return ""
-    name = L.names.get(ptr)
-    if name is None:                      # noms en flash : lus une seule fois
-        name = L.names[ptr] = read_cstr(read, ptr)
-    return name
+    return name_at(L, read, ptr)
 
 
 def _walk(read: Reader, head_addr: int, count_addr: int, size: int, next_off: int, id_off: int,

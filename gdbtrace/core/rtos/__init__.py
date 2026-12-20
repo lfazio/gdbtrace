@@ -55,7 +55,10 @@ def layout_for(session, symbols, kind: str | None = None):
     kind = kind or detect(symbols)
     if kind is None:
         return None
-    return backend(kind).layout_from_session(session, symbols)
+    layout = backend(kind).layout_from_session(session, symbols)
+    if layout is not None and hasattr(layout, "const"):
+        layout.const = getattr(symbols, "const_cstr", None)     # noms en flash : pris dans l'ELF
+    return layout
 
 
 def snapshot(layout, read, **kw) -> RtosSnapshot:

@@ -72,6 +72,9 @@ class Etm4Flow:
         self._walked: dict[int, int] = {}
         self.cycle_accurate = False
         self.stats = Flow4Stats()
+        #: débordement reçu, trace pas encore reprise (Trace On) : si l'exécution s'arrête là, sa
+        #: fin est perdue (`EtmTrace.flush` en fait un trou)
+        self.overflowed = False
         self._reset()
 
     @property
@@ -124,6 +127,7 @@ class Etm4Flow:
                 self.depth += 1
             elif isinstance(p, TraceOn):
                 self.queue.append(["on"])
+                self.overflowed = False
             elif isinstance(p, Commit):
                 commit = p.count
             elif isinstance(p, Cancel):
@@ -150,6 +154,7 @@ class Etm4Flow:
                 discard = True
                 if isinstance(p, Overflow):
                     self.stats.overflows += 1
+                    self.overflowed = True
             else:
                 continue                           # événements
             if self.depth > self.max_spec:         # validation implicite au-delà de MAXSPEC

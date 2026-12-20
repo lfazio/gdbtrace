@@ -218,9 +218,21 @@ class EtmTrace:
         la dernière instruction, retenue jusqu'au paquet suivant (une exception pouvait
         l'annuler). Retourne le nombre d'instructions. Un Commit reçu ensuite pour l'un d'eux
         est sans effet ; un Cancel ne pourrait plus l'annuler (sans conséquence sur un ETM-M7,
-        qui ne spécule pas les branchements)."""
+        qui ne spécule pas les branchements).
+
+        ETMv4 arrêté pendant un débordement : la fin de l'exécution est perdue, et rien ne le
+        dirait plus (la reprise qui suit passe pour un simple arrêt, `_clean`). Un trou la
+        marque : la trace par tâche, alignée depuis l'arrêt, serait décalée sinon."""
         with self._lock:
-            return self._add(self.flow.flush)
+            n = self._add(self.flow.flush)
+            if getattr(self.flow, "overflowed", False):
+                self.flow.overflowed = False
+                if self.history and not isinstance(self.history[-1], TraceGap):
+                    self.history.append(TraceGap())
+                    self._account([self.history[-1]])
+                    self.gaps += 1
+                    self.generation += 1
+            return n
 
     def reset(self) -> None:
         with self._lock:

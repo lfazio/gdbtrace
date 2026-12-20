@@ -186,6 +186,10 @@ class TraceManager:
         #: ETM par SWO configuré (le formateur TPIU doit rester actif) ; journal et cause du
         #: dernier échec de sa mise en route, montrés par les vues (`trace_status`)
         self.etm_swo = False
+        #: session dont l'ETMv4 a été coupé à l'arrêt pour vider la fin de sa trace
+        #: (`_drain_etm_swo`) : rallumé à la reprise
+        self._etm_off = None
+        self._drain_cut = threading.Event()     # reprise demandée : l'attente est écourtée
         self.core: int | None = None        # CPUID.PARTNO de la cible (detect_core)
         #: architecture de l'ELF (core/arch.py, posée par setup_etm) : RISC-V → ni ITM, ni SWO,
         #: ni ETM ; trace simulée depuis le journal de QEMU (trace/riscv_trace.py)
@@ -777,9 +781,7 @@ class TraceManager:
                 if etm is not None and lost:
                     etm.discontinuity()
                 for i in range(0, len(data), ETM_CHUNK):
-                    end = time.monotonic() + ETM_YIELD_MAX
-                    while self.gui_busy() and time.monotonic() < end:
-                        time.sleep(0.005)
+                    self._yield_to_gui()
                     if etm is not None and etm is self.etm:
                         etm.feed(data[i:i + ETM_CHUNK])
                     with self._etm_cv:
@@ -850,6 +852,13 @@ class TraceManager:
         session.add_resume_hook(self.on_target_running)
         session.on_event(lambda kind, data: self.on_target_stopped() if kind == "stopped" else None)
 
+    def _yield_to_gui(self) -> None:
+        """Un fil de travail laisse passer les rappels du GUI (GIL, commandes gdb), un moment au
+        plus."""
+        end = time.monotonic() + ETM_YIELD_MAX
+        while self.gui_busy() and time.monotonic() < end:
+            time.sleep(0.005)
+
     def etm_settled(self) -> bool:
         """Trace de la dernière exécution entièrement convertie et décodée."""
         return (not self.etm_busy and all(s.path is None for s in self._sims())
@@ -869,10 +878,18 @@ class TraceManager:
         """Avant chaque reprise : journal QEMU de la nouvelle exécution. Si la trace de la
         précédente est encore en conversion (ou la MTB en lecture), on l'attend : sinon cette
         exécution serait perdue (ou la MTB remise à zéro pendant qu'elle trace)."""
+        self._drain_cut.set()
         if self.etm_busy:
             self.wait_etm()
         if self.etm is not None:
             self.etm.resumed()                  # la resynchronisation qui suit n'est pas un trou
+        if self._etm_off is not None:           # ETMv4 coupé à l'arrêt : rallumé
+            from .etm.config import TRCPRGCTLR
+            session, self._etm_off = self._etm_off, None
+            try:
+                session.write_u32(TRCPRGCTLR, 1)
+            except Exception as exc:  # noqa: BLE001
+                self.on_error(f"ETM : remise en marche impossible : {exc}")
         if self.tmc is not None:                # tampon vidé, ETM rallumé
             try:
                 self.tmc.restart()
@@ -891,24 +908,31 @@ class TraceManager:
         """Fin d'une exécution, en tâche de fond : sous QEMU, conversion du journal en trace ;
         sur une cible avec MTB, lecture et remise à zéro du tampon. ETM capturé : le dernier
         élément (spéculatif en ETMv4 ; en ETMv3, retenu au cas où une exception l'annulerait)
-        est validé."""
+        est validé ; ETMv4 par SWO, après que la fin de sa trace est arrivée (`_drain_etm_swo`)."""
         if self.mtb_sim is not None and self.mtb_sim.autohalt:
             self.mtb_sim.clear_halt()
         jobs = [s for s in self._sims() if s.path is not None]
         mtb, tmc = self.mtb, self.tmc
+        session = getattr(self, "_attached", None)
         if not jobs and mtb is None and tmc is None:
             for stream in self.core_streams.values():   # autres cœurs (capture TPIU)
                 stream.stop()
-            if self.etm is not None:
-                with self._etm_cv:          # trace encore en file : validé après son décodage
-                    if self._etm_q or self._etm_decoding:
-                        self._etm_flush_pending = True
-                        return
-                if self.etm.flush():
+            if self._drains_etm_swo(session):
+                def drain():
+                    try:
+                        self._drain_etm_swo(session)
+                    except Exception as exc:  # noqa: BLE001
+                        self.post(self.on_error, f"ETM : fin de la trace : {exc}")
+                    finally:
+                        self._flush_etm()
+                        self.etm_busy = False
                     self._etm_changed()
+                self._drain_cut.clear()
+                self.etm_busy = True          # avant le thread : wait_etm() ne peut pas le manquer
+                threading.Thread(target=drain, name="etm-drain", daemon=True).start()
+                return
+            self._flush_etm()
             return
-        import threading
-        session = getattr(self, "_attached", None)
 
         def work():
             try:
@@ -936,6 +960,60 @@ class TraceManager:
             self._etm_changed()
         self.etm_busy = True          # avant le thread : wait_etm() ne peut pas le manquer
         threading.Thread(target=work, name="trace-run", daemon=True).start()
+
+    def _flush_etm(self) -> None:
+        """Fin d'une exécution : le dernier élément de la trace ETM capturée est validé, après
+        le décodage de ce qui est encore en file."""
+        if self.etm is None:
+            return
+        with self._etm_cv:                  # trace encore en file : validé après son décodage
+            if self._etm_q or self._etm_decoding:
+                self._etm_flush_pending = True
+                return
+        if self.etm.flush():
+            self._etm_changed()
+
+    def _drains_etm_swo(self, session) -> bool:
+        """ETMv4 réel par SWO, capture en direct : la fin de sa trace est à vider à l'arrêt."""
+        return (session is not None and self.etm_swo and self.etm is not None
+                and not self.etm.simulated and self.etm.version == 4
+                and isinstance(self.source, TcpSwoSource) and self.session is not None)
+
+    def _drain_etm_swo(self, session, words: int = 8, quiet: float = 0.1,
+                       timeout: float = 1.5) -> None:
+        """ETMv4 par SWO, cible arrêtée : la fin de la trace de l'exécution reste dans l'ETM
+        (sa FIFO garde ses derniers paquets tant que le cœur est arrêté) et dans la dernière
+        trame du TPIU, émise seulement quand la suivante se remplit (FFCR.FOnMan est sans effet
+        sur le TPIU d'un Cortex-M7). L'ETM est coupé (TRCPRGCTLR = 0 : il vide sa FIFO puis se
+        met au repos ; rallumé à la reprise, sa resynchronisation n'est pas un trou), puis
+        `words` mots ITM écrits par le débogueur poussent la dernière trame (`swo.ITM_PUSH`,
+        retirés du flux). On attend ensuite que les octets cessent d'arriver (`quiet` s sans
+        rien, `timeout` au plus) ; une reprise n'attend pas (`_drain_cut` : pas à pas). Mesuré
+        sur la F746 : sans cela, aucune trace n'atteint le breakpoint ; avec, toutes celles qui
+        ne débordent pas au moment de l'arrêt (`EtmTrace.flush` marque les autres d'un trou)."""
+        from .config import ITM_TCR, ITM_TER
+        from .etm.config import TRCPRGCTLR, TRCSTATR, TRCSTATR_IDLE
+        from .swo import ITM_PUSH
+        session.write_u32(TRCPRGCTLR, 0)
+        self._etm_off = session
+        for _ in range(50):
+            if session.read_u32(TRCSTATR) & TRCSTATR_IDLE:
+                break
+        ter = session.read_u32(ITM_TER)
+        if session.read_u32(ITM_TCR) & 1 and ter:     # ITM actif : un port ouvert pousse
+            stim = 0xE0000000 + 4 * (ter.bit_length() - 1)
+            for _ in range(words):                     # bien plus lent que la FIFO de l'ITM
+                if self._drain_cut.is_set():
+                    return
+                session.write_u32(stim, ITM_PUSH)
+        trace = self.session
+        seen, calm = trace.bytes, time.monotonic()
+        end = calm + timeout
+        while time.monotonic() < end and not self._drain_cut.wait(0.02):
+            if trace.bytes != seen:
+                seen, calm = trace.bytes, time.monotonic()
+            elif time.monotonic() - calm >= quiet:
+                break
 
     def configure_etm(self, cfg, session) -> list[str]:
         """Programme l'ETM et le TPIU (cible arrêtée) ; le décodeur suit l'architecture de
@@ -1192,6 +1270,7 @@ class TraceManager:
         except Exception as exc:
             self.setup_error = f"ETM par l'ETR : {exc}"
             raise
+        tmc.pause = self._yield_to_gui
         self.tmc = tmc
         self._etm_recorder = self._open_recorder("etm", False)
         self._etr_live = live
@@ -1363,9 +1442,7 @@ class TraceManager:
             etm.stream_timing_on()
 
         def pause():                            # le GUI d'abord (comme le fil ETM)
-            end = time.monotonic() + ETM_YIELD_MAX
-            while self.gui_busy() and time.monotonic() < end:
-                time.sleep(0.005)
+            self._yield_to_gui()
             self._etm_changed()
         self._start(RecordingSource(rec, etm, pause=pause, on_done=self._etm_changed, itm=itm),
                     rec.formatter if rec.kind != "etm" else False, etm_sink=False)

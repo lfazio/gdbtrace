@@ -150,7 +150,9 @@ static char *u32_to_dec(uint32_t v, char *end)
     return end;
 }
 
-uint32_t worker_step(uint32_t n)
+/* Aligné sur 128 octets : tient dans un seul bloc de cette taille, celui que prend le filtre ETM
+ * par le DWT d'un M3/M4, quel que soit le compilateur. */
+__attribute__((aligned(128))) uint32_t worker_step(uint32_t n)
 {
     uint32_t a = 0, b = 1;
     for (uint32_t i = 0; i < n % 24; i++) {

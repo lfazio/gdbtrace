@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sys
+import time
 import tkinter as tk
 import traceback
 from tkinter import ttk
@@ -869,10 +870,15 @@ class App:
         self.attach(session)
         self.status.set(f"Connexion à {target.remote}…")
 
+        symbols: list[SymbolTable] = []            # lus par le fil de la connexion
+
+        def other_elf() -> bool:
+            return bool(session.elf) and (self.symbols is None or self.symbols.path != session.elf)
+
         def done(_r):
-            if session.elf and (self.symbols is None or self.symbols.path != session.elf):
-                self._program_changed(session.elf, refresh=False)
-            self._setup_live(target)
+            if other_elf():
+                self._program_changed(session.elf, refresh=False, symbols=symbols[0] if symbols else None)
+            self._setup_live(target, detected=True)
             self.refresh_all()
             if then:
                 then()
@@ -885,6 +891,14 @@ class App:
             try:
                 res = session.connect(elf, target, load)
                 ok = True
+                if session is self.session:
+                    with contextlib.suppress(Exception):     # illisible : done recommence et le dit
+                        if other_elf():
+                            symbols.append(SymbolTable(session.elf, session.extra_symbols))
+                    try:
+                        self._detect_chip()     # ici : des dizaines de lectures par la sonde
+                    except Exception as exc:  # noqa: BLE001 - la connexion, elle, a réussi
+                        self.pump.post(self.report_error, f"{type(exc).__name__}: {exc}")
                 return res
             finally:
                 self.pump.post(self._end_connect, session, ok)
@@ -1008,7 +1022,7 @@ class App:
         if not self.recent_elfs:
             self.recent_menu.add_command(label="(aucun)", state="disabled")
         for path in self.recent_elfs:
-            self.recent_menu.add_command(label=path, command=lambda p=path: self.program_elf(p))
+            self.recent_menu.add_command(label=path, command=lambda p=path: self.open_elf(p))
 
     def _elf_name(self) -> str:
         elf = self.session.elf if self.session else None
@@ -1018,11 +1032,13 @@ class App:
         self.recent_elfs = [path] + [p for p in self.recent_elfs if p != path][:7]
         self.recent_changed()
 
-    def _program_changed(self, elf: str, refresh: bool = True) -> None:
-        """Le programme de la cible a changé : symboles, trace ETM, caches des vues."""
+    def _program_changed(self, elf: str, refresh: bool = True,
+                         symbols: SymbolTable | None = None) -> None:
+        """Le programme de la cible a changé : symboles (`symbols` : déjà lus), trace ETM, caches
+        des vues."""
         from ..views.code import clear_source_cache
         try:
-            self.symbols = SymbolTable(elf, self.session.extra_symbols if self.session else ())
+            self.symbols = symbols or SymbolTable(elf, self.session.extra_symbols if self.session else ())
         except Exception as exc:  # noqa: BLE001
             self.symbols = None
             self.report_error(f"lecture des symboles : {exc}")
@@ -1074,8 +1090,17 @@ class App:
         self.root.destroy()
 
     # ================================================================== live / SVD
-    def _setup_live(self, target: TargetServer) -> None:
-        """Ouvre le canal mémoire latéral de la cible (s'il existe) et démarre le poller."""
+    def _detect_chip(self) -> None:
+        """Cœur (ARMv6-M : ni ITM ni ETM) et composants CoreSight (tables ROM) de la cible
+        arrêtée. Une demi-seconde sur une STM32N6 : dans le fil de la connexion, pas dans le
+        thread GUI."""
+        if self.session is not None and self.session.state == "stopped" and not self.native:
+            self.trace.detect_core(self.session)
+            self.trace.discover(self.session)
+
+    def _setup_live(self, target: TargetServer, detected: bool = False) -> None:
+        """Ouvre le canal mémoire latéral de la cible (s'il existe) et démarre le poller.
+        `detected` : cœur et composants déjà lus par le fil de la connexion."""
         self._teardown_live()
         self.live = target.live_memory()
         self.trace.live = self.live                # SNOOPer
@@ -1095,8 +1120,8 @@ class App:
                 if msg:
                     self.report_error(msg)
         if self.session is not None and self.session.state == "stopped" and not self.native:
-            self.safe(self.trace.detect_core, self.session)     # ARMv6-M : ni ITM ni ETM
-            self.safe(self.trace.discover, self.session)        # tables ROM CoreSight
+            if not detected:
+                self.safe(self._detect_chip)
             if self.trace.etm is not None and not self.riscv:
                 self.safe(self.trace.detect_etm, self.session)  # ETMv3 (M3/M4) ou ETMv4 (M7)
         if isinstance(target, QemuTarget) and (target.etm_sim or target.mtb_sim is not None) \
@@ -1135,13 +1160,25 @@ class App:
 
     def load_svd(self, path: str, background: bool = False) -> None:
         """Charge un SVD ; `background` : analysé hors du thread GUI (celui d'un STM32N6 fait
-        22 Mo, plus d'une seconde), les vues suivent à la fin."""
+        22 Mo, plus d'une seconde), les vues suivent à la fin. L'analyse commence fenêtre
+        dessinée et cède la place aux rappels du GUI : les deux se disputent le GIL, et le
+        premier dessin prenait près de deux secondes."""
         self._svd_token += 1
         token = self._svd_token
         if background:
             self.status.set(f"lecture du SVD {os.path.basename(path)}…")
             self._svd_pending = os.path.abspath(path)
-            self.pump.background(svd.parse, path, then=lambda dev: self._svd_loaded(dev, path, token))
+
+            def pause():
+                end = time.monotonic() + 3.0
+                while self.pump.busy and time.monotonic() < end:
+                    time.sleep(0.005)
+
+            def start():
+                if token == self._svd_token:
+                    self.pump.background(svd.parse, path, pause,
+                                         then=lambda dev: self._svd_loaded(dev, path, token))
+            self.root.after_idle(lambda: self.root.after(100, start))
             return
         self._svd_loaded(svd.parse(path), path, token)
 
@@ -2042,11 +2079,14 @@ class App:
         """Rafraîchissement d'une vue après un arrêt : comme safe(), sauf quand la cible a
         repris entre-temps (un script ou la console relance juste après l'arrêt) ; gdb refuse
         alors de lire (« Selected thread is running »). La vue est périmée, pas en erreur : le
-        prochain arrêt la rafraîchira."""
+        prochain arrêt la rafraîchira, ou celui qui a déjà eu lieu (un pas est plus court que le
+        rafraîchissement) et dont l'événement attend dans la file."""
+        s = self.session
+        stop = s.stop_count if s is not None else 0
         try:
             return fn()
         except Exception as exc:  # noqa: BLE001
-            if self.session is not None and self.session.state != "stopped":
+            if s is not None and (s.state != "stopped" or s.stop_count != stop):
                 return None
             self.report_error(f"{type(exc).__name__}: {exc}")
             return None

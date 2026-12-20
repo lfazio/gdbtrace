@@ -20,11 +20,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Callable
 
 from ..gdb_backend import GdbError
 from .freertos import CM3_SOFT, HW_FRAME, _armv6m, fpu_registers, task_backtrace
 from .freertos import context_registers as _cm_context_registers
-from .model import Incoherent, KernelObject, Reader, RtosSnapshot, Task, read_cstr, stack_overflow, u
+from .model import Incoherent, KernelObject, Reader, RtosSnapshot, Task, name_at, stack_overflow, u
 
 NAME = "riot"
 LABEL = "RIOT"
@@ -103,6 +104,7 @@ class RiotLayout:
     status_names: dict[int, str] = field(default_factory=dict)
     armv6m: bool = False
     names: dict[int, str] = field(default_factory=dict, repr=False)
+    const: Callable[[int], str | None] | None = field(default=None, repr=False)
 
     @classmethod
     def from_session(cls, session, symbols=None) -> "RiotLayout":
@@ -192,10 +194,7 @@ def _name(L: RiotLayout, read: Reader, tcb: bytes) -> str:
     ptr = u(tcb, L.t_name, L.ptr)
     if not ptr:
         return f"pid {u(tcb, L.t_pid, L.pid_size)}"
-    name = L.names.get(ptr)
-    if name is None:                      # noms en flash : lus une seule fois
-        name = L.names[ptr] = read_cstr(read, ptr)
-    return name
+    return name_at(L, read, ptr)
 
 
 def _free_stack(read: Reader, base: int, limit: int) -> int:

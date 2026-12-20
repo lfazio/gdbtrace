@@ -293,7 +293,9 @@ def test_rtos_view(rtos_app):
     app.over()
     assert pump(app, lambda: app.session.state == "stopped" and app.current_frame is not None
                 and (app.current_frame.func, app.current_frame.line) == ("consumer_task", source_line("consumed += cmd.arg;", "../freertos/main.c")))
-    assert "« consumer » est suspendue" in con.out.get("1.0", "end")
+    # attendu, pas lu tout de suite : le rafraîchissement d'un arrêt précédent, en retard dans la
+    # file du GUI, montre déjà la nouvelle frame avant que le message n'arrive
+    assert pump(app, lambda: "« consumer » est suspendue" in con.out.get("1.0", "end"))
     v._unfollow()
 
     # breakpoint limité à une tâche (menu de la vue) : producer appelle aussi vTaskDelay
@@ -873,21 +875,24 @@ def test_configuration_open_connect_close(rtos_elf, tmp_path):
 
 def test_configuration_svd_read_outlived(tmp_path, monkeypatch):
     """Un SVD encore en lecture quand la configuration est fermée (ou rouverte) n'est ni
-    installé à retardement, ni relu deux fois."""
+    installé à retardement, ni relu deux fois. L'analyse attend que la fenêtre soit dessinée."""
     from conftest import ROOT
     from gdbtrace.gui import app as appmod
     parse, calls = appmod.svd.parse, []
 
-    def slow(path):
+    def slow(path, pause=None):
         calls.append(path)
         time.sleep(0.8)
-        return parse(path)
+        return parse(path, pause)
     monkeypatch.setattr(appmod.svd, "parse", slow)
     a = appmod.App(layout_file=str(tmp_path / "layout.json"))
     try:
         path = os.path.join(ROOT, "configs", "qemu-demo.yaml")
         assert a.open_config(path)
+        assert calls == []                            # pas avant le premier dessin
+        assert pump(a, lambda: calls, timeout=5)
         a.apply_config(a.config)                      # même SVD, encore en lecture : pas relu
+        pump(a, lambda: False, timeout=0.3)
         assert len(calls) == 1
         a.close_config()
         pump(a, lambda: False, timeout=1.5)

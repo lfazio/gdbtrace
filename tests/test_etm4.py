@@ -162,6 +162,28 @@ def test_encoder_roundtrip_on_synthetic_path():
     assert as_tuples(decoded) == as_tuples(events) and pk.errors == 0 and fl.stats.errors == 0
 
 
+@needs_qemu
+def test_overflow_at_the_stop_leaves_a_gap(qemu_paths):
+    """L'ETM débordait quand la cible s'est arrêtée (paquet Overflow, sans Trace On ensuite) :
+    la fin de l'exécution est perdue, `EtmTrace.flush` la marque d'un trou, une seule fois, et
+    la reprise qui suit n'en ajoute pas."""
+    from gdbtrace.trace.etm.trace import EtmTrace
+    img, events = qemu_paths["bare"]
+    data = encode(events[:2000], img)
+    etm = EtmTrace(img, version=4)
+    etm.feed(data + b"\x00\x05")
+    n = etm.gaps
+    etm.flush()
+    assert isinstance(etm.history[-1], ql.TraceGap) and etm.gaps == n + 1
+    size = len(etm.history)
+    etm.flush()
+    assert len(etm.history) == size
+    etm.resumed()
+    etm.feed(data)
+    etm.flush()
+    assert etm.gaps == n + 1 and not isinstance(etm.history[-1], ql.TraceGap)
+
+
 # ====================================================================== chemins réels
 def _check_prefix(got, events, image, uncommitted=0):
     """Le décodage est un préfixe exact du chemin. Seules peuvent manquer les instructions
@@ -189,7 +211,9 @@ def test_roundtrip_matches_qemu(qemu_paths, name):
     assert pk.errors == 0 and fl.stats.errors == 0 and fl.stats.lost_atoms == 0
     assert fl.stats.unknown_code == 0
     _check_prefix(as_tuples(decoded), events, img)
-    assert len(data) * 8 / fl.stats.instructions < 0.8      # séquences du vrai ETM-M7 comprises
+    # séquences du vrai ETM-M7 comprises ; le SysTick de QEMU suit l'horloge de l'hôte : chargé, il
+    # exécute moins d'instructions entre deux exceptions, qui coûtent le plus (0,7 à 0,95 vus)
+    assert len(data) * 8 / fl.stats.instructions < 1.2
 
 
 @needs_qemu

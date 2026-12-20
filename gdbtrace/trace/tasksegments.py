@@ -32,6 +32,7 @@ from typing import Callable, Iterable
 
 from .etm.qemu_log import ExcEntry, ExcReturn, Step, TraceGap
 from .tasktrace import IDLE_NAME, IDLE_TCB
+from .timing import measured_in_place
 
 UNKNOWN = "?"           # tâche inconnue (avant un trou, anneau dépassé, alignement refusé)
 BEFORE = "—"            # avant le premier changement de tâche du journal (démarrage)
@@ -78,6 +79,7 @@ class TaskSegments:
     unread: int = 0             # écritures alignées sur des entrées non lues (anneau dépassé)
     notes: list[str] = field(default_factory=list)
     _starts: list[int] = field(default_factory=list, repr=False)
+    _measured: tuple | None = field(default=None, repr=False)
 
     def __post_init__(self):
         self._starts = [s.start for s in self.segments]
@@ -123,6 +125,23 @@ class TaskSegments:
     def find(self, task) -> list[TaskSegment]:
         return [s for s in self.segments if self.matches(s, task)]
 
+    def measured(self, events: list) -> list:
+        """`events` (toute la trace découpée) aux cycles mesurés par l'ETMv4 cycle-accurate, aux
+        mêmes positions ; gardé. Sans mesure : `events`."""
+        if self._measured is None or self._measured[0] is not events:
+            self._measured = (events, measured_in_place(events))
+        return self._measured[1]
+
+    def parts(self, task, events: list, base: int) -> list[tuple[list, int]]:
+        """[(événements, index de Trace.List du premier)] : les morceaux de la trace où `task`
+        s'exécute, du plus ancien au dernier. `events` commence à la position `base`."""
+        out = []
+        for lo, hi in self.ranges(task):
+            a, b = max(lo - base, 0), min(hi - base, len(events))
+            if a < b:
+                out.append((events[a:b], base + a - self.total))
+        return out
+
     def events_of(self, task, events: list, base: int) -> tuple[list, list[int]]:
         """Événements de la tâche mis bout à bout (le temps des autres tâches retiré : un
         changement de contexte y devient une exception ordinaire, de son entrée à son
@@ -139,7 +158,9 @@ class TaskSegments:
 
     def summary(self, events: list, base: int) -> list[TaskShare]:
         """Bilan par tâche (instructions et cycles des événements de ses segments), la plus
-        gourmande d'abord ; « ? » regroupe les segments de tâche inconnue, « — » le démarrage."""
+        gourmande d'abord ; « ? » regroupe les segments de tâche inconnue, « — » le démarrage.
+        Cycles : ceux de la vue Timing (mesurés si l'ETM les compte, sinon estimés)."""
+        events = self.measured(events)
         shares: dict[object, TaskShare] = {}
         n = len(events)
         total = 0
@@ -284,6 +305,9 @@ def segment(events: list, base: int, writer: tuple[int, int] | None,
             s.name = name(s.tcb)
     out = TaskSegments(segs, base, total, writes=len(entries), unknown_before_gap=before_gap,
                        unread=unread)
+    if last_gap == len(events) - 1:
+        out.notes.append("fin de la trace perdue (débordement de l'ETM à l'arrêt) : tâche "
+                         "inconnue ; relancer, ou réduire la trace")
     if before_gap:
         out.notes.append(f"{before_gap} changement(s) de tâche avant un trou de la trace : "
                          "tâche inconnue")

@@ -18,7 +18,7 @@ from tkinter import ttk
 
 from ..trace.etm.listing import export_csv, find_rows, listing_rows
 from ..gui import filedialog
-from ..gui.view_base import View
+from ..gui.view_base import View, insert_rows
 from .profile import _source_line
 
 FLOW_ICONS = {"call": "→", "return": "←", "exception": "⚡", "exc-return": "↩", "start": "•",
@@ -255,26 +255,26 @@ class TraceView(View):
         tv.delete(*tv.get_children())
         self.rows = listing_rows(events, self.etm.image, self.app.symbols, self.offset,
                                  segments=segs, indexes=indexes)
-        self._row_iids = []
         self._hits, self._hit_pos = [], -1
         prev_func = None
+        lines = []                           # (texte, tags, valeurs) de chaque ligne
         for r in self.rows:
             if r.kind != "instruction":
                 label = r.text if r.kind != "exception" else f"{r.text} ──"
-                values = (f"{r.addr:08x}" if r.addr is not None else "", f"── {label}" + (
-                    "" if r.kind == "exception" else " ──"), "", "", r.task)
-                self._row_iids.append(tv.insert("", "end", text=str(r.index), tags=("exc",), values=values))
+                lines.append((str(r.index), ("exc",), (
+                    f"{r.addr:08x}" if r.addr is not None else "",
+                    f"── {label}" + ("" if r.kind == "exception" else " ──"), "", "", r.task)))
                 if r.kind != "horodatage":
                     prev_func = None
                 continue
-            loc = (r.file, r.line) if r.file else None
-            src = f"{os.path.basename(r.file)}:{r.line}  {_source_line(*loc)}" if loc else ""
-            iid = tv.insert("", "end", text=str(r.index), tags=("func",) if r.func != prev_func else (), values=(
-                f"{r.addr:08x}", r.func if r.func != prev_func else "", r.text, src, r.task))
-            self._row_iids.append(iid)
-            if loc:
-                self._locs[iid] = loc
+            src = f"{os.path.basename(r.file)}:{r.line}  {_source_line(r.file, r.line)}" if r.file else ""
+            new = r.func != prev_func
+            lines.append((str(r.index), ("func",) if new else (), (
+                f"{r.addr:08x}", r.func if new else "", r.text, src, r.task)))
             prev_func = r.func
+        self._row_iids = insert_rows(tv, lines)
+        self._locs.update((iid, (r.file, r.line)) for iid, r in zip(self._row_iids, self.rows)
+                          if r.kind == "instruction" and r.file)
         kids = tv.get_children()
         if kids:
             tv.see(kids[-1])
@@ -386,21 +386,24 @@ class TraceView(View):
     def _render_flow(self, rows) -> None:
         tv = self.flow
         tv.delete(*tv.get_children())
-        segs, label = self.segments, None
+        segs, task = self.segments, None
+        lines, addrs = [], []                # (texte, tags, valeurs), adresse de chaque ligne
         for r in rows:
             if segs is not None:                 # changement de tâche : une ligne marquée
                 now = segs.task_at(segs.total + r.index)
-                if now is not None and now.name != label:
+                if now is not None and now.name != task:
                     entry = f" (entrée {now.seq})" if now.seq is not None else ""
-                    tv.insert("", "end", text=str(now.start - segs.total), tags=("task",),
-                              values=(f"⇄ tâche {now.name}{entry}", ""))
-                    label = now.name
+                    lines.append((str(now.start - segs.total), ("task",),
+                                  (f"⇄ tâche {now.name}{entry}", "")))
+                    addrs.append(None)
+                    task = now.name
             icon = FLOW_ICONS.get(r.kind, "")
             label = {"exc-return": "retour d'exception", "gap": "trace interrompue"}.get(r.kind, r.func)
-            iid = tv.insert("", "end", text=str(r.index), values=(
-                "    " * r.depth + f"{icon} {label}", f"{r.addr:08x}" if r.addr else ""),
-                tags=("exception",) if r.kind.startswith("exc") else ())
-            loc = self._source_of(r.addr) if r.addr else None
+            lines.append((str(r.index), ("exception",) if r.kind.startswith("exc") else (), (
+                "    " * r.depth + f"{icon} {label}", f"{r.addr:08x}" if r.addr else "")))
+            addrs.append(r.addr)
+        for iid, addr in zip(insert_rows(tv, lines), addrs):
+            loc = self._source_of(addr) if addr else None
             if loc:
                 self._locs[iid] = loc
         kids = tv.get_children()

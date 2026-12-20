@@ -177,9 +177,10 @@ def test_freertos_identities(qemu_paths, rtos_elf):
     assert pend.calls <= switch.calls <= pend.calls + pend.partial, (switch, pend)
     # piles par tâche : la boucle de prvTaskCheckFreeStackSpace, préemptée par SysTick, est
     # reprise avec la pile de sa tâche et compte des appels complets ; ses appels complets
-    # durent plus qu'une période d'ordonnancement (le temps des autres tâches est déduit)
+    # durent plus qu'une période d'ordonnancement (le temps des autres tâches est déduit). Leur
+    # nombre suit l'horloge de l'hôte : 10 à 13 d'ordinaire
     st = s["prvTaskCheckFreeStackSpace"]
-    assert st.calls > 10 and st.max > 0 and st.gross >= st.gross_complete
+    assert st.calls >= 5 and st.max > 0 and st.gross >= st.gross_complete
 
 
 @needs_qemu

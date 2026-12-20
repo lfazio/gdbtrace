@@ -427,11 +427,15 @@ marche) ne doit jamais poster un appel par paquet : regrouper (lignes ITM :
 `TraceManager._line`, notifications ETM : `_etm_changed`) ; la pompe ne draine que 100 ms
 par tour. Un fil de calcul Python prend le GIL au thread GUI : chaque appel Tk attend
 ensuite l'intervalle de bascule (réduit à 0,5 ms par `App`). Donc peu d'appels Tk par rendu
-(une image pour la chronologie des tâches, un seul `insert` par vue texte), pas de rendu
+(une image pour la chronologie des tâches, un seul `insert` par vue texte,
+`view_base.insert_rows` pour les lignes d'un Treeview), pas de rendu
 périodique d'une vue cachée (`View.shown`, `redraw_when_shown`), et pas de rendu complet de
 la trace tant qu'elle change (`View.trace_settling`). Le décodage ETM cède la place quand
 la pompe exécute des rappels (`EventPump.busy` → `TraceManager.gui_busy`). `App.busy`
-(programmation de la flash) refuse les commandes de marche.
+(programmation de la flash) refuse les commandes de marche. Connexion : cœur, tables ROM et
+symboles sont lus dans son fil (`App.connect`, `_detect_chip`), sans appel Tk ni `safe()` ; un SVD
+s'analyse fenêtre dessinée, en cédant la place (`svd.parse(pause=…)`) ; le tampon de l'ETR se lit
+par blocs à l'arrêt, derrière le GUI (`EtrCapture.pause`, `TraceManager._yield_to_gui`).
 
 ### Deux chemins vers la mémoire
 
@@ -560,7 +564,9 @@ GUI (aussi utilisé en batch ; `post` rappelle dans le bon thread).
   chemin de décodage. MTB : une fenêtre qui a tourné commence par un `TraceGap`
   (`mtb_capture.with_gap`), sinon les appels de deux fenêtres se comptent ensemble. Temps
   d'une tâche : ses segments versés morceau par morceau à `TimingAnalyzer` (`start`, `feed`
-  avec `base` = index du listing, `finish`) ; règle de l'analyseur : un `ExcReturn` sans
+  avec `base` = index du listing, `finish`), cycles mesurés répartis sur **toute** la trace avant la découpe
+  (`TaskSegments.measured`, `timing.measured_in_place` : une `CycleMark` couvre un groupe qui
+  peut chevaucher deux tâches) ; règle de l'analyseur : un `ExcReturn` sans
   exception ouverte ferme les fonctions en cours comme partielles (elles étaient au
   gestionnaire). Couverture d'une tâche : `CoverageDB.derived()` (historique gardé seulement).
   API `task=` (`trace_list`, `trace_find`, `trace_export`, `timing`, `call_tree`,
@@ -679,6 +685,14 @@ GUI (aussi utilisé en batch ; `post` rappelle dans le bon thread).
   d'exception : la dernière instruction tracée n'a pas été exécutée ; `FlowDecoder` retient
   la dernière instruction d'un atome (`_held`) jusqu'au paquet suivant, et `flush()` l'émet en
   fin de flux (`EtmTrace.flush`, à l'arrêt, ETMv3 comme ETMv4 ; `decode()` le fait).
+  Un paquet d'adresse d'un seul octet n'a pas de drapeau d'exception : son bit 6 est un bit
+  d'adresse (vu sur une vraie capture d'ETM-M4, comme OpenCSD).
+- Fin de trace d'un ETMv4 par SWO (`TraceManager._drain_etm_swo`, à l'arrêt) : TRCPRGCTLR à 0,
+  attente d'IDLE, puis mots ITM `swo.ITM_PUSH` (retirés du flux par `TraceSession`) pour pousser
+  la dernière trame du TPIU ; ETM rallumé à la reprise, qui n'attend pas la fin du vidage
+  (`_drain_cut`). ETM en débordement à l'arrêt (`Etm4Flow.overflowed`) : `EtmTrace.flush` ajoute
+  un `TraceGap` final, la trace par tâche est alors toute inconnue, et dite. Par SWO à 2 Mbit/s,
+  la F746 à 16 MHz y tombe à la plupart des arrêts ; à 4 MHz presque jamais.
 - ETMv3 programmé (`EtmConfig.apply`) : ETMCR relu, une option absente de l'ETM (cycle-accurate
   sur un ETM-M4) est retirée (`refused`, dite par `summary()`) et le décodeur refait
   (`TraceManager._rebuild_etm`) ; `--etm-stall` écrit aussi ETMFFLR (seuil FIFOFULL, nul au
@@ -771,9 +785,11 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   disque (`boards.record_on_board`, `replay_checks` : F746 et F446 en SWO, N6 en ETR).
   Matrice jalon × carte : `Documentations/Jalons.md`. Un
   firmware recompilé déplace `worker_step` : `etm-stop` de `nucleo-f446re.yaml` est son
-  `bx lr` (vérifié par le test). Prêts, pas encore passés : démos RIOT, ThreadX et Zephyr sur
-  carte et `--rtos` (`tests/test_board_rtos.py`), trace par tâche sur la F746 (ETMv4 par SWO)
-  et la N6 (ETR) (`test_trace_split_by_task`). Non validé sur sonde
+  `bx lr` (vérifié par le test) ; `worker_step` y est aligné sur 128 octets pour tenir dans un
+  seul bloc du filtre DWT. Validés aussi : démos RIOT, ThreadX et Zephyr et `--rtos` sur la F446
+  (`tests/test_board_rtos.py`), trace par tâche sur la F746 (ETMv4 par SWO, cœur ramené à 4 MHz)
+  et la N6 (ETR, cycle-accurate) (`test_trace_split_by_task`). Prêt, pas encore passé : RIOT sur
+  la F072 (`-k riot-f072`). Non validé sur sonde
   réelle : port de trace parallèle, MTB (dont le sens de
   l'adresse source d'une entrée d'exception : prise comme adresse de retour). ETMv4 : M7 (ETMv4.0, par SWO) et M55 (ETMv4.5, par l'ETR d'un
   STM32N6), cycle-accurate et horodatage compris ; la branche d'un BF* (v8.1-M) n'est pas
@@ -794,6 +810,12 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   courante peut n'être dans aucune liste (SysTick qui interrompt `vTaskDelay` entre
   `uxListRemove` et `vListInsert`, ordonnanceur suspendu) : gardée par `pxCurrentTCB`,
   son élément d'état vérifié (`pvOwner`), dans les deux collectes.
+- STM32F446 à 180 MHz (constaté avec la démo RIOT) : cœur exécutant depuis la flash, une lecture
+  de la flash par la sonde rend souvent la ligne de 16 octets précédente ; rien de faux cœur
+  arrêté, ni s'il tourne en RAM. Un nom de tâche en flash se prend donc dans l'ELF
+  (`SymbolTable.const_cstr`, `rtos.model.name_at`), jamais gardé d'une lecture en marche.
+- Zephyr sur STM32 : sans `CONFIG_STM32_ENABLE_DEBUG_SLEEP_STOP`, il coupe au démarrage le
+  débogage en sommeil (DBGMCU_CR) ; plus aucune lecture en marche dès que le cœur dort.
 - OpenOCD 0.12 recopie dans son journal (stderr, et console gdb cible en marche) le
   résultat de chaque commande TCL : passer par `OpenOcdTcl.query()`, jamais `command()`,
   pour tout ce qui renvoie des données. Le stderr des serveurs doit rester drainé

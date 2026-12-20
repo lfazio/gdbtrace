@@ -195,7 +195,7 @@ class TimingView(View):
             if parts is not None:               # une tâche : ses segments, positions du listing
                 an = TimingAnalyzer(etm.image, symbols)
                 an.start()
-                for events, index in parts:
+                for events, index in parts():   # cycles mesurés : calculés ici, hors du GUI
                     an.feed(events, base=index)
                 return an.finish(), f"{etm.timing}, tâche {task}"
             whole = etm.timing_result()         # trace sur disque : toute la trace
@@ -218,8 +218,8 @@ class TimingView(View):
         self.app.pump.background(work, then=done)
 
     def _task_parts(self):
-        """(morceaux de la tâche choisie, son nom), ou (None, None) : toute la trace. La liste
-        « Tâche » suit les segments de la trace (fil du GUI, cible arrêtée)."""
+        """(fonction qui rend les morceaux de la tâche choisie, son nom), ou (None, None) : toute
+        la trace. La liste « Tâche » suit les segments de la trace (fil du GUI, cible arrêtée)."""
         from .trace import ALL_TASKS, task_choices, task_segments_of
         segs = task_segments_of(self.app)
         names = task_choices(segs)
@@ -231,7 +231,8 @@ class TimingView(View):
         if task == ALL_TASKS:
             return None, None
         try:
-            return self.app.api._task_events(task, wait=False)[2], task
+            segs, events, base = self.app.api._task_segments(wait=False)
+            return lambda: segs.parts(task, segs.measured(events), base), task
         except Exception as exc:  # noqa: BLE001 - dit, puis toute la trace
             self.app.status.set(f"trace par tâche : {exc}")
             self.task_var.set(ALL_TASKS)

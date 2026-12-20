@@ -197,6 +197,46 @@ def test_start_etm_swo_on_openocd(qemu_paths, elf):
         tm.close()
 
 
+@needs_qemu
+def test_etm4_swo_end_of_trace_is_drained(qemu_paths, elf):
+    """ETMv4 par SWO, à l'arrêt : l'ETM est coupé (sa FIFO se vide), des mots ITM poussent la
+    dernière trame du TPIU (retirés du flux), et la reprise rallume l'ETM sans attendre la fin
+    du vidage."""
+    from gdbtrace.core.symbols import SymbolTable
+    from gdbtrace.trace.etm.encoder4 import encode as encode4
+    from gdbtrace.trace.swo import ITM_PUSH, TraceSession
+    from gdbtrace.trace.tpiu import frame_bytes
+    img, events = qemu_paths["bare"]
+    port = OpenOcdSwoPort(frame_bytes(2, encode4(events[:5_000], img)))
+    port.start()
+    tm = TraceManager()
+    assert tm.setup_etm(elf, SymbolTable(elf)) is None
+    s = FakeOpenOcd()
+    try:
+        tm.start_etm_swo(s, s.target, 16_000_000, 2_000_000, stall=True, port=port.port)
+        assert until(lambda: tm.etm.stats["instructions"] > 1000)
+        s.writes.clear()
+        tm.on_target_stopped()
+        assert tm.wait_etm(10)
+        assert s.writes[0] == (ec.TRCPRGCTLR, 0)
+        pushed = [w for w in s.writes[1:] if w[1] == ITM_PUSH]
+        assert len(pushed) == len(s.writes) - 1 >= 4 and len({a for a, _v in pushed}) == 1
+        tm.on_target_running()
+        assert s.writes[-1] == (ec.TRCPRGCTLR, 1)
+        tm.on_target_stopped()                      # pas à pas : la reprise n'attend pas
+        t0 = time.monotonic()
+        tm.on_target_running()
+        assert time.monotonic() - t0 < 0.09 and s.writes[-1] == (ec.TRCPRGCTLR, 1)
+    finally:
+        port.done.set()
+        tm.close()
+    got = []
+    ts = TraceSession()
+    ts.sinks.append(got.extend)
+    ts.feed(b"\x00" * 5 + b"\x80" + b"\xfb" + ITM_PUSH.to_bytes(4, "little") + b"\xfb\x01\x02\x03\x04")
+    assert [p.value for p in got if hasattr(p, "value")] == [0x04030201]
+
+
 def test_etm_swo_diagnostics(tmp_path):
     """Chaque raison pour laquelle aucune instruction n'arrive est nommée (vues Couverture et
     Trace) : pas de capture, sonde qui ne sert pas le SWO, flux non formaté, pas d'ETM."""

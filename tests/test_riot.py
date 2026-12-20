@@ -85,6 +85,16 @@ def test_snapshot_synthetic():
     assert m.name == "lock" and m.holder is None and m.count == 1           # libre
 
 
+def test_constant_names_come_from_the_elf():
+    """Un nom en flash se prend dans l'ELF : la sonde peut lire la flash de travers en marche
+    (STM32F446 à 180 MHz), et le nom, gardé, resterait faux. Hors de l'ELF : lu sur la cible."""
+    L = tiny_layout()
+    mem = build(Mem(), L)
+    mem.b[0x210:0x214] = b"\xf0ai\x02"               # « main » mal lu
+    L.const = {0x210: "main"}.get
+    assert [t.name for t in riot.snapshot(L, mem.read).tasks] == ["rx", "main"]
+
+
 def test_mutex_waiters_and_incoherence():
     L = tiny_layout()
     mem = build(Mem(), L)

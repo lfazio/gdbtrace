@@ -15,10 +15,19 @@ import threading
 from typing import Callable
 
 from .irqstats import IrqStats
-from .itm import ExceptionTrace, ItmDecoder, Overflow, Packet, PcSample, exception_name
+from .itm import (ExceptionTrace, Instrumentation, ItmDecoder, Overflow, Packet, PcSample,
+                  exception_name)
 from .tpiu import TpiuDeformatter
 
 PacketSink = Callable[[list[Packet]], None]
+
+#: mot ITM de 32 bits que GdbTrace écrit lui-même, cible arrêtée, pour pousser hors du TPIU la
+#: fin de la trace (`TraceManager._drain_etm_swo`) ; « PUSH », retiré du flux avant les abonnés
+ITM_PUSH = 0x48535550
+
+
+def _not_push(p: Packet) -> bool:
+    return not (type(p) is Instrumentation and p.size == 4 and p.value == ITM_PUSH)  # noqa: E721
 
 
 class TraceSession:
@@ -113,6 +122,8 @@ class TraceSession:
                         self.etm_bytes += len(core)
                         sink(core)
             pkts = self.decoder.feed(data)
+            if pkts:
+                pkts = list(filter(_not_push, pkts))
             self.overflows += sum(isinstance(p, Overflow) for p in pkts)
         if pkts and not self.closed:
             for sink in list(self.sinks):

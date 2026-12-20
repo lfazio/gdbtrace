@@ -1,5 +1,7 @@
 """Trace par tâche (jalon 31) : alignement des appels de l'écrivain du journal sur ses
 entrées, sur des événements synthétiques."""
+import types
+
 from gdbtrace.trace.etm.qemu_log import ExcEntry, ExcReturn, Step, TraceGap
 from gdbtrace.trace.etm.trace import EtmTrace
 from gdbtrace.trace.mtb_capture import with_gap
@@ -41,6 +43,41 @@ def labels(segs, events, base, task_of) -> set:
 
 def seg(events, switches, head, current=None, base=1000):
     return segment(events, base, WRITER, switches, head, current, NAMES.get)
+
+
+def test_measured_cycles_are_spread_before_the_cut():
+    """ETMv4 cycle-accurate : une mesure qui chevauche un changement de tâche se répartit entre
+    les deux tâches, aux mêmes positions ; le bilan par tâche et l'analyse temporelle d'une
+    tâche donnent les mêmes cycles, et leur somme est la mesure."""
+    from gdbtrace.trace.etm.qemu_log import CycleMark
+    from gdbtrace.trace.timing import TimingAnalyzer
+    a, b = run("A", 4), switch("B")
+    events = [CycleMark(0), *a, *b, CycleMark(500), *run("B", 2), CycleMark(40)]
+    s = seg(events, [(0, TCB["A"]), (1, TCB["B"])], 2, TCB["B"])
+    got = s.measured(events)
+    assert len(got) == len(events) and s.measured(events) is got
+    assert [getattr(e, "addr", None) for e in got] == [getattr(e, "addr", None) for e in events]
+    shares = {sh.name: sh.cycles for sh in s.summary(events, 1000)}
+    assert set(shares) == {"A", "B"} and sum(shares.values()) == 540 and min(shares.values()) > 40
+    for name, cycles in shares.items():
+        an = TimingAnalyzer(types.SimpleNamespace(instr=lambda _a: None), None)
+        an.start()
+        for part, index in s.parts(name, got, 1000):
+            an.feed(part, base=index)
+        assert an.finish().total == cycles, name
+    assert s.measured(a) is a                       # sans mesure : rien ne change
+
+
+def test_trace_lost_at_the_stop_is_unknown():
+    """L'ETM débordait à l'arrêt (trou en fin de trace, `EtmTrace.flush`) : des changements ont
+    pu y passer, l'alignement depuis l'arrêt serait décalé. Tout est inconnu, et dit."""
+    events = [*run("A"), *switch("B")]
+    entries = [(0, TCB["A"]), (1, TCB["B"]), (2, TCB["C"])]
+    s = seg([*events, TraceGap()], entries, 3, TCB["C"])
+    assert {g.known for g in s.segments} == {False}
+    assert any("fin de la trace perdue" in n for n in s.notes)
+    # la même trace entière, deux entrées au journal : B est bien la dernière
+    assert seg(events, entries[:2], 2, TCB["B"]).segments[-1].name == "B"
 
 
 def test_writer_entries_counts_calls_not_instructions():

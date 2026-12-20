@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import threading
+import types
 import time
 
 import pytest
@@ -386,6 +387,12 @@ def test_etr_capture_setup_and_wrapped_buffer():
     t.regs[etr + tmc.RWP] = buf + len(frames)
     assert cap.collect() == payload and not cap.last_wrapped
     assert "2 exécutions" in cap.describe() and "1 tampon plein" in cap.describe()
+    # lecture par gdb en blocs : ses autres commandes (celles du GUI) passent entre deux
+    asked = []
+    cap.s = types.SimpleNamespace(read_memory=lambda a, n: asked.append((a, n)) or bytes(n))
+    n = 2 * tmc.GDB_CHUNK + 16
+    assert len(cap._read_stopped(buf, n)) == n
+    assert asked == [(buf, tmc.GDB_CHUNK), (buf + tmc.GDB_CHUNK, tmc.GDB_CHUNK), (buf + 2 * tmc.GDB_CHUNK, 16)]
 
 
 def test_etr_capture_rejects_a_misaligned_buffer():

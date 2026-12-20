@@ -70,9 +70,11 @@ def run(request, tmp_path_factory):
                                              "compteurs": boards.counters_passes(app),
                                              "systeme": boards.system_passes(app),
                                              "caches": boards.cache_passes(app),
-                                             "flash": n6_external_flash(app),
                                              "horodatages": timestamp_rows(app),
-                                             "trace_par_tache": boards.task_trace_passes(app)})
+                                             "trace_par_tache": boards.task_trace_passes(app),
+                                             # en dernier : le chargeur .stldr s'exécute dans la
+                                             # RAM du firmware, qui ne peut plus reprendre
+                                             "flash": n6_external_flash(app)})
 
 
 def timestamp_rows(app) -> int:

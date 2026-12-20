@@ -41,7 +41,7 @@ from dataclasses import dataclass, field, replace
 
 from .distribution import Distribution, Reservoir, distribution
 from .etm.image import DIRECT, INDIRECT
-from .etm.qemu_log import MARKS, CycleMark, Event, ExcEntry, ExcReturn, Step, TraceGap
+from .etm.qemu_log import MARKS, CycleMark, Event, ExcEntry, ExcReturn, Step, TimeMark, TraceGap
 from .irqstats import IrqStats
 from .itm import exception_name
 
@@ -69,6 +69,27 @@ def measured_cycles(events: list) -> list[Event]:
         elif not isinstance(e, MARKS):
             seg.append(e)
     return out + seg                        # après la dernière mesure : estimés
+
+
+def measured_in_place(events: list) -> list[Event]:
+    """Comme `measured_cycles`, chaque événement gardant son rang (les positions restent celles
+    du listing) : une marque de cycles, dépensée, y devient une marque sans effet. À appliquer à
+    toute la trace **avant** de la découper par tâche : une mesure couvre un groupe de
+    branchements qui peut chevaucher un changement de tâche."""
+    if not any(isinstance(e, CycleMark) for e in events):
+        return events
+    out = list(events)
+    group: list[int] | None = None              # rangs depuis la dernière marque (None : aucune)
+    for i, e in enumerate(events):
+        if isinstance(e, CycleMark):
+            if group:
+                for k, x in zip(group, _scaled([events[k] for k in group], e.cycles)):
+                    out[k] = x
+            out[i] = TimeMark(0)
+            group = []
+        elif group is not None and not isinstance(e, MARKS):
+            group.append(i)
+    return out
 
 
 def _scaled(seg: list[Event], measured: int) -> list[Event]:

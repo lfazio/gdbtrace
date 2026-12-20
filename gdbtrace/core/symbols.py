@@ -63,6 +63,8 @@ class SymbolTable:
         #: symboles de correspondance ARM ($t code Thumb, $a code ARM, $d données), triés :
         #: les « literal pools » ($d) au milieu du code ne sont pas des instructions
         self.mapping: list[tuple[int, str]] = []
+        #: sections chargées en lecture seule (adresse, contenu) : code et constantes
+        self._const: list[tuple[int, bytes]] = []
         self._defs: dict[str, list[Definition]] | None = None
         self._load()
         self._func_starts = [f.start for f in self.functions]
@@ -73,6 +75,15 @@ class SymbolTable:
         """Vrai si `addr` est dans une zone de données ($d) : constantes, tables de saut."""
         i = bisect.bisect_right(self._map_addrs, addr) - 1
         return i >= 0 and self.mapping[i][1] == "d"
+
+    def const_cstr(self, addr: int, maxlen: int = 32) -> str | None:
+        """Chaîne C d'une section en lecture seule de l'ELF (constante en flash), sans lire la
+        cible ; None si l'adresse n'y est pas."""
+        for start, data in self._const:
+            if start <= addr < start + len(data):
+                i = addr - start
+                return data[i:i + maxlen].split(b"\0", 1)[0].decode("latin-1")
+        return None
 
     def _load(self) -> None:
         for path, offset in [(self.path, 0)] + self.extra:
@@ -87,6 +98,9 @@ class SymbolTable:
         with open(path, "rb") as fh:
             elf = ELFFile(fh)
             for sec in elf.iter_sections():
+                flags = sec["sh_flags"]
+                if sec["sh_type"] == "SHT_PROGBITS" and flags & 2 and not flags & 1:   # ALLOC, pas WRITE
+                    self._const.append((sec["sh_addr"] + offset, sec.data()))
                 if not isinstance(sec, SymbolTableSection):
                     continue
                 for sym in sec.iter_symbols():

@@ -197,11 +197,45 @@ def test_coverage(run):
     assert "capture ETM" in view(run, "apres", "coverage")["info"]
 
 
-def test_trace_split_by_task(run):
+SLOW_TASK_TRACE = r'''
+import json, sys, types
+sys.path.insert(0, TESTS)
+import boards
+from gdbtrace.trace.etm.config import TRCPRGCTLR, TRCSTALLCTLR
+g, s = gdbtrace, gdbtrace.s
+RCC_CFGR = 0x40023808
+bp = s.break_("worker_step"); s.go(); s.wait_stopped(10); s.delete_break(bp.number)
+cfgr = s.read_u32(RCC_CFGR)
+s.write_u32(RCC_CFGR, cfgr & ~0xF0 | 0x90)          # HPRE : HCLK = HSI / 4 = 4 MHz
+g.etm_swo(cpu_hz=4_000_000, stall=True)
+app = types.SimpleNamespace(session=s, api=g, trace=g.trace)
+print("RESULT " + json.dumps(boards.task_trace_passes(app, stops=20)))
+s.write_u32(RCC_CFGR, cfgr)
+for a in (TRCPRGCTLR, TRCSTALLCTLR):
+    s.write_u32(a, 0)
+'''
+
+
+def test_trace_split_by_task(request, tmp_path, run):
     """Trace par tâche (jalon 31) : l'ETMv4 par SWO découpé par le journal des tâches en RAM
-    (gdbtrace_task_log_write tracé une fois par changement) ; une trace interrompue
-    (débordement) laisse « ? » avant son dernier trou."""
-    boards.task_trace_checks(run["extra"]["trace_par_tache"])
+    (gdbtrace_task_log_write tracé une fois par changement). À 16 MHz, la rafale d'un changement
+    de tâche déborde le SWO : ce qui précède un trou, ou une fin perdue, reste « ? », et rien
+    n'est attribué à une autre tâche. Cœur ramené à 4 MHz (le SWO à 2 Mbit/s suit jusqu'à
+    ~4,8 MHz) : la trace va jusqu'au breakpoint et se découpe."""
+    import json
+    import sys
+    fast = run["extra"]["trace_par_tache"]
+    assert "raison" not in fast and not fast["mal_étiquetées"], fast
+    script = tmp_path / "taches.py"
+    script.write_text(f"TESTS = {os.path.dirname(os.path.abspath(__file__))!r}\n" + SLOW_TASK_TRACE)
+    r = subprocess.run([sys.executable, "-m", "gdbtrace", FW, "--openocd",
+                        boards.NUCLEO_F746.openocd_cfg, "--program", "--cpu-hz", "16000000",
+                        "--batch", "--script", str(script)], capture_output=True, text=True,
+                       timeout=120, cwd=ROOT,
+                       env=dict(os.environ, STLINK_SERIAL=board_serial(request, boards.NUCLEO_F746)))
+    line = next((ln for ln in r.stdout.splitlines() if ln.startswith("RESULT ")), None)
+    assert line, r.stdout[-2000:] + r.stderr[-2000:]
+    boards.task_trace_checks(json.loads(line[7:]))
 
 
 def test_counters_of_the_dwt(run):
