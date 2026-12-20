@@ -175,6 +175,38 @@ def test_safe_write_then_load(family, dev, changes):
     assert O.KEY1 in chip.keys or O.OPTKEY1 in chip.keys
 
 
+@pytest.mark.parametrize("family, dev, field, refused, ok", [
+    ("F0", 0x448, {"DATA0": 0xA5}, 1, True),        # F072 par OpenOCD : constaté sur carte
+    ("F0", 0x448, {"DATA0": 0xA5}, 9, False),       # sonde perdue : l'erreur est rendue
+    ("F4", 0x421, {"nRST_STDBY": 0}, 1, False)])    # pas d'OBL_LAUNCH : reset ordinaire
+def test_reset_refused_after_obl_launch(monkeypatch, family, dev, field, refused, ok):
+    """OBL_LAUNCH redémarre la puce sous la sonde : le premier « reset halt » d'OpenOCD est
+    refusé, l'écriture a pourtant réussi. Il est refait, et les option bytes relus."""
+    from types import SimpleNamespace
+
+    from gdbtrace.core import scripting
+    chip, resets = FakeStm32(family, dev), []
+
+    def reset():
+        resets.append(1)
+        if len(resets) <= refused:
+            raise RuntimeError("Protocol error with Rcmd: FC.")
+        if family == "F4":
+            chip.reset()
+    s = SimpleNamespace(read_u32=chip.read_u32, write_u32=chip.write_u32, reset=reset,
+                        write_memory=lambda a, b: chip.write_u16(a, int.from_bytes(b, "little")))
+    api = SimpleNamespace(s=s, _need_cortex_m=lambda what: None, _need_stopped=lambda: None)
+    monkeypatch.setattr(scripting.time, "sleep", lambda t: None)
+    call = lambda: scripting.ScriptAPI.option_bytes_set(api, confirm=True, **field)
+    if ok:
+        ob = call()
+        assert len(resets) == refused + 1 and all(ob.get(k) == v for k, v in field.items())
+    else:
+        with pytest.raises(RuntimeError, match="Protocol error"):
+            call()
+        assert len(resets) == (4 if family == "F0" else 1)
+
+
 def test_refusals():
     chip = FakeStm32("F4", 0x421)
     for changes, why in (({"RDP": 0xBB}, "jamais modifié"), ({"SPRMOD": 1}, "non modifiable"),

@@ -383,7 +383,8 @@ mais avec son firmware de test.
   la double banque ; `confirm=True` ; chargement par OBL_LAUNCH (F0, G0) ou reset (F4, F7),
   relu et comparé. N6 : OTP du BSEC, dit. Sur carte : lecture, écriture d'un champ inoffensif
   seulement avec `GDBTRACE_OB_WRITE=1` (`boards.option_bytes_passes` : remis même en cas
-  d'échec ; passé sur la F446 et la F746).
+  d'échec ; passé sur la F446, la F746 et la F072). Après OBL_LAUNCH, OpenOCD refuse le premier
+  « reset halt » (puce redémarrée sous lui) : `option_bytes_set` le refait.
 - Puces (jalon 22) :
   - Tables ROM CoreSight (`trace/coresight.py`, `TraceManager.discover` à la connexion, chemins
     GUI et batch) : composants nommés par DEVARCH, pièce ARM (JEP106 0x23B) ou DEVTYPE ;

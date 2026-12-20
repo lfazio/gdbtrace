@@ -900,12 +900,21 @@ class ScriptAPI:
         ob = obm.write_option_bytes(self.s.read_u32, self.s.write_u32, fields, w16)
         print(f"option bytes écrits : {', '.join(f'{k}={v}' for k, v in fields.items())}")
         if launch:
+            restarted = True
             try:
-                obm.launch(self.s.read_u32, self.s.write_u32, ob.family)
+                restarted = obm.launch(self.s.read_u32, self.s.write_u32, ob.family)
             except Exception:  # noqa: BLE001 - OBL_LAUNCH remet la puce à zéro sous la sonde
                 pass
-            time.sleep(0.2)
-            self.s.reset()
+            # la puce a redémarré sous la sonde (OBL_LAUNCH) : OpenOCD le découvre au premier
+            # « reset halt », qu'il refuse (constaté à chaque fois sur la F072) ; le suivant passe
+            for left in range(3 if restarted else 0, -1, -1):
+                time.sleep(0.2)
+                try:
+                    self.s.reset()
+                    break
+                except Exception:  # noqa: BLE001 - le dernier refus est rendu
+                    if not left:
+                        raise
             ob = obm.read_option_bytes(self.s.read_u32)
             wrong = {k: ob.get(k) for k, v in fields.items() if ob.get(k) != int(v)}
             if wrong:
