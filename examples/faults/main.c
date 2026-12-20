@@ -1,5 +1,6 @@
 /* Démo des fautes Cortex-M, pour la vue Faute de GdbTrace (QEMU mps2-an385 : Cortex-M3 ;
- * QEMU microbit : Cortex-M0).
+ * QEMU microbit : Cortex-M0 ; cartes Nucleo-F746ZG, F072RB et N657X0-Q : mêmes sources, adresses
+ * données par le Makefile).
  *
  * Le débogueur écrit `fault_kind` ; la boucle principale déclenche la faute au tour suivant :
  *   1 lecture à une adresse sans mémoire     M3 : BusFault (PRECISERR, BFAR)  M0 : HardFault
@@ -11,6 +12,8 @@
  *   6 saut vers une adresse paire (bit       M3 : UsageFault (INVSTATE)       M0 : HardFault
  *     Thumb à 0)
  *   7 écriture dans la garde de la MPU       M3/M55 : MemManage (DACCVIOL, MMFAR)
+ *   8 écriture à une adresse sans mémoire    M3 : BusFault ; sur un vrai cœur, l'écriture est
+ *                                            tamponnée : IMPRECISERR, sans BFAR
  * (*) l'ARMv6-M n'a pas d'instruction de division : la bibliothèque rend 0.
  *
  * Sur un Cortex-M3, les fautes configurables ont leur propre gestionnaire (SHCSR), et la
@@ -36,7 +39,8 @@ volatile uint32_t sink;
 #define MPU_RASR   (*(volatile uint32_t *)0xE000EDA0u)   /* ARMv7-M */
 #define MPU_RLAR   (*(volatile uint32_t *)0xE000EDA0u)   /* ARMv8-M, même adresse */
 #define MPU_MAIR0  (*(volatile uint32_t *)0xE000EDC0u)
-#if defined(__ARM_ARCH_8M_MAIN__) || defined(__ARM_ARCH_8_1M_MAIN__)
+#if defined(BAD_ADDRESS)                /* carte : adresses du Makefile */
+#elif defined(__ARM_ARCH_8M_MAIN__) || defined(__ARM_ARCH_8_1M_MAIN__)
 #define BAD_ADDRESS 0x08000000u         /* aucune mémoire à cette adresse (mps3-an547) */
 #define CODE_BASE   0x10000000u         /* ITCM, alias sécurisé */
 #define RAM_BASE    0x30000000u         /* DTCM, alias sécurisé */
@@ -52,6 +56,11 @@ volatile uint8_t mpu_guard[32] __attribute__((aligned(32)));
 static uint32_t __attribute__((noinline)) read_at(uint32_t addr)
 {
     return *(volatile uint32_t *)addr;
+}
+
+static void __attribute__((noinline)) write_at(uint32_t addr, uint32_t value)
+{
+    *(volatile uint32_t *)addr = value;
 }
 
 static int32_t __attribute__((noinline)) divide(volatile int32_t a, volatile int32_t b)
@@ -86,6 +95,7 @@ static void __attribute__((noinline)) trigger(uint32_t kind)
         break;
     case 6: jump_even(); break;
     case 7: mpu_guard[4] = 1; break;
+    case 8: write_at(BAD_ADDRESS, kind); break;
     default: break;
     }
 }
@@ -101,6 +111,10 @@ static void mpu_setup(void)
        AP : 0 lecture-écriture privilégiée, 1 lecture-écriture, 2 lecture seule privilégiée,
        3 lecture seule. Le code tourne privilégié : la garde est en lecture seule. */
     MPU_MAIR0 = 0xFFu | (0x04u << 8);
+#if defined(IMAGE_IN_RAM)                /* code et données dans la même RAM : la garde seule */
+    MPU_RNR = 0; MPU_RBAR = (uint32_t)mpu_guard | (2u << 1) | 1u;         /* lecture seule */
+    MPU_RLAR = (uint32_t)mpu_guard | 1u;
+#else
     MPU_RNR = 0; MPU_RBAR = CODE_BASE | (3u << 1);                       /* code : lecture seule */
     MPU_RLAR = (CODE_BASE + 0x7FFE0u) | 1u;                               /* 512 Ko, attribut 0 */
     MPU_RNR = 1; MPU_RBAR = RAM_BASE | (1u << 1) | 1u;                    /* RAM : RW, XN */
@@ -109,6 +123,7 @@ static void mpu_setup(void)
     MPU_RLAR = (uint32_t)mpu_guard | 1u;                                  /* 32 octets */
     MPU_RNR = 3; MPU_RBAR = 0x40000000u | (1u << 1) | 1u;                 /* périphériques, XN */
     MPU_RLAR = 0x4FFFFFE0u | (1u << 1) | 1u;                              /* attribut 1 : Device */
+#endif
 #else
     /* RASR : XN[28] | AP[26:24] | TEX[21:19] S[18] C[17] B[16] | SRD[15:8] | SIZE[5:1] | EN */
     MPU_RNR = 0; MPU_RBAR = CODE_BASE;

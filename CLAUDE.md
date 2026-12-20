@@ -28,6 +28,7 @@ make -C examples/flashalgo       # algorithmes de flash de test (FLM, .stldr) et
 make -C examples/tz-an505        # TrustZone (QEMU mps2-an505) : secure.elf + nonsecure.elf (--qemu-load)
 make -C examples/multicore-an521 # deux Cortex-M33 (QEMU mps2-an521, --core cpu1=2)
 make -C examples/riscv           # RISC-V rv32imac (QEMU virt) : demo.elf (fautes, CLINT), freertos.elf
+make -C examples/faults cartes   # démo des fautes pour F746, F072 (flash) et N6 (RAM) ; examples/terminal cartes : F746, F072
 tools/fetch_riot.sh              # sources de RIOT 2026.10 dans .cache/riot (sinon test_riot ignoré)
 make -C examples/riot            # démo RIOT : riot.elf (micro:bit, QEMU -M microbit ; BOARD=… pour une carte)
 make -C examples/riot BOARD=nucleo-f446re   # riot-nucleo-f446re.elf (thread fpu) ; BOARD=nucleo-f072rb : riot-nucleo-f072rb.elf
@@ -88,7 +89,9 @@ par plage en batch comparé à OpenCSD ; `tests/test_board_rtos.py`, démos RIOT
 ThreadX et Zephyr (F446) par `configs/<carte>-<rtos>.yaml` avec `rtos: auto`, paramétré par
 démo (`-k riot-f446`…) : vues RTOS et Temps des tâches (journal en RAM), suivi, `go_task`,
 breakpoint par tâche, contexte FPU, threads d'OpenOCD comparés aux nôtres (`OPENOCD_EXACT` : ce
-qu'OpenOCD 0.12 lit juste), firmware de test habituel reflashé à la fin, `boards.reflash`).
+qu'OpenOCD 0.12 lit juste), firmware de test habituel reflashé à la fin, `boards.reflash` ;
+`tests/test_board_faults.py`, vraies fautes et semihosting d'OpenOCD (`-k f746`, `f072`, `n6`),
+démos `make cartes`, par OpenOCD dans les deux modes de la ST-LINK, firmware habituel remis).
 Chaque test sur carte lance la session de sa
 configuration (`--config configs/<carte>.yaml`) ; `tests/test_config.py` vérifie qu'elle
 redonne exactement les arguments de la session de test. Options : `--boards=auto|require|skip` (`tests/boards.py` trouve la sonde par
@@ -207,7 +210,11 @@ mais avec son firmware de test.
   called> » de gdb (`$sp` = base, `$pc` = EXC_RETURN, MI `--thread --frame`) ; ARMv6-M et
   ARMv8-M Baseline (CPUID) : jamais lire CFSR/HFSR (zone réservée), cause déduite de
   l'instruction. `FaultCatch` : vector catch (DEMCR, `cortex_m vector_catch` d'OpenOCD), sinon
-  breakpoints sur les gestionnaires de la table des vecteurs (QEMU : DEMCR lu à 0). Vue Faute,
+  breakpoints sur les gestionnaires de la table des vecteurs (QEMU : DEMCR lu à 0 ; OpenOCD par
+  `hla_swd`, reconnu à l'absence de la commande : il réécrit DEMCR à chaque reprise, une relecture
+  à l'arrêt ne le montre pas ; `STLINK_DAP=1` → `dapdirect_swd` dans `configs/nucleo-*.cfg`).
+  Base du cadre : PSP si EXC_RETURN bit 2, le `$sp` du pseudo-cadre est celui du gestionnaire
+  (MSP), faux pour une tâche. Vue Faute,
   `App.report_fault` à chaque arrêt (une lecture d'ICSR hors faute).
 - TrustZone (`core/security.py`, jalon 23) : monde du cœur par `sp` comparé à `msp_s`/`psp_s`/
   `msp_ns`/`psp_ns`, DSCSR.CDS pour départager (QEMU : 0) ; `App.security` à chaque arrêt
@@ -325,7 +332,8 @@ mais avec son firmware de test.
   le contexte lu au relevé fait quand elle tournait, puis à celui que le RTOS remet (`go_task`).
   RIOT : mémoire synthétique sous QEMU (pas de carte RIOT à FPU), thread `fpu` sur la F446
   (`MODULE_CORTEXM_FPU`, test sur carte).
-  - RIOT (`riot.py`, démo `examples/riot` sur micro:bit, Cortex-M0) : `sched_threads[pid]` →
+  - RIOT (`riot.py`, démo `examples/riot` sur micro:bit, Cortex-M0 ; picolibc si la chaîne n'a pas
+    `nano.specs` : Debian n'a plus de newlib pour `arm-none-eabi`) : `sched_threads[pid]` →
     `thread_t` (pid contrôlé), `sched_active_thread` (NULL : `sched_arch_idle`, pas de thread
     idle) ; pile de `stack_start` au `thread_t` (placé en haut), motif de DEVELHELP (chaque mot =
     son adresse) ; contexte sous `thread_t.sp` : r8-r11, r4-r7 (ARMv6-M) ou r4-r11 (+ s16-s31),
@@ -748,6 +756,9 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
 - QEMU n'émule pas les caches (CLIDR lu à 0 sur mps2-an500 et mps3-an547) : la géométrie, les
   lignes et les séquences de maintenance sont éprouvées sur des registres simulés
   (`tests/test_caches.py`), le reste sur carte.
+- QEMU `microbit` (11.1) : le timer du nRF51 s'emballe (sa valeur double d'un coup, jusqu'à 16 s) ;
+  les horodatages du journal de la démo RIOT sautent d'autant, newlib comme picolibc. Rien de tel
+  sur la F072 (20 s suivies à 0,1 s près). Les tests comparent la durée à l'anneau, pas au temps réel.
 - QEMU RISC-V (`virt`, 8.2) : un chargement mal aligné est émulé (pas de faute : la démo
   prend une AMO, rapportée en cause 4) ; `mtvec` ignore une adresse non alignée sur 4 octets
   (bits de mode réservés : gestionnaire `aligned(4)`) ; une lecture sans mémoire (0x80000) est
@@ -790,7 +801,9 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   seul bloc du filtre DWT. Validés aussi : démos RIOT, ThreadX et Zephyr et `--rtos` sur la F446
   (`tests/test_board_rtos.py`), trace par tâche sur la F746 (ETMv4 par SWO, cœur ramené à 4 MHz)
   et la N6 (ETR, cycle-accurate) (`test_trace_split_by_task`), RIOT sur la F072
-  (`-k riot-f072`). Non validé sur sonde
+  (`-k riot-f072`), fautes réelles sur la F746, la F072 et la N6, semihosting d'OpenOCD sur la
+  F746 et la F072 (`tests/test_board_faults.py` ; écriture tamponnée sur le M7 : PC empilé déjà
+  dans une appelante). Non validé sur sonde
   réelle : port de trace parallèle, MTB (dont le sens de
   l'adresse source d'une entrée d'exception : prise comme adresse de retour). ETMv4 : M7 (ETMv4.0, par SWO) et M55 (ETMv4.5, par l'ETR d'un
   STM32N6), cycle-accurate et horodatage compris ; la branche d'un BF* (v8.1-M) n'est pas

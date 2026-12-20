@@ -488,6 +488,23 @@ def flash_by_algorithm(app, loader: str, ram: str | None, base: int, size: int =
 
 
 # ====================================================================== session GUI pilotée
+def run_main(argv: list[str], scenario) -> None:
+    """La session GUI par le vrai point d'entrée (`main(argv)`), `App.mainloop` remplacé par
+    `scenario(app)`, qui fait tourner Tk par `update()` et finit par `app.quit()`."""
+    sys.path.insert(0, ROOT)
+    from gdbtrace.__main__ import main
+    from gdbtrace.gui import app as appmod
+    mainloop, appmod.App.mainloop = appmod.App.mainloop, scenario
+    try:
+        main(argv)
+    finally:
+        appmod.App.mainloop = mainloop
+        # l'App détruite, ramassée ici (thread principal) : pas dans un fil de travail de la
+        # session suivante (décodage SWO bloqué par les `__del__` de ses objets tkinter)
+        import gc
+        gc.collect()
+
+
 def run_gui(argv: list[str], name: str, ready, cleanup=None, extra=None) -> dict:
     """La session GUI complète, par le vrai point d'entrée (`main(argv)`), `App.mainloop`
     remplacé par un scénario : connexion, mise en route (`ready(app)`), arrêt sur
@@ -497,9 +514,6 @@ def run_gui(argv: list[str], name: str, ready, cleanup=None, extra=None) -> dict
     aussi écrit dans tests/artifacts/board-<name>.json. Retourne {"phases": {phase: {vue:
     contenu}}, "events", "errors", "max_update_s", "stalls", "etm_wait_s"}."""
     import json
-    sys.path.insert(0, ROOT)
-    from gdbtrace.__main__ import main
-    from gdbtrace.gui import app as appmod
     result: dict = {"phases": {}, "errors": [], "events": {}}
 
     def scenario(app):
@@ -611,15 +625,7 @@ def run_gui(argv: list[str], name: str, ready, cleanup=None, extra=None) -> dict
             done.set()
             app.quit()
 
-    mainloop, appmod.App.mainloop = appmod.App.mainloop, scenario
-    try:
-        main(argv)
-    finally:
-        appmod.App.mainloop = mainloop
-        # l'App détruite, ramassée ici (thread principal) : pas dans un fil de travail de la
-        # session suivante (décodage SWO bloqué par les `__del__` de ses objets tkinter)
-        import gc
-        gc.collect()
+    run_main(argv, scenario)
     artifacts = os.path.join(ROOT, "tests", "artifacts")
     os.makedirs(artifacts, exist_ok=True)
     with open(os.path.join(artifacts, f"board-{name}.json"), "w") as fh:

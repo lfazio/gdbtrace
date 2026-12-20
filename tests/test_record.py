@@ -220,9 +220,11 @@ def test_points_follow_the_trace_density(qemu_paths, tmp_path, monkeypatch):
     # densité change d'un morceau à l'autre
     assert max(gaps) <= 15_000, gaps                     # ≤ 1,5 × POINT_EVENTS
     rows = r.rows(total // 2, 20)                        # une page reprise d'un point
-    ref = _in_memory(img, sym, data, 4)[1]
-    assert [x.addr for x in rows] == [getattr(e, "addr", None) for e in ref[total // 2:total // 2 + 20]
-                                      if not isinstance(e, ql.CycleMark)][:len(rows)]
+    # les mêmes lignes que le décodage depuis le début (une exception peut tomber dans la page :
+    # sa ligne porte l'adresse du gestionnaire, pas son événement)
+    from gdbtrace.trace.etm.listing import listing_rows
+    ref = listing_rows(_in_memory(img, sym, data, 4)[1][total // 2:total // 2 + 20], img, sym)
+    assert rows and [(x.kind, x.addr, x.text) for x in rows] == [(x.kind, x.addr, x.text) for x in ref]
 
 
 @needs_qemu

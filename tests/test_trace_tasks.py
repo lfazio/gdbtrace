@@ -93,10 +93,12 @@ others = {{k for k, v in OWN.items() if v != "worker"}}
 assert not {{st.name for st in tr.rows()}} & others, [st.name for st in tr.rows()]
 tree = gdbtrace.call_tree(3, 0.0, task="worker")
 assert tree and not {{n["nom"] for n in tree}} & others, [n["nom"] for n in tree]
-# appels complets de l'écrivain : un par segment de worker sauf le premier (vu sans son appel)
-d = gdbtrace.distribution("gdbtrace_task_log_write", task="worker", show=False)
+# appels complets de l'écrivain : un par segment de worker sauf le premier (vu sans son appel) ;
+# la fenêtre de la MTB (RIOT) n'en montre parfois qu'un : rien à mesurer
 parts = gdbtrace._task_events("worker")[2]
-assert d.count >= len(parts) - 1 and all(-len(events) <= w < 0 for _v, w in d.longest), d.longest
+if len(parts) > 1:
+    d = gdbtrace.distribution("gdbtrace_task_log_write", task="worker", show=False)
+    assert d.count >= len(parts) - 1 and all(-len(events) <= w < 0 for _v, w in d.longest), d.longest
 covered = {{f.name for f in gdbtrace.cov.task_db("worker").functions() if f.covered}}
 assert not covered & others and covered & set(OWN) - others, covered
 print("OK", len(segs.segments), "segments", sorted(names))
@@ -181,18 +183,23 @@ def test_trace_view_task_column_filter_and_switches(rtos_elf, tmp_path):
         a.attach(s)
         tv = a.views.show(TraceView)
         s.break_("worker_step")
-        for _ in range(2):
+        for k in range(10):
             stops = s.stop_count            # un nouvel arrêt : l'ancien remplit déjà la suite
             a.go()
             assert pump(a, lambda: s.stop_count > stops and s.state == "stopped"
                         and a.current_frame is not None and a.current_frame.func == "worker_step")
-        assert pump(a, lambda: a.trace.etm_settled(), timeout=40)   # conversion : machine chargée
-        tv.render(force=True)
-        assert pump(a, lambda: trace_drawn(tv))
+            if k < 1:
+                continue
+            assert pump(a, lambda: a.trace.etm_settled(), timeout=40)   # conversion : machine chargée
+            tv.render(force=True)
+            assert pump(a, lambda: trace_drawn(tv))
+            # consumer, filtrée plus bas, ne tourne pas toujours entre les deux premiers arrêts
+            if {"producer", "consumer"} <= set(tv.task_box.cget("values")):
+                break
         assert tv.segments is not None, a.trace.task_trace_reason()
         assert "task" in tv.listing["displaycolumns"]
         values = tv.task_box.cget("values")
-        assert ALL_TASKS in values and "worker" in values and "producer" in values
+        assert ALL_TASKS in values and {"worker", "producer", "consumer"} <= set(values)
         last = tv.listing.item(tv.listing.get_children()[-1], "values")
         assert last[-1] == "worker"                     # tâche : dernière des valeurs
         marks = [tv.flow.item(i, "values")[0] for i in tv.flow.get_children()

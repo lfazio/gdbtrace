@@ -40,6 +40,65 @@ def test_exc_return():
     assert not fault.is_exc_return(0x08000101)
 
 
+class OpenOcdTarget:                     # FaultCatch reconnaît le serveur à ce nom
+    pass
+
+
+class FakeCore:
+    """Cœur derrière OpenOCD : `hla` (pilote HLA d'une ST-LINK) n'a pas la commande
+    `cortex_m vector_catch`, et réécrit DEMCR à chaque reprise."""
+    riscv = False
+
+    def __init__(self, cpuid, hla):
+        self.mem = {fault.CPUID: cpuid, fault.DEMCR: 1 << 24, fault.VTOR: 0x08000000}
+        self.mem.update({0x08000000 + 4 * n: 0x08000101 if n == 3 else 0x08000201 for n in range(16)})
+        self.mem.update({4 * n: 0x08000101 for n in range(16)})
+        self.hla, self.target, self.breaks, self.sent = hla, OpenOcdTarget(), {}, []
+
+    def read_u32(self, a):
+        return self.mem.get(a, 0)
+
+    def write_u32(self, a, v):
+        self.mem[a] = v
+
+    def monitor(self, cmd):
+        self.sent.append(cmd)
+        if self.hla:
+            raise RuntimeError("invalid command name \"cortex_m\"")
+        if cmd.endswith("none"):
+            self.mem[fault.DEMCR] &= ~fault.VC_ALL_V7
+        else:
+            self.mem[fault.DEMCR] |= fault.VC_HARDERR if cmd.split()[2:] == ["hard_err"] else fault.VC_ALL_V7
+
+    def break_(self, where):
+        from types import SimpleNamespace
+        self.breaks[str(len(self.breaks) + 1)] = where
+        return SimpleNamespace(number=str(len(self.breaks)))
+
+    def delete_break(self, number):
+        del self.breaks[number]
+
+
+@pytest.mark.parametrize("cpuid, handlers", [(0x411FC271, 2), (0x410CC200, 1)])   # M7, M0
+def test_catch_through_openocd(cpuid, handlers):
+    """Accès direct au DAP : vector catch d'OpenOCD. Pilote HLA : il n'y tiendrait pas d'une
+    reprise à l'autre (constaté sur la F072), breakpoints sur les gestionnaires, et c'est dit."""
+    s = FakeCore(cpuid, hla=False)
+    catch = fault.FaultCatch(s)
+    assert "vector catch (DEMCR)" in catch.enable() and catch.method == "vector catch"
+    assert not s.breaks and s.sent[0].startswith("cortex_m vector_catch hard_err")
+    catch.disable()
+    assert s.sent[-1] == "cortex_m vector_catch none" and not s.mem[fault.DEMCR] & fault.VC_ALL_V7
+
+    s = FakeCore(cpuid, hla=True)
+    catch = fault.FaultCatch(s)
+    text = catch.enable()
+    assert catch.method == "breakpoints" and "hla_swd efface le vector catch" in text, text
+    assert len(s.breaks) == handlers and not s.mem[fault.DEMCR] & fault.VC_ALL_V7
+    catch.disable()
+    assert not s.breaks and catch.method is None
+
+
 # ====================================================================== QEMU
 def faulted(elf, machine, kind, catch=False):
     """Session arrêtée dans le gestionnaire de la faute `kind` de la démo."""
@@ -138,6 +197,35 @@ def test_break_on_fault_stops_at_handler_entry(faults_elfs, which):
         assert r.exception == ("BusFault" if which == "m3" else "HardFault")
         assert r.fault_func == "read_at" and r.address == 0x30000000, r.text()
         assert s.frame().func.endswith("_Handler")
+    finally:
+        s.disconnect()
+
+
+@needs_qemu
+def test_fault_in_a_task_uses_the_process_stack(rtos_elf):
+    """Faute dans une tâche FreeRTOS : le cadre est sur la PSP, pas au sp du gestionnaire (MSP)
+    que gdb donne au pseudo-cadre. Les registres montrés sont ceux de la tâche."""
+    from gdbtrace.core.session import Session
+    from gdbtrace.core.target import QemuTarget, free_port
+    s = Session()
+    s.connect(rtos_elf, QemuTarget(elf=rtos_elf, gdb_port=free_port()))
+    try:
+        s.break_("worker_step", temporary=True)
+        s.go()
+        s.wait_stopped(10)
+        fault.FaultCatch(s).enable()
+        before = {r: s.register(r) for r in ("r0", "r3", "lr", "sp")}
+        s.write_register("pc", 0x30000000)
+        s.go()
+        s.wait_stopped(10)
+        r = fault.analyze(s)
+        f = r.frame
+        assert f.stack == "PSP" and f.thread_mode and f.exact, r.text()
+        assert f.base == s.register("psp") == before["sp"] - 32 != s.register("msp"), r.text()
+        assert r.fault_pc == 0x30000000 and {k: f.regs[k] for k in ("r0", "r3", "lr")} == {
+            k: before[k] for k in ("r0", "r3", "lr")}, r.text()
+        assert r.exception == "HardFault" and "IBUSERR" in [n for n, _ in r.causes], r.text()
+        assert any("destination du saut" in n and "worker_task" in n for n in r.notes), r.notes
     finally:
         s.disconnect()
 

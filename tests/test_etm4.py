@@ -308,13 +308,16 @@ def test_simulated_etmv4_on_qemu_cortex_m7(elf, tmp_path):
                       "g.break_('fib'); g.go(); g.wait(); g.trace.wait_etm()\n"
                       "st = g.trace.etm.stats\nprint('instructions', st['instructions'], 'erreurs', st['erreurs'])\n"
                       # dernière instruction hors exception : une SysTick peut s'intercaler
-                      # entre le bl et l'arrêt (la trace finit alors par son retour)
+                      # entre le bl et l'arrêt (la trace finit alors par son retour), ou dans le
+                      # prologue de fib, dont le début est alors tracé
                       "from gdbtrace.trace.etm.qemu_log import ExcEntry, ExcReturn, Step\n"
-                      "depth = 0\n"
+                      "depth = exc = 0\n"
                       "for e in reversed(g.trace.etm.last(5000)):\n"
                       "    depth += isinstance(e, ExcReturn) - isinstance(e, ExcEntry)\n"
+                      "    exc += isinstance(e, ExcEntry)\n"
                       "    if isinstance(e, Step) and depth <= 0:\n"
-                      "        print('dernière', e.addr); break\n")
+                      "        print('dernière', e.addr, 'exceptions', exc, 'pc', g.s.frame().pc,\n"
+                      "              'fib', g.s.address_of_expr('fib') & ~1); break\n")
     r = subprocess.run([sys.executable, "-m", "gdbtrace", elf, "--machine", "mps2-an500",
                         "--etm-sim", "--batch", "--script", str(script)],
                        cwd=ROOT, capture_output=True, text=True, timeout=120)
@@ -323,4 +326,6 @@ def test_simulated_etmv4_on_qemu_cortex_m7(elf, tmp_path):
     assert "ETMv4" in out and out[out.index("erreurs") + 1] == "0"
     assert int(out[out.index("instructions") + 1]) > 100
     img = __import__("gdbtrace.trace.etm.image", fromlist=["CodeImage"]).CodeImage(elf)
-    assert img.instr(int(out[out.index("dernière") + 1])).call                # le bl vers fib
+    last, exc, pc, fib = (int(out[out.index(k) + 1]) for k in ("dernière", "exceptions", "pc", "fib"))
+    # le bl vers fib ; ou le prologue, si une exception l'a coupé juste avant le breakpoint
+    assert img.instr(last).call or (exc and fib <= last < pc), out

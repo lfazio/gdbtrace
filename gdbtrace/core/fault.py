@@ -5,9 +5,11 @@ SecureFault), on lit :
 - les registres d'état du SCB : CFSR (MMFSR, BFSR, UFSR), HFSR, MMFAR, BFAR, et en ARMv8-M
   avec la sécurité SFSR, SFAR. Un Cortex-M0/M0+ (ARMv6-M, aussi l'ARMv8-M Baseline du M23) n'a
   ni CFSR ni adresses de faute : leur zone du SCB est réservée, on n'y touche pas ;
-- le cadre empilé à l'entrée de l'exception (r0-r3, r12, lr, pc, xPSR). Sa base et EXC_RETURN
-  viennent du pseudo-cadre « <signal handler called> » de gdb, qui déroule l'exception ($sp
-  de ce cadre = base du cadre empilé, $pc = EXC_RETURN) ; à défaut, de lr et de MSP / PSP ;
+- le cadre empilé à l'entrée de l'exception (r0-r3, r12, lr, pc, xPSR). EXC_RETURN est le $pc du
+  pseudo-cadre « <signal handler called> » de gdb, qui déroule l'exception ; son $sp est celui du
+  gestionnaire à son entrée (MSP), donc la base du cadre si le code interrompu tournait sur la
+  MSP. Une tâche d'un RTOS tourne sur la PSP : la base est alors PSP, que le gestionnaire ne
+  touche pas. À défaut de pseudo-cadre : lr et MSP / PSP ;
 - l'instruction fautive (PC empilé), sa fonction et sa ligne : le cadre suivant de gdb.
 
 Les causes sont dites en clair. Sans CFSR (ARMv6-M), elles sont déduites de l'instruction
@@ -16,7 +18,9 @@ mémoire), ce que la vue signale comme déduction.
 
 `FaultCatch` arrête la cible à l'entrée de toute faute : vector catch (DEMCR, ou la commande
 `cortex_m vector_catch` d'OpenOCD qui le gère), sinon breakpoints sur les gestionnaires de la
-table des vecteurs (QEMU n'émule pas le vector catch).
+table des vecteurs : QEMU n'émule pas le vector catch, et OpenOCD par le pilote HLA d'une ST-LINK
+(`hla_swd`) n'a pas cette commande et réécrit DEMCR à chaque reprise (constaté sur la F072) ;
+`dapdirect_swd` le garde, reprises et resets compris.
 """
 from __future__ import annotations
 
@@ -271,6 +275,11 @@ def find_stacked_frame(session, arch: str):
             base = session.register("psp" if lr & 0x4 else "msp")
         except Exception:  # noqa: BLE001 - serveur sans msp/psp : sp courant
             base = session.register("sp")
+    if level is not None and exc & 0x4:         # code interrompu sur la PSP (tâche) : intacte
+        try:
+            base = session.register("psp")
+        except Exception:  # noqa: BLE001 - serveur sans psp : sp du gestionnaire, sans garantie
+            exact = False
     world = ""
     if exc & 0xFF000000 == 0xFF000000 and arch.startswith("ARMv8-M"):
         from .security import has_security
@@ -306,6 +315,10 @@ def _deduce(report: FaultReport, session, level: int | None) -> None:
     if f is not None and not f.regs["xpsr"] >> 24 & 1:
         report.causes.append(("T=0", "bit Thumb à 0 dans xPSR : saut vers une adresse paire "
                                      "(pointeur de fonction invalide ?)"))
+        return
+    if report.instruction is None and f is not None:
+        report.causes.append(("SAUT", f"lecture de l'instruction à {f.regs['pc']:#x} : adresse sans "
+                                      "mémoire (pointeur de fonction invalide ?)"))
         return
     ins = (report.instruction or "").lower()
     if ins.startswith("udf") or ins.startswith("(bad)") or ins.startswith(".inst"):
@@ -414,15 +427,24 @@ def analyze(session) -> FaultReport:
                 report.instruction = ins[0].get("inst", "").replace("\t", " ")
         except Exception:  # noqa: BLE001 - PC hors du code (saut invalide)
             report.instruction = None
-        if report.registers.get("SFSR", 0) & 1:
-            report.instruction = None       # INVEP : le PC empilé est la cible, pas une instruction fautive
+        if report.registers.get("SFSR", 0) & 1 or not frame.regs["xpsr"] >> 24 & 1:
+            report.instruction = None       # INVEP, T = 0 : le PC empilé est la cible du saut, pas
+            #                                 une instruction fautive
         if (report.registers.get("CFSR", 0) >> 10) & 1:
             report.notes.append("faute imprécise : l'instruction fautive précède le PC empilé")
         if frame.world:
             report.notes.append("contexte interrompu " + ("sécurisé" if frame.world == "S" else
                                 "non sécurisé") + f" (EXC_RETURN.S), pile {frame.stack}")
-        if not frame.regs["xpsr"] >> 24 & 1 or (report.registers.get("CFSR", 0) >> 17) & 1 \
-                or report.registers.get("SFSR", 0) & 1:      # INVEP : le PC empilé est la cible
+        if not has_cfsr(arch) and report.fault_func in (None, "", "??") \
+                and not re.match(r"udf|ldr|str|ldm|stm|push|pop", (report.instruction or "").lower()):
+            # PC hors de toute fonction : destination d'un saut. Une sonde peut lire des zéros
+            # sans erreur là où il n'y a pas de mémoire (F072) : ce n'est pas une instruction
+            report.instruction = None
+        cfsr = report.registers.get("CFSR", 0)
+        # INVSTATE, IBUSERR, IACCVIOL, INVEP, ou (ARMv6-M) aucune instruction à lire à ce PC
+        if not frame.regs["xpsr"] >> 24 & 1 or cfsr & (1 << 17 | 1 << 8 | 1) \
+                or report.registers.get("SFSR", 0) & 1 \
+                or (not has_cfsr(arch) and report.instruction is None):
             lr = frame.regs["lr"]       # saut invalide : le PC empilé est la destination
             try:
                 origin = session.symbol_at(lr & ~1).split(" in section")[0]
@@ -489,19 +511,23 @@ class FaultCatch:
         arch = core_arch(s.read_u32(CPUID))
         bits = VC_HARDERR if not has_cfsr(arch) else VC_ALL_V7
         target = getattr(s, "target", None)
+        why = "pas de vector catch sur ce serveur"
+        kept = True                     # DEMCR tient d'une reprise à l'autre
         if type(target).__name__ == "OpenOcdTarget":
             names = "hard_err" if not has_cfsr(arch) else \
                 "hard_err int_err bus_err state_err chk_err nocp_err mm_err"
             try:
                 s.monitor(f"cortex_m vector_catch {names}")
-            except Exception:  # noqa: BLE001 - commande refusée : DEMCR directement
-                pass
-        if not s.read_u32(DEMCR) & bits:
-            s.write_u32(DEMCR, s.read_u32(DEMCR) | bits)
-        if s.read_u32(DEMCR) & bits == bits:
-            self.method = "vector catch"
-            return "arrêt sur faute : vector catch (DEMCR)"
-        # pas de vector catch (QEMU) : breakpoints sur les gestionnaires de faute
+            except Exception:  # noqa: BLE001 - commande absente : pilote HLA de la ST-LINK
+                kept = False
+                why = "OpenOCD par hla_swd efface le vector catch à chaque reprise"
+        if kept:
+            if s.read_u32(DEMCR) & bits != bits:
+                s.write_u32(DEMCR, s.read_u32(DEMCR) | bits)
+            if s.read_u32(DEMCR) & bits == bits:
+                self.method = "vector catch"
+                return "arrêt sur faute : vector catch (DEMCR)"
+        # pas de vector catch : breakpoints sur les gestionnaires de faute
         vtor = s.read_u32(VTOR) if has_cfsr(arch) else 0
         numbers = [3] if not has_cfsr(arch) else [3, 4, 5, 6] + ([7] if arch == "ARMv8-M Mainline" else [])
         seen: set[int] = set()
@@ -512,7 +538,7 @@ class FaultCatch:
                 self.breakpoints.append(s.break_(f"*{addr:#x}").number)
         self.method = "breakpoints"
         return (f"arrêt sur faute : {len(self.breakpoints)} breakpoint(s) sur les gestionnaires "
-                "de faute (pas de vector catch sur ce serveur)")
+                f"de faute ({why})")
 
     def disable(self) -> None:
         s = self.s

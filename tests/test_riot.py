@@ -280,7 +280,9 @@ def test_script_api_live_and_task_breakpoint(riot_session, capsys):
 @needs_qemu
 def test_task_times_from_the_ram_log(riot_elf, tmp_path):
     """Temps des threads par le journal en RAM du crochet sched_cb, horodaté en µs
-    (gdbtrace_task_log_hz) : la somme des temps couvre la durée mesurée, en µs réelles."""
+    (gdbtrace_task_log_hz) : la somme des temps couvre la durée mesurée, celle des horodatages du
+    firmware. Pas comparée au temps réel : le timer du nRF51 émulé par QEMU s'emballe (sa valeur
+    double d'un coup, jusqu'à 16 s ; constaté avec newlib comme avec picolibc, jamais sur la F072)."""
     from test_task_log import run_demo
     script = """
 import time
@@ -293,13 +295,18 @@ assert idle and idle[0].tcb == 0 and idle[0].gross > 0, rows   # au thread sorta
 assert gdbtrace.trace.task_log.hz == 1000000
 span = gdbtrace.trace.tasktrace.span
 assert sum(t.gross for t in rows) <= span + 1
-print("OK", span)
+# l'anneau, relu à part : {magic, size, head, {ts, tcb}[size]}
+a = gdbtrace.s.address_of_expr("gdbtrace_task_log")
+word = lambda k: int.from_bytes(gdbtrace.s.read_memory(a + 4 * k, 4), "little")
+size, head = word(1), word(2)
+kept = [word(3 + 2 * (i % size)) for i in range(max(0, head - size), head)]
+print("OK", span, (kept[-1] - kept[0]) & 0xFFFFFFFF)
 """
     r = run_demo(riot_elf, "microbit", script, tmp_path)
     assert r.returncode == 0 and "OK" in r.stdout, r.stdout + r.stderr
     assert "journal des tâches en RAM (horloge du firmware, 1 000 000 Hz)" in r.stdout
-    span_us = int(r.stdout.split("OK", 1)[1].split()[0])
-    assert 100_000 < span_us < 5_000_000             # µs : de l'ordre des 0,6 s de marche
+    span_us, ring_us = (float(x) for x in r.stdout.split("OK", 1)[1].split()[:2])
+    assert span_us > 100_000 and abs(span_us - ring_us) <= 1, (span_us, ring_us)
 
 
 @needs_riot
