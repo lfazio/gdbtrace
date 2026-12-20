@@ -788,8 +788,8 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   `bx lr` (vérifié par le test) ; `worker_step` y est aligné sur 128 octets pour tenir dans un
   seul bloc du filtre DWT. Validés aussi : démos RIOT, ThreadX et Zephyr et `--rtos` sur la F446
   (`tests/test_board_rtos.py`), trace par tâche sur la F746 (ETMv4 par SWO, cœur ramené à 4 MHz)
-  et la N6 (ETR, cycle-accurate) (`test_trace_split_by_task`). Prêt, pas encore passé : RIOT sur
-  la F072 (`-k riot-f072`). Non validé sur sonde
+  et la N6 (ETR, cycle-accurate) (`test_trace_split_by_task`), RIOT sur la F072
+  (`-k riot-f072`). Non validé sur sonde
   réelle : port de trace parallèle, MTB (dont le sens de
   l'adresse source d'une entrée d'exception : prise comme adresse de retour). ETMv4 : M7 (ETMv4.0, par SWO) et M55 (ETMv4.5, par l'ETR d'un
   STM32N6), cycle-accurate et horodatage compris ; la branche d'un BF* (v8.1-M) n'est pas
