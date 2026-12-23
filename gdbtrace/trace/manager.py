@@ -551,11 +551,13 @@ class TraceManager:
             from .etm.config import TRCIDR0, TRCIDR8
             try:                                 # profondeur de spéculation (M7 : 1, M55 : 0)
                 spec = session.read_u32(TRCIDR8)
-                commopt = bool(session.read_u32(TRCIDR0) >> 29 & 1)   # M55 : 1
+                idr0 = session.read_u32(TRCIDR0)
+                commopt = bool(idr0 >> 29 & 1)                        # M55 : 1
+                bf = (idr0 >> 18 & 3) == 1                            # M55 de la N6 : 0
             except Exception:  # noqa: BLE001 - ETM simulé (QEMU) : celle du M7
                 spec = None
             if spec is not None and spec < 32:
-                self.etm.set_max_spec(spec, commopt)
+                self.etm.set_max_spec(spec, commopt, bf)
         return v
 
     def set_etm_version(self, version: int) -> None:
@@ -565,7 +567,8 @@ class TraceManager:
         from .etm.trace import EtmTrace
         old = self.etm
         self.etm = EtmTrace(old.image, old.symbols, cycle_accurate=old.cycle_accurate,
-                            version=version, max_spec=old.max_spec, commit_opt1=old.commit_opt1)
+                            version=version, max_spec=old.max_spec, commit_opt1=old.commit_opt1,
+                            branch_future=old.branch_future)
         self.etm.simulated, self.etm.timing_label = old.simulated, old.timing_label
         if self.etm_sim is not None:
             self.etm_sim.etm = self.etm
@@ -1043,7 +1046,8 @@ class TraceManager:
         from .etm.trace import EtmTrace
         old = self.etm
         self.etm = EtmTrace(old.image, old.symbols, cycle_accurate=cycle_accurate,
-                            version=old.version, max_spec=old.max_spec, commit_opt1=old.commit_opt1)
+                            version=old.version, max_spec=old.max_spec, commit_opt1=old.commit_opt1,
+                            branch_future=old.branch_future)
         self.etm.simulated, self.etm.timing_label = old.simulated, old.timing_label
         if self.etm_sim is not None:
             self.etm_sim.etm = self.etm
@@ -1434,6 +1438,7 @@ class TraceManager:
                             cycle_accurate=etm.cycle_accurate if etm else None,
                             max_spec=etm.max_spec if etm else 1,
                             commit_opt1=etm.commit_opt1 if etm else False,
+                            branch_future=etm.branch_future if etm else False,
                             heal_ranges=etm.heal_ranges if etm else None)
         want = rec.index["header"].get("etm")
         if etm is not None and want and want != etm.version:

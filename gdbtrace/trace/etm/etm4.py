@@ -13,7 +13,9 @@ Encodages vérifiés contre OpenCSD (décodeur de référence d'ARM/Linaro) :
   suivie de l'adresse de retour préférée ; retour d'exception 0x07 (élément P0 en ARMv7-M) ;
 - spéculation : Commit 0x2D, Cancel 0x2E/0x2F/0x34–0x3F, Mispredict 0x30–0x33 ; cycles
   (F1 0x0E/0x0F, F2 0x0C/0x0D, F3 0x10–0x1F), Timestamp 0x02/0x03, Overflow (0x00 0x05),
-  Discard (0x00 0x03), événements 0x71–0x7F.
+  Discard (0x00 0x03), événements 0x71–0x7F ;
+- ETMv4.5 (ARMv8.1-M) : Branch Future Flush (0x00 0x07), d'après la spécification (IHI0064H) :
+  la branche implicite annoncée par un BF* n'aura pas lieu.
 """
 from __future__ import annotations
 
@@ -134,6 +136,11 @@ class Overflow(Etm4Packet):
 @dataclass
 class Discard(Etm4Packet):
     pass
+
+
+@dataclass
+class BranchFutureFlush(Etm4Packet):
+    """LO_BRANCH_INFO invalidé : la branche implicite d'un BF tracé n'aura pas lieu."""
 
 
 @dataclass
@@ -330,6 +337,8 @@ class Etm4Decoder:
             return Discard(), 2
         if nxt == 0x05:
             return Overflow(), 2
+        if nxt == 0x07:
+            return BranchFutureFlush(), 2
         if nxt == 0x00:
             n = self._async_len(i)
             if n is None:

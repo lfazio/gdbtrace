@@ -687,9 +687,17 @@ GUI (aussi utilisé en batch ; `post` rappelle dans le bon thread).
   start / stop) ; un filtre retiré coupe ses comparateurs. Image
   ARMv8-M (`CodeImage.arch`, Tag_CPU_arch de l'ELF) : capstone en mode V8, et `decode_v8m`
   avant capstone pour les boucles à faible coût (LE = branchement conditionnel arrière, WLS
-  avant ; DLS/LCTP/BF* ordinaires), BXNS/BLXNS, CLRM ; une instruction illisible (Helium) y
+  avant ; DLS/LCTP ordinaires), BXNS/BLXNS, CLRM ; une instruction illisible (Helium) y
   est ordinaire, de la taille de son encodage. Le balayage des blocs IT continue après une
-  instruction que capstone ne lit pas.
+  instruction que capstone ne lit pas. BF* (`image.branch_future` : point de branchement, cible,
+  appel ; encodages vérifiés sur ceux de l'assembleur GNU) : instructions ordinaires sauf si
+  TRCIDR0.BF (`EtmTrace.branch_future`, lu par `detect_etm`, passé comme `commit_opt1` jusqu'aux
+  relectures) ; alors, d'après la spécification ETMv4.5, point de passage (E : branche implicite
+  armée, `Etm4Flow.bf_info`), branche implicite = point de passage au point de branchement
+  (`_implicit_branch`, parcours sans cache), désarmée par Branch Future Flush (0x00 0x07), un
+  branchement pris, une exception, un retour, Trace On. M55 de la N6 : TRCIDR0.BF = 0, le cœur
+  exécute les replis (`lob_branch_future`, test sur carte) ; TRCIDR0.BF = 1 : traces construites
+  seulement (`tests/test_etm4.py`), OpenCSD ne les connaît pas.
 - Cœur (`TraceManager.detect_core`, CPUID, à la connexion, chemins GUI et batch) : un
   ARMv6-M (M0/M0+) n'a ni ITM, ni SWO, ni ETM ; `_require_itm` refuse toute capture en le
   disant (`setup_error`), `no_trace_reason()` s'affiche dans les vues ITM, Trace, Couverture,
@@ -840,8 +848,8 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   dans une appelante). Non validé sur sonde
   réelle : port de trace parallèle, MTB (dont le sens de
   l'adresse source d'une entrée d'exception : prise comme adresse de retour). ETMv4 : M7 (ETMv4.0, par SWO) et M55 (ETMv4.5, par l'ETR d'un
-  STM32N6), cycle-accurate et horodatage compris ; la branche d'un BF* (v8.1-M) n'est pas
-  suivie.
+  STM32N6), cycle-accurate et horodatage compris ; BF* suivies comme le dit TRCIDR0.BF (0 sur
+  la N6, validé ; 1 : aucune carte).
 - ST-LINK_gdbserver : SWV servi en octets ITM bruts (`-z`, débit = `-a` / `-b`) ; l'ST-LINK
   intégré d'une N6 perd parfois un octet de SWO à 2 Mbit/s.
 - OpenCSD et un flux ETMv3 coupé au milieu d'un paquet (arrêt de la cible) : il répète en fin une

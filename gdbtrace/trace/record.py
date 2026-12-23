@@ -217,7 +217,7 @@ class RecordedTrace:
 
     def __init__(self, path: str, image, symbols=None, version: int | None = None,
                  cycle_accurate: bool | None = None, max_spec: int = 1, commit_opt1: bool = False,
-                 heal_ranges=None):
+                 heal_ranges=None, branch_future: bool = False):
         self.path = path
         self.index = read_index(path)
         h = self.index["header"]
@@ -227,6 +227,7 @@ class RecordedTrace:
         self.cycle_accurate = h.get("cycle-accurate", False) if cycle_accurate is None else cycle_accurate
         self.image, self.symbols = image, symbols
         self.max_spec, self.commit_opt1, self.heal_ranges = max_spec, commit_opt1, heal_ranges
+        self.branch_future = branch_future
         self.size = os.path.getsize(path)
         self._points: list | None = None
         self.events_total: int | None = None    # connu après une relecture complète
@@ -256,7 +257,8 @@ class RecordedTrace:
         from .etm.trace import EtmTrace
         etm = (cls or EtmTrace)(self.image, self.symbols, history=history,
                                 cycle_accurate=self.cycle_accurate, version=self.version,
-                                max_spec=self.max_spec, commit_opt1=self.commit_opt1)
+                                max_spec=self.max_spec, commit_opt1=self.commit_opt1,
+                                branch_future=self.branch_future)
         if self.heal_ranges:
             etm.set_heal_ranges(self.heal_ranges)
         return etm

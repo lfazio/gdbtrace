@@ -329,3 +329,152 @@ def test_simulated_etmv4_on_qemu_cortex_m7(elf, tmp_path):
     last, exc, pc, fib = (int(out[out.index(k) + 1]) for k in ("dernière", "exceptions", "pc", "fib"))
     # le bl vers fib ; ou le prologue, si une exception l'a coupé juste avant le breakpoint
     assert img.instr(last).call or (exc and fib <= last < pc), out
+
+
+# ====================================================================== branch future (ETMv4.5)
+BF_SRC = """
+.syntax unified
+.thumb
+f:
+ bf 1f, 2f
+ adds r0, #1
+ adds r0, #1
+1: b.w 2f
+ adds r0, #2
+2: bfcsel 3f, 5f, 4f, eq
+ adds r0, #4
+3: beq.n 5f
+4: adds r0, #5
+5: bfx 6f, r3
+ adds r0, #6
+6: bx r3
+g: adds r0, #7
+ bx lr
+ bfl 7f, g
+ nop
+7: bl g
+ bflx 8f, r2
+ nop
+8: blx r2
+ bfcsel 9f, 10f, 11f, ne
+ nop
+9: bne.w 10f
+11: nop
+10: nop
+"""
+
+#: point de branchement, cible (None : registre), appel, instruction remplacée de 2 octets
+BF_EXPECTED = {0x00: ("bf", 0x08, 0x0E, False, False), 0x0E: ("bfcsel", 0x14, 0x18, False, True),
+               0x18: ("bfx", 0x1E, None, False, True), 0x24: ("bfl", 0x2A, 0x20, True, False),
+               0x2E: ("bflx", 0x34, None, True, True), 0x36: ("bfcsel", 0x3C, 0x42, False, False)}
+
+
+def _bf_image(tmp_path, src=BF_SRC):
+    from test_stlink import assemble
+    from gdbtrace.trace.etm.image import CodeImage
+    code, ref = assemble(tmp_path, src)
+    return CodeImage.from_segments([(0, code)], arch=21), ref
+
+
+def test_branch_future_decoding_matches_the_assembler(tmp_path):
+    """BF, BFL, BFX, BFLX, BFCSEL : point de branchement, cible et appel, comme les écrit
+    l'assembleur GNU (objdump : « bf 4, e » = adresse + 4 + 4, cible e) ; instructions
+    ordinaires pour l'image, points de passage seulement d'une trace qui les suit."""
+    img, ref = _bf_image(tmp_path)
+    for addr, (op, end, jump, link, t16) in BF_EXPECTED.items():
+        ins = img.instr(addr)
+        assert (ins.op, ins.size, ins.kind, ins.waypoint) == (op, 4, NORMAL, False), ins
+        bf = ins.bf
+        assert (bf.end, bf.jump, bf.link, bf.t16ind) == (end, jump, link, t16), (hex(addr), bf)
+        mnem, ops = ref[addr]
+        if mnem in ("bf", "bfl", "bfcsel"):              # objdump ne lit pas BFX / BFLX
+            first, target = ops.split(",")[0], int(ops.split(",")[1].split()[0], 16)
+            assert addr + 4 + int(first) == end and target == jump, (mnem, ops)
+    assert img.instr(0x08).kind == DIRECT and img.instr(0x1E).kind == INDIRECT    # replis
+
+
+def _bf_stream(start: int, *parts) -> bytes:
+    """Flux ETMv4 : synchronisation à `start`, puis atomes (« EN… »), adresses (int) et
+    paquets bruts (bytes)."""
+    from gdbtrace.trace.etm.encoder4 import TRACE_INFO, TRACE_ON
+    enc = Etm4Encoder(None)
+    enc._emit(ASYNC + TRACE_INFO + TRACE_ON)
+    enc._address(start, context=True)
+    for p in parts:
+        if isinstance(p, str):
+            enc._emit(atom_packets(p))
+        elif isinstance(p, int):
+            enc._address(p)
+        else:
+            enc._emit(p)
+    return bytes(enc.out)
+
+
+def _bf_path(img, data: bytes, branch_future: bool) -> list:
+    events, _pk, fl = decode(data, img, max_spec=0, commit_opt1=True, branch_future=branch_future)
+    assert fl.stats.errors == fl.stats.unknown_code == fl.stats.lost_atoms == 0, fl.stats
+    return [(e.addr, e.executed) for e in events if isinstance(e, ql.Step)]
+
+
+BF_FLUSH = b"\x00\x07"
+
+
+def test_branch_future_trace_follows_the_spec(tmp_path):
+    """Trace d'un ETMv4.5 à TRCIDR0.BF = 1 (IHI0064H) : un BF* est un point de passage (E : il
+    arme la branche implicite), la branche implicite en est un au point de branchement (E :
+    sa cible, ou l'adresse tracée après BFX ; N : BFCSEL qui échoue, l'instruction remplacée
+    sautée). Le chemin est celui d'un cœur qui exécute les branchements de repli (TRCIDR0.BF
+    = 0, comme le M55 de la N6), décodé sans branch future."""
+    img, _ref = _bf_image(tmp_path)
+    taken = [(0x00, True), (0x04, True), (0x06, True), (0x08, True), (0x0E, True), (0x12, True),
+             (0x14, True), (0x18, True), (0x1C, True), (0x1E, True), (0x20, True), (0x22, True)]
+    bf = _bf_stream(0, "E", "E", "E", "E", "E", "E", 0x20, "E", 0x40)
+    plain = _bf_stream(0, "E", "E", "E", 0x20, "E", 0x40)      # b.w, beq.n, bx r3, bx lr
+    assert _bf_path(img, bf, True) == taken
+    assert [a for a, _ in _bf_path(img, plain, False)] == [a for a, _ in taken]
+    # lu sans TRCIDR0.BF : les atomes des BF* tombent sur les replis, ceux de trop sont perdus
+    assert decode(bf, img, max_spec=0, commit_opt1=True)[2].stats.lost_atoms == 3
+    # BFCSEL dont la condition échoue : atome N au point de branchement, 0x14 sauté
+    failed = _bf_stream(0, "E", "E", "E", "N", "E", "E", 0x20, "E", 0x40)
+    path = _bf_path(img, failed, True)
+    assert path[6:9] == [(0x14, False), (0x16, True), (0x18, True)], path
+    # Branch Future Flush : la branche implicite n'a pas lieu, le repli b.w est exécuté
+    flushed = _bf_stream(0, "E", BF_FLUSH, "E", "N", "E", "N", "E", 0x20, "E", 0x40)
+    assert [a for a, _ in _bf_path(img, flushed, True)] == [a for a, _ in taken]
+    # BFL : appel implicite vers g, retour après l'instruction remplacée (bl, 4 octets)
+    calls = _bf_stream(0x24, "E", "E", "E", 0x2A + 4)
+    assert _bf_path(img, calls, True) == [(0x24, True), (0x28, True), (0x2A, True), (0x20, True),
+                                          (0x22, True)]
+    # BFCSEL (bit T : remplacée de 4 octets, bne.w) qui échoue : reprise à 0x3C + 4
+    csel = _bf_stream(0x36, "E", "N")
+    events, _pk, fl = decode(csel, img, max_spec=0, commit_opt1=True, branch_future=True)
+    assert [(e.addr, e.executed) for e in events if isinstance(e, ql.Step)] == \
+        [(0x36, True), (0x3A, True), (0x3C, False)]
+    assert fl.addr == 0x40 and fl.bf_info is None
+
+
+BF_CLEAR_SRC = """
+.syntax unified
+.thumb
+h:
+ bf 1f, 2f
+ b 3f
+1: nop
+ nop
+2: bx lr
+3: b 1b
+"""
+
+
+def test_branch_future_cleared_by_a_taken_branch(tmp_path):
+    """Un branchement pris désarme la branche implicite (Branch Future Flush implicite) : le
+    point de branchement, atteint ensuite, est une instruction ordinaire (ici un nop)."""
+    img, _ref = _bf_image(tmp_path, BF_CLEAR_SRC)
+    data = _bf_stream(0, "E", "E", "E", "E", 0x40)             # bf, b 3f, b 1b, bx lr
+    assert [a for a, _ in _bf_path(img, data, True)] == [0x00, 0x04, 0x0C, 0x06, 0x08, 0x0A]
+
+
+def test_branch_future_flush_packet():
+    from gdbtrace.trace.etm.etm4 import BranchFutureFlush
+    pk = Etm4Decoder()
+    assert any(isinstance(p, BranchFutureFlush) for p in pk.feed(ASYNC + b"\x01\x00" + BF_FLUSH))

@@ -660,7 +660,8 @@ tm.wait_etm(180)
 etm = tm.etm
 res = {"stats": etm.stats, "events": etm.events_total, "e": sorted(etm.cov.e),
        "heal": etm.heal_ranges, "version": etm.version, "max_spec": etm.max_spec,
-       "commit_opt1": etm.commit_opt1, "cycle": etm.cycle_accurate,
+       "commit_opt1": etm.commit_opt1, "branch_future": etm.branch_future,
+       "cycle": etm.cycle_accurate,
        "raw": sess.stats["octets"] if sess is not None else None,
        "etm_bytes": etm.bytes, "dropped": tm.etm_dropped,
        "recorded": tm.recorder.offset if tm.recorder is not None else None,
@@ -710,7 +711,7 @@ def replay_checks(live: dict, path: str, elf: str, source: str, formatter: bool)
     def recorded():
         return record.RecordedTrace(path, img, sym, heal_ranges=live["heal"],
                                     max_spec=live["max_spec"], commit_opt1=live["commit_opt1"],
-                                    cycle_accurate=live["cycle"])
+                                    branch_future=live["branch_future"], cycle_accurate=live["cycle"])
     r = recorded()
     t0 = time.monotonic()
     etm = r.scan(timing=True)

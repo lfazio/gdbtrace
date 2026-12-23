@@ -15,11 +15,12 @@ ARMv8-M / ARMv8.1-M (Cortex-M33, M55, M85) : capstone 5 ne connaît ni les boucl
 (WLS, DLS, LE, LETP, LCTP), ni les « branch future » (BF*), ni CLRM, ni une partie de Helium
 (MVE : VLDRW, VSTRW…). Elles sont décodées ici (`decode_v8m`) : LE est un branchement
 conditionnel arrière (atome E : un tour de plus) et WLS un branchement conditionnel avant,
-donc des points de passage de l'ETMv4 ; DLS, LCTP et BF* n'en sont pas. Une instruction que
+donc des points de passage de l'ETMv4 ; DLS et LCTP n'en sont pas. Une instruction que
 capstone ne lit pas dans une image v8-M est une instruction ordinaire de la taille de son
-encodage (16 ou 32 bits), au lieu d'un trou dans le flot. Limite : la branche d'un BF* (prise
-au point de branchement, sans instruction de branchement) n'est pas suivie ; les compilateurs
-n'en émettent pas.
+encodage (16 ou 32 bits), au lieu d'un trou dans le flot. BF* : décodées (`branch_future` :
+point de branchement, cible, appel) ; points de passage seulement si l'ETM suit les branch
+future (TRCIDR0.BF, `flow4`), sinon instructions ordinaires (spécification ETMv4.5 : le
+Cortex-M55 de la STM32N6 a TRCIDR0.BF = 0).
 """
 from __future__ import annotations
 
@@ -50,12 +51,63 @@ class Instr:
     text: str                     # désassemblage
     op: str = ""                  # mnémonique de base, sans condition ni « .w » (bx, pop, ldr…)
     isb: bool = False             # ISB : point de passage (élément P0) de l'ETMv4
+    #: « branch future » (BF, BFL, BFX, BFLX, BFCSEL) : sa branche implicite, ou None
+    bf: "BranchFuture | None" = None
 
     @property
     def waypoint(self) -> bool:
         """Élément P0 de l'ETMv4 : tout branchement, et ISB (comme OpenCSD : DSB, DMB, WFI et
         WFE n'en sont pas sur un ETMv4.0)."""
         return self.kind != NORMAL or self.isb
+
+
+@dataclass(frozen=True)
+class BranchFuture:
+    """Branche implicite annoncée par une instruction « branch future » (ARMv8.1-M, LOB) :
+    au point de branchement `end` (LO_BRANCH_INFO.END_ADDR), le cœur branche vers `jump`
+    (None : registre, BFX / BFLX) au lieu d'exécuter l'instruction qui s'y trouve ; `link` :
+    appel (BFL, BFLX) ; `t16ind` : l'instruction remplacée fait 2 octets (adresse suivante
+    si la branche n'est pas prise, BFCSEL dont la condition échoue, ou de retour d'un appel)."""
+    end: int
+    jump: int | None
+    link: bool
+    t16ind: bool
+
+
+def _signed(value: int, bits: int) -> int:
+    return value - (1 << bits) if value >> (bits - 1) & 1 else value
+
+
+def branch_future(addr: int, hw1: int, hw2: int) -> tuple[str, BranchFuture, str] | None:
+    """Décode BF, BFL, BFX, BFLX ou BFCSEL (encodages d'ARMv8.1-M, vérifiés sur ceux de
+    l'assembleur GNU) : (mnémonique, branche implicite, texte) ; None si ce n'en est pas un.
+    Point de branchement : adresse + 4 + 2 × boff ; cibles en demi-mots depuis adresse + 4."""
+    if hw1 & 0xF800 != 0xF000 or hw2 & 0xD001 != 0xC001 or not hw1 & 0x0780:
+        return None
+    end = (addr + 4 + ((hw1 >> 7) & 0xF) * 2) & 0xFFFFFFFF
+    low = (hw2 & 0x7FE) | (hw2 >> 11 & 1)               # label[10:1], label[0]
+    if not hw2 & 0x2000:                                # BFL : label sur 18 bits
+        label = _signed((hw1 & 0x7F) << 11 | low, 18)
+        op, link, t16 = "bfl", True, False
+    elif not hw1 & 0x40:                                # BFCSEL : label sur 12 bits
+        label = _signed((hw1 & 1) << 11 | low, 12)
+        op, link, t16 = "bfcsel", False, not hw1 & 2    # bit T : instruction remplacée de 4 octets
+    elif hw1 & 0x60 == 0x40:                            # BF : label sur 16 bits
+        label = _signed((hw1 & 0x1F) << 11 | low, 16)
+        op, link, t16 = "bf", False, False
+    elif hw2 & 0x1FFE == 0:                             # BFX / BFLX Rn
+        op = "bflx" if hw1 & 0x10 else "bfx"
+        info = BranchFuture(end, None, op == "bflx", True)
+        return op, info, f"{op} {end:#x}, {_reg(hw1 & 0xF)}"
+    else:
+        return None
+    jump = (addr + 4 + label * 2) & 0xFFFFFFFF
+    info = BranchFuture(end, jump, link, bool(t16))
+    if op == "bfcsel":
+        cond = ("eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc",
+                "hi", "ls", "ge", "lt", "gt", "le", "al", "nv")[(hw1 >> 2) & 0xF]
+        return op, info, f"bfcsel {end:#x}, {jump:#x}, {end + (2 if t16 else 4):#x}, {cond}"
+    return op, info, f"{op} {end:#x}, {jump:#x}"
 
 
 #: Tag_CPU_arch (attributs ARM de l'ELF) des architectures ARMv8-M
@@ -109,8 +161,13 @@ def decode_v8m(addr: int, code: bytes) -> "Instr | None":
     if hw1 & 0xF800 != 0xF000 or hw2 & 0xD000 != 0xC000:
         return None                                     # pas l'espace de BLX (imm) : LOB / BF
     if hw1 & 0x0780:                                    # boff ≠ 0 : BF, BFX, BFL, BFLX, BFCSEL
-        return Instr(addr, 4, NORMAL, None, False, False, False,
-                     f".inst.w {hw1:#06x}{hw2:04x} (branch future)", "bf")
+        bf = branch_future(addr, hw1, hw2)
+        if bf is None:
+            return Instr(addr, 4, NORMAL, None, False, False, False,
+                         f".inst.w {hw1:#06x}{hw2:04x} (branch future)", "bf")
+        op, info, text = bf
+        # instruction ordinaire, sauf pour une trace qui suit les branch future (TRCIDR0.BF)
+        return Instr(addr, 4, NORMAL, None, False, False, False, text, op, bf=info)
     rn = hw1 & 0xF
     imm = ((hw2 >> 1) & 0x3FF) << 2 | ((hw2 >> 11) & 1) << 1
     if hw2 & 0xF001 == 0xC001:

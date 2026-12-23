@@ -46,7 +46,7 @@ class FlowRow:
 class EtmTrace:
     def __init__(self, image: CodeImage, symbols=None, history: int = 200_000,
                  cycle_accurate: bool = False, version: int = 3, max_spec: int = 1,
-                 commit_opt1: bool = False):
+                 commit_opt1: bool = False, branch_future: bool = False):
         self.image = image
         self.symbols = symbols
         self.version = 4 if version == 4 else 3
@@ -54,6 +54,8 @@ class EtmTrace:
         self.max_spec = max_spec
         #: ETMv4 : TRCIDR0.COMMOPT (M55 : 1, les paquets de cycles ne portent pas de commit)
         self.commit_opt1 = commit_opt1
+        #: ETMv4.5 : TRCIDR0.BF (branches implicites des BF* tracées ; M55 de la N6 : 0)
+        self.branch_future = branch_future
         self.cycle_accurate = cycle_accurate and self.version == 3   # ETMv4 : pas encore
         #: ETMv3 filtré par le DWT : blocs tracés, dont les trous de latence sont comblés
         self.heal_ranges: list[tuple[int, int]] | None = None
@@ -87,7 +89,7 @@ class EtmTrace:
             from .etm4 import Etm4Decoder
             from .flow4 import Etm4Flow
             return (Etm4Decoder(max_spec=self.max_spec, commit_opt1=self.commit_opt1),
-                    Etm4Flow(self.image, max_spec=self.max_spec))
+                    Etm4Flow(self.image, max_spec=self.max_spec, branch_future=self.branch_future))
         flow = FlowDecoder(self.image, self.cycle_accurate)
         flow.heal_ranges = getattr(self, "heal_ranges", None)
         return Etm3Decoder(cycle_accurate=self.cycle_accurate), flow
@@ -99,14 +101,16 @@ class EtmTrace:
             if self.version == 3:
                 self.flow.heal_ranges = self.heal_ranges
 
-    def set_max_spec(self, max_spec: int, commit_opt1: bool | None = None) -> None:
-        """ETMv4 : profondeur de spéculation de la cible (TRCIDR8) et mode de commit
-        (TRCIDR0.COMMOPT) ; décodeurs refaits s'ils changent (avant toute trace : ce qui
-        serait en cours de décodage est abandonné)."""
+    def set_max_spec(self, max_spec: int, commit_opt1: bool | None = None,
+                     branch_future: bool | None = None) -> None:
+        """ETMv4 : profondeur de spéculation de la cible (TRCIDR8), mode de commit
+        (TRCIDR0.COMMOPT) et branch future (TRCIDR0.BF) ; décodeurs refaits s'ils changent
+        (avant toute trace : ce qui serait en cours de décodage est abandonné)."""
         with self._lock:
             opt = self.commit_opt1 if commit_opt1 is None else commit_opt1
-            if max_spec != self.max_spec or opt != self.commit_opt1:
-                self.max_spec, self.commit_opt1 = max_spec, opt
+            bf = self.branch_future if branch_future is None else branch_future
+            if max_spec != self.max_spec or opt != self.commit_opt1 or bf != self.branch_future:
+                self.max_spec, self.commit_opt1, self.branch_future = max_spec, opt, bf
                 self.packets, self.flow = self._decoders()
 
     def stream_timing_on(self, symbols=None) -> None:

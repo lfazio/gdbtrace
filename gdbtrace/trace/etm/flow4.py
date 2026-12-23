@@ -30,15 +30,26 @@ précédent ; il suit les éléments P0 qu'il couvre (et peut porter un Commit, 
 événements : l'analyse temporelle ramène à cette mesure les cycles estimés du segment.
 L'horodatage (paquet Timestamp) devient une marque `TimeMark` ; ses cycles éventuels, une
 `CycleMark`.
+
+Branch future (ARMv8.1-M, ETMv4.5, si TRCIDR0.BF le dit : `branch_future`) : d'après la
+spécification (IHI0064H, « Analyzing Atom elements with branch future support implemented »),
+un BF* est un point de passage : E s'il a armé une branche implicite (D_BRANCH_INFO, gardé dans
+`bf_info`), N sinon ; il continue toujours en séquence. Tant qu'elle est armée, la branche
+implicite remplace l'instruction du point de branchement : un point de passage de plus (E : vers
+sa cible, ou l'adresse tracée après BFX / BFLX ; N : BFCSEL dont la condition échoue, l'adresse
+qui suit l'instruction remplacée). Elle se désarme à son arrivée, par un Branch Future Flush, et
+par ce qui en tient lieu sans paquet : branchement pris, exception, retour d'exception, Trace On,
+resynchronisation. Sans TRCIDR0.BF (Cortex-M55 de la STM32N6), un BF* est une instruction
+ordinaire et le cœur exécute l'instruction du point de branchement.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 from .cycles import EXC_ENTRY, EXC_EXIT, TAIL_CHAIN, cycles_of
-from .etm4 import (Address, ASync, Atoms, Cancel, Commit, Context, CycleCount, Discard,
-                   Etm4Decoder, Etm4Packet, ExceptionPacket, ExceptionReturn, Mispredict, Overflow,
-                   Timestamp, TraceInfo, TraceOn)
+from .etm4 import (Address, ASync, Atoms, BranchFutureFlush, Cancel, Commit, Context, CycleCount,
+                   Discard, Etm4Decoder, Etm4Packet, ExceptionPacket, ExceptionReturn, Mispredict,
+                   Overflow, Timestamp, TraceInfo, TraceOn)
 from .image import DIRECT, INDIRECT, CodeImage
 from .qemu_log import CycleMark, Event, ExcEntry, ExcReturn, Step, TimeMark, TraceGap
 
@@ -62,9 +73,11 @@ class Flow4Stats:
 
 
 class Etm4Flow:
-    def __init__(self, image: CodeImage, max_spec: int = 1):
+    def __init__(self, image: CodeImage, max_spec: int = 1, branch_future: bool = False):
         self.image = image
         self.max_spec = max_spec
+        #: TRCIDR0.BF : les BF* et leurs branches implicites sont des points de passage
+        self.branch_future = branch_future
         self._blocks: dict[int, tuple | None] = {}   # blocs de code par adresse de départ
         # couverture comptée au fil du décodage, par bloc (clé : adresse << 1 | atome E) et,
         # hors blocs, par instruction : un compte par atome au lieu d'un par instruction
@@ -94,6 +107,7 @@ class Etm4Flow:
         self.handler: tuple[int, bool, int] | None = None   # exception validée, handler attendu
         self.exc_depth = 0
         self.last_was_return = False
+        self.bf_info = None                  # branche implicite armée (D_BRANCH_INFO), ou None
 
     # ------------------------------------------------------------------ paquets
     def feed(self, packets: list[Etm4Packet]) -> list[Event]:
@@ -128,6 +142,8 @@ class Etm4Flow:
             elif isinstance(p, TraceOn):
                 self.queue.append(["on"])
                 self.overflowed = False
+            elif isinstance(p, BranchFutureFlush):
+                self.queue.append(["bff"])         # dans l'ordre des atomes ; retiré par Cancel
             elif isinstance(p, Commit):
                 commit = p.count
             elif isinstance(p, Cancel):
@@ -210,6 +226,8 @@ class Etm4Flow:
                 out.append(CycleMark(e[1]))
             elif kind == "ts":
                 out.append(TimeMark(e[1]))
+            elif kind == "bff":
+                self.bf_info = None
             elif kind == "on":
                 # trace réactivée (filtre ViewInst) après un premier tronçon : un trou
                 if self.stats.instructions:
@@ -217,11 +235,13 @@ class Etm4Flow:
                     self.stats.gaps += 1
                 self.addr = None
                 self.exc_depth, self.last_was_return = 0, False
+                self.bf_info = None
             elif kind == "exc":
                 self._exception(e[1], out)
                 n -= 1
                 self.depth -= 1
             elif kind == "eret":
+                self.bf_info = None
                 c = EXC_EXIT
                 self.stats.cycles += c
                 out.append(ExcReturn(cycles=c))
@@ -321,7 +341,7 @@ class Etm4Flow:
         e: dict[int, int] = {}
         n: dict[int, int] = {}
         for key, k in self._hits.items():
-            steps, _cyc, e_atom, n_atom = self._blocks[key >> 1]
+            steps, _cyc, e_atom, n_atom, _wp = self._blocks[key >> 1]
             for st in steps:
                 e[st.addr] = e.get(st.addr, 0) + k
             d, wp = (e, e_atom[0]) if key & 1 else (n, n_atom[0])
@@ -347,13 +367,14 @@ class Etm4Flow:
             ins = self.image.instr(a)
             if ins is None:
                 break
-            if ins.waypoint:
+            if ins.waypoint or (self.branch_future and ins.bf is not None):
                 seq = a + ins.size
                 e_next = ins.target if ins.kind == DIRECT else (None if ins.kind == INDIRECT else seq)
                 taken = ins.kind in (DIRECT, INDIRECT)
                 blk = (tuple(steps), sum(st.cycles for st in steps),
                        (Step(a, cycles=cycles_of(ins, True, taken), executed=True), e_next, ins.ret),
-                       (Step(a, cycles=cycles_of(ins, False, False), executed=False), seq, False))
+                       (Step(a, cycles=cycles_of(ins, False, False), executed=False), seq, False),
+                       ins)
                 break
             steps.append(Step(a, cycles=cycles_of(ins)))
             a += ins.size
@@ -364,12 +385,20 @@ class Etm4Flow:
         if self.need_ctx or self.addr is None:
             self.stats.lost_atoms += 1
             return
+        if self.bf_info is not None and self._implicit_branch(atom, out):
+            return
         blk = self._block(self.addr)
         if blk is None:
             self.stats.unknown_code += 1
             self.addr = None
             return
-        steps, cyc, e_atom, n_atom = blk
+        steps, cyc, e_atom, n_atom, wp = blk
+        if self.branch_future:
+            if wp.bf is not None:
+                if atom == "E":                      # branche implicite armée
+                    self.bf_info = wp.bf
+            elif atom == "E" and wp.kind != "normal":
+                self.bf_info = None                  # branchement pris : LO_BRANCH_INFO perdu
         key = self.addr << 1 | (atom == "E")
         self._hits[key] = self._hits.get(key, 0) + 1
         step, nxt, ret = e_atom if atom == "E" else n_atom
@@ -381,6 +410,40 @@ class Etm4Flow:
             self.stats.not_executed += 1
         self.last_was_return = ret
         self.addr = nxt                             # None : adresse dans un prochain paquet
+
+    def _implicit_branch(self, atom: str, out: list[Event]) -> bool:
+        """Branche implicite armée : si son point de branchement vient avant le prochain point
+        de passage du code, l'atome est le sien (rend vrai). Parcours sans cache (rare)."""
+        info = self.bf_info
+        steps: list[Step] = []
+        a = self.addr
+        while a != info.end:
+            ins = self.image.instr(a)
+            if ins is None or len(steps) >= MAX_RUN:
+                return False
+            if ins.waypoint or ins.bf is not None:
+                return False                         # l'atome est celui de ce point de passage
+            steps.append(Step(a, cycles=cycles_of(ins)))
+            a += ins.size
+        self.bf_info = None
+        replaced = self.image.instr(a)
+        taken = atom == "E"
+        c = cycles_of(replaced, taken, taken) if replaced is not None else (2 if taken else 1)
+        out += steps
+        out.append(Step(a, cycles=c, executed=taken))
+        w = self._walked
+        for st in steps:
+            w[st.addr] = w.get(st.addr, 0) + 1
+        self.stats.instructions += len(steps) + 1
+        self.stats.cycles += sum(st.cycles for st in steps) + c
+        if not taken:
+            self.stats.not_executed += 1
+            self.addr = a + (2 if info.t16ind else 4)
+        else:
+            self.addr = info.jump                    # None (BFX, BFLX) : l'adresse tracée suit
+        self.last_was_return = taken and info.jump is None and not info.link and \
+            replaced is not None and replaced.ret
+        return True
 
     def _exception(self, pkt: ExceptionPacket, out: list[Event]) -> None:
         nxt = self.queue[0]
@@ -404,6 +467,7 @@ class Etm4Flow:
             self.addr = ret
             return
         tail = self.exc_depth > 0 and self.last_was_return
+        self.bf_info = None                         # exception : LO_BRANCH_INFO perdu
         self.handler = (number, tail, TAIL_CHAIN if tail else EXC_ENTRY)
         if not tail:
             self.exc_depth += 1
@@ -412,9 +476,10 @@ class Etm4Flow:
 
 
 def decode(data: bytes, image: CodeImage, max_spec: int = 1, flush: bool = True,
-           commit_opt1: bool = False) -> tuple[list[Event], Etm4Decoder, Etm4Flow]:
+           commit_opt1: bool = False, branch_future: bool = False
+           ) -> tuple[list[Event], Etm4Decoder, Etm4Flow]:
     pk = Etm4Decoder(max_spec=max_spec, commit_opt1=commit_opt1)
-    fl = Etm4Flow(image, max_spec)
+    fl = Etm4Flow(image, max_spec, branch_future)
     events = fl.feed(pk.feed(data))
     if flush:
         events += fl.flush()

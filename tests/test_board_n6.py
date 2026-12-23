@@ -50,6 +50,44 @@ def loop_counts(app) -> dict:
     return {"lob_count": counts, "le": f"{le.addr:#x} → {le.target:#x}"}
 
 
+def branch_future_paths(app) -> dict:
+    """Chemins de `lob_branch_future` d'après la trace décodée : BF, BFCSEL (pris aux ticks
+    pairs), BFX, BFL, chacun avant le branchement de repli de son point de branchement. Le M55
+    de la N6 n'a pas TRCIDR0.BF : les BF* sont des instructions ordinaires, le cœur exécute les
+    replis. Chaque appel suit l'un de deux chemins, alternés d'un tick à l'autre ; les deux
+    « add #64 » n'apparaissent jamais ; le résultat en mémoire suit la parité du tick."""
+    from gdbtrace.trace.etm.flow import Step
+    from gdbtrace.trace.etm.qemu_log import TraceGap
+    etm, sym, s = app.trace.etm, app.symbols, app.session
+    f = sym.function("lob_branch_future")
+    code = [i for a in range(f.start, f.end, 2) if (i := etm.image.instr(a)) is not None]
+    never = {i.addr for i in code if i.text.endswith("#0x40")}
+    pop = next(i.addr for i in code if i.op == "pop")
+    beq = next(i for i in code if i.cond and i.size == 2)          # repli de BFCSEL
+    odd_only = beq.addr + beq.size                                 # add #4 : ticks impairs
+    paths, cur, seen = [], None, []
+    for e in etm.last(len(etm.history)):
+        if isinstance(e, TraceGap):
+            cur = None
+            paths.append(None)
+            continue
+        if not isinstance(e, Step) or not f.start <= e.addr < f.end:
+            continue
+        if e.addr in never:
+            seen.append(e.addr)
+        if e.addr == f.start:
+            cur = []
+        if cur is not None:
+            cur.append((e.addr, e.executed))
+            if e.addr == pop:
+                paths.append(tuple(cur))
+                cur = None
+    kinds = sorted({p for p in paths if p})
+    return {"bf_paths": [None if p is None else int(any(a == odd_only for a, _ in p)) for p in paths],
+            "bf_kinds": len(kinds), "bf_never": seen, "bf_trace_unit": etm.branch_future,
+            "bf_result": [int(s.evaluate("lob_bf_tick")), int(s.evaluate("lob_bf_result"))]}
+
+
 @pytest.fixture(scope="module")
 def run(request, tmp_path_factory):
     serial = board_serial(request, boards.NUCLEO_N6)
@@ -65,7 +103,8 @@ def run(request, tmp_path_factory):
             "--layout", str(tmp_path_factory.mktemp("layout") / "layout.json")]
     return boards.run_gui(argv, "n6", ready=lambda app: app.trace.tmc is not None,
                           cleanup=cleanup,
-                          extra=lambda app: {**loop_counts(app), "chrono": boards.chrono_passes(app),
+                          extra=lambda app: {**loop_counts(app), **branch_future_paths(app),
+                                             "chrono": boards.chrono_passes(app),
                                              "rtt": boards.rtt_live(app),
                                              "compteurs": boards.counters_passes(app),
                                              "systeme": boards.system_passes(app),
@@ -215,6 +254,22 @@ def test_low_overhead_loops_decoded(run):
     counts = run["extra"]["lob_count"]
     assert len(counts) >= 2, run["extra"]
     assert all((b - a) % 64 == 1 for a, b in zip(counts, counts[1:])), counts
+
+
+def test_branch_future_decoded(run):
+    """BF, BFCSEL, BFX, BFL sur une vraie trace du M55 (TRCIDR0.BF = 0 : instructions
+    ordinaires, replis exécutés) : deux chemins, alternés d'un tick à l'autre, jamais les
+    instructions sautées ; le firmware rend 59 aux ticks pairs, 63 aux impairs."""
+    x = run["extra"]
+    assert x["bf_trace_unit"] is False, x
+    assert not x["bf_never"], x
+    tick, result = x["bf_result"]
+    assert result == (59 if tick % 2 == 0 else 63), x["bf_result"]
+    paths = x["bf_paths"]
+    done = [p for p in paths if p is not None]
+    assert len(done) >= 2 and x["bf_kinds"] == 2, x
+    pairs = [(a, b) for a, b in zip(paths, paths[1:]) if a is not None and b is not None]
+    assert pairs and all(a != b for a, b in pairs), paths
 
 
 def test_timing(run):
