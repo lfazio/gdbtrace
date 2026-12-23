@@ -121,7 +121,26 @@ class ItmView(View):
         ports = parse_ports(self.text_ports_var.get())
         self.app.trace.set_text_ports(ports if ports is not None else set(range(32)))
 
+    def _probe_swo(self) -> str | None:
+        """SWO servi par la sonde elle-même (ST-LINK_gdbserver, `-z` : port choisi au lancement) :
+        son adresse, à la place de celle du champ (3443 : celle d'OpenOCD) ; "" s'il n'en sert
+        pas (dit) ; None : autre serveur."""
+        from ..core.target import StLinkTarget
+        target = getattr(self.session, "target", None) if self.session is not None else None
+        if not isinstance(target, StLinkTarget):
+            return None
+        if not target.swo_port:
+            self.app.report_error("ST-LINK_gdbserver lancé sans SWO : relancer avec --swo-config "
+                                  "(ou --var-trace) pour qu'il serve la broche SWO")
+            return ""
+        return f"127.0.0.1:{target.swo_port}"
+
     def _connect(self) -> None:
+        addr = self._probe_swo()
+        if addr == "":
+            return
+        if addr:
+            self.addr_var.set(addr)
         host, _, port = self.addr_var.get().rpartition(":")
         self._apply_text_ports()
         # ETM par SWO configuré : le flux est formaté (ETM ID 2, ITM ID 1)

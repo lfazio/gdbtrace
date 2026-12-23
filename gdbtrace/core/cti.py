@@ -3,21 +3,54 @@
 
 Sans CTI, gdb arrête les autres cœurs quand l'un s'arrête, mais par logiciel : ils exécutent
 encore des milliers d'instructions. Avec les CTI, l'arrêt d'un cœur (entrée « halted » de son
-CTI) passe sur le canal 0 de la matrice et devient une demande d'arrêt (EDBGRQ) pour les
-autres : ils s'arrêtent à quelques cycles près.
+CTI) passe par la matrice et devient une demande d'arrêt (EDBGRQ) pour les autres : ils
+s'arrêtent à quelques cycles près.
 
-Programmation de chaque CTI trouvé dans les tables ROM (trace/coresight.py) :
-CTILAR déverrouillé, CTIINEN[0] = canal 0 (déclencheur d'entrée 0 : cœur arrêté),
-CTIOUTEN[0] = canal 0 (déclencheur de sortie 0 : demande d'arrêt), CTIGATE = canal 0 vers la
-matrice, CTICONTROL.GLBEN. La demande d'arrêt reste levée tant qu'elle n'est pas acquittée :
-avant chaque reprise, CTIINTACK bit 0 (resume hook), sinon le cœur s'arrêterait aussitôt.
-Déclencheurs 0 / 0 : ceux des Cortex-M7, M33 et M55 (manuels de référence ARM).
+Un canal par cœur (4 au plus, ceux de la matrice) : le cœur k envoie son arrêt sur le canal k
+(CTIINEN[0], déclencheur d'entrée 0 : cœur arrêté) et reçoit ceux des autres canaux
+(CTIOUTEN[0], déclencheur de sortie 0 : demande d'arrêt) ; CTIGATE laisse passer tous les
+canaux vers la matrice, CTICONTROL.GLBEN. Déclencheurs 0 / 0 : ceux des Cortex-M7, M33 et M55
+(manuels de référence ARM). Un canal commun renverrait au cœur sa propre demande d'arrêt : gdb
+reprend ou fait des pas sans passer par les resume hooks (enjamber un breakpoint : un pas, puis
+la reprise), le cœur s'arrêterait aussitôt.
 
-Prêt pour une puce à deux cœurs (STM32H7 : Cortex-M7 et Cortex-M4), pas encore passé sur
-carte. QEMU n'a ni table ROM ni CTI : `cti_sync` le dit.
+La demande d'arrêt reçue reste levée tant qu'elle n'est pas acquittée (CTIINTACK bit 0, mesuré
+sur la RP2350 : le déclencheur d'entrée est une impulsion, la sortie est mémorisée) : avant
+chaque reprise (resume hook), sinon le cœur s'arrêterait aussitôt. Go de tous les cœurs : ils
+sont relancés l'un après l'autre. Un cœur déjà reparti qui s'arrête avant qu'un autre soit
+relancé (un breakpoint atteint en moins d'une milliseconde) lève chez l'autre une demande que
+sa reprise ne doit pas effacer : toutes les demandes sont donc acquittées d'abord
+(`acknowledge_all`), et ce cœur-là s'arrête dès sa reprise, comme il l'aurait fait en marche.
+Le serveur ne doit pas acquitter lui-même (pas d'événement `resume-start` qui écrive
+CTIINTACK dans le `.cfg` d'OpenOCD).
+
+Go de tous les cœurs depuis un breakpoint : gdb l'enjamberait par un pas, après l'acquittement,
+et ce pas arrêterait les cœurs encore à relancer. Le pas est donc fait d'abord, par le serveur
+(`step_off_breakpoints` : sa demande acquittée, sinon le pas ne s'exécute pas ; `monitor step`
+d'OpenOCD, registres de gdb relus), puis les demandes acquittées (celles que ces pas ont levées
+chez les autres), puis les cœurs relancés : gdb n'a plus rien à enjamber.
+
+Arrêts que gdb ne montre pas : pour enjamber un breakpoint (Go d'un seul cœur), évaluer une condition fausse,
+finir un Step, gdb arrête le cœur un instant et le relance. Le CTI transmet cet arrêt aux
+autres, et personne ne les relancerait. Un arrêt non demandé pendant un Go, sorti du CTI
+(CTITRIGOUTSTATUS), est donc d'abord interne (`Session.set_stop_interceptor`) : si un autre
+cœur du groupe est arrêté pour de bon dans les `SETTLE` secondes (sa session le dit), l'arrêt
+est livré ; sinon la demande est acquittée et le cœur relancé (`resume_internal`). Il a perdu ce
+temps-là, et le dit la console.
+
+Les CTI sont dans le domaine de débogage : un reset système ne les remet pas à zéro (RP2350).
+Laissés armés, la demande d'arrêt qu'aucune session n'acquitte arrête un cœur dès sa reprise
+(et coupe les appels de la ROM faits par OpenOCD sur ce cœur). Ils sont donc désarmés à la
+déconnexion (`Session.add_disconnect_hook`), et ceux qu'une session précédente aurait laissés
+armés le sont à la connexion (`disarm_stale`).
+
+Validé sur la RP2350 (deux Cortex-M33, un CTI par cœur relié par la matrice) : l'arrêt de
+l'un arrête l'autre, dans les deux sens, breakpoint compris (tests/test_board_rp2350.py). QEMU n'a ni table ROM ni CTI : `cti_sync` le dit.
 """
 from __future__ import annotations
 
+import threading
+import time
 from dataclasses import dataclass, field
 
 CTICONTROL = 0x000
@@ -25,10 +58,13 @@ CTIINTACK = 0x010
 CTIINEN0 = 0x020
 CTIOUTEN0 = 0x0A0
 CTITRIGINSTATUS = 0x130
+CTITRIGOUTSTATUS = 0x134
 CTIGATE = 0x140
 CTILAR = 0xFB0
 UNLOCK = 0xC5ACCE55
 CHANNEL = 1 << 0                     # canal 0 de la matrice
+CHANNELS = 4                         # canaux de la matrice (CTM)
+SETTLE = 0.3                         # s : un autre cœur arrêté pour de bon ? (sondes à 100 ms)
 
 
 @dataclass
@@ -42,17 +78,20 @@ class CtiSync:
         if not done:
             return "arrêt synchrone : aucun CTI trouvé" + (f" ({'; '.join(self.notes)})" if self.notes else "")
         parts = [f"{name} : " + ", ".join(f"{a:#010x}" for a in addrs) for name, addrs in done.items()]
-        text = "arrêt synchrone par CTI (canal 0) — " + " ; ".join(parts)
+        text = "arrêt synchrone par CTI (un canal par cœur) — " + " ; ".join(parts)
         return text + (f" ({'; '.join(self.notes)})" if self.notes else "")
 
 
-def program(write_u32, base: int, enable: bool = True) -> None:
-    """Programme un CTI : arrêt du cœur → canal 0 → demande d'arrêt ; `enable` False : coupé."""
+def program(write_u32, base: int, enable: bool = True, index: int = 0, count: int = 1) -> None:
+    """Programme le CTI du cœur `index` sur `count` : son arrêt → canal `index` ; les autres
+    canaux → sa demande d'arrêt ; `enable` False : coupé."""
+    own = CHANNEL << index
+    group = (1 << count) - 1
     write_u32(base + CTILAR, UNLOCK)
     write_u32(base + CTICONTROL, 0)
-    write_u32(base + CTIINEN0, CHANNEL if enable else 0)
-    write_u32(base + CTIOUTEN0, CHANNEL if enable else 0)
-    write_u32(base + CTIGATE, CHANNEL if enable else 0)
+    write_u32(base + CTIINEN0, own if enable else 0)
+    write_u32(base + CTIOUTEN0, group & ~own if enable else 0)
+    write_u32(base + CTIGATE, group if enable else 0)
     write_u32(base + CTIINTACK, 1)
     if enable:
         write_u32(base + CTICONTROL, 1)
@@ -69,6 +108,7 @@ def setup(cores, enable: bool = True) -> CtiSync:
     from ..trace.coresight import walk
     out = CtiSync()
     seen = set()
+    found = []                               # (nom, session, adresses)
     for name, session in cores:
         if id(session) in seen:              # cœurs d'une même session : mêmes tables ROM
             continue
@@ -83,12 +123,146 @@ def setup(cores, enable: bool = True) -> CtiSync:
             out.notes.append(f"{name} : pas de table ROM (QEMU n'a ni table ROM ni CTI)")
         elif not addrs:
             out.notes.append(f"{name} : pas de CTI dans les tables ROM")
+        found.append((name, session, addrs))
+    count = sum(len(a) for _n, _s, a in found)
+    if count > CHANNELS:
+        out.notes.append(f"{count} CTI : un canal par cœur, {CHANNELS} au plus ; "
+                         f"les suivants ne sont pas programmés")
+    index = 0
+    for name, session, addrs in found:
+        kept = []
         for a in addrs:
-            program(session.write_u32, a, enable)
+            if index < CHANNELS:
+                program(session.write_u32, a, enable, index, min(count, CHANNELS))
+                kept.append(a)
+            index += 1
+        addrs = kept
         out.ctis[name] = addrs
         hooks = getattr(session, "_cti_hooks", None)
         if hooks is None:
             hooks = session._cti_hooks = []
-            session.add_resume_hook(lambda s=session: [acknowledge(s.write_u32, b) for b in s._cti_hooks])
+            session._cti_acked = False
+            session.add_resume_hook(lambda s=session: _on_resume(s))
+            session.add_disconnect_hook(lambda s=session: _disarm(s))
+            if hasattr(session, "set_stop_interceptor"):
+                prev = getattr(session, "_intercept", None)
+                session.set_stop_interceptor(
+                    lambda r, s=session, prev=prev: bool(prev is not None and prev(r))
+                    or _intercept(s))
         hooks[:] = addrs if enable else []
+    group = [s for _n, s in cores]
+    for _n, s in cores:
+        s._cti_group = group
     return out
+
+
+def _intercept(session) -> bool:
+    """Thread lecteur : arrêt non demandé pendant un Go ; jugé dans un fil."""
+    if not getattr(session, "_cti_hooks", None):
+        return False
+    threading.Thread(target=_judge, args=(session,), name="cti-sync", daemon=True).start()
+    return True
+
+
+def _judge(session) -> None:
+    """Arrêt par la demande du CTI : livré si un autre cœur s'est arrêté pour de bon, sinon
+    acquitté et relancé (l'arrêt interne d'un autre cœur, que gdb a déjà relancé)."""
+    try:
+        by_cti = any(session.read_u32(b + CTITRIGOUTSTATUS) & 1 for b in session._cti_hooks)
+    except Exception:  # noqa: BLE001 - illisible : arrêt ordinaire
+        by_cti = False
+    if not by_cti:
+        session.deliver_stop()
+        return
+    others = [o for o in getattr(session, "_cti_group", ()) if o is not session]
+    end = time.monotonic() + SETTLE
+    while not any(o.state == "stopped" for o in others):
+        if time.monotonic() >= end:
+            try:
+                for b in session._cti_hooks:
+                    acknowledge(session.write_u32, b)
+                if hasattr(session, "say"):
+                    session.say("arrêt croisé interne (un autre cœur, arrêté un instant par gdb) : "
+                                "cœur relancé")
+                session.resume_internal()
+            except Exception:  # noqa: BLE001 - relance impossible : l'arrêt est montré
+                session.deliver_stop()
+            return
+        time.sleep(0.01)
+    session.deliver_stop()
+
+
+def _on_resume(session) -> None:
+    """Resume hook : la demande d'arrêt acquittée, sauf si `acknowledge_all` vient de le faire
+    (reprise de tous les cœurs)."""
+    if session._cti_acked:
+        session._cti_acked = False
+        return
+    for b in session._cti_hooks:
+        acknowledge(session.write_u32, b)
+
+
+def acknowledge_all(sessions) -> None:
+    """Avant de relancer plusieurs cœurs l'un après l'autre (Go de tous) : toutes les demandes
+    d'arrêt acquittées d'abord. Acquittées à la reprise de chacun, celle d'un cœur relancé plus
+    tard effacerait l'arrêt d'un cœur déjà reparti qui s'est arrêté entre-temps (un breakpoint
+    atteint en moins d'une milliseconde, mesuré sur la RP2350) : il repartirait seul. Restée
+    levée, le cœur s'arrête dès sa reprise, comme il l'aurait fait en marche."""
+    for s in sessions:
+        bases = getattr(s, "_cti_hooks", None)
+        if not bases or s.state != "stopped":
+            continue
+        for b in bases:
+            acknowledge(s.write_u32, b)
+        s._cti_acked = True
+
+
+def step_off_breakpoints(sessions) -> None:
+    """Avant un Go de tous les cœurs (puis `acknowledge_all`) : un cœur arrêté sur un de ses
+    breakpoints fait son pas par le serveur, pas par gdb (OpenOCD seulement)."""
+    from .target import OpenOcdTarget
+    for s in sessions:
+        if (not getattr(s, "_cti_hooks", None) or s.state != "stopped"
+                or not isinstance(getattr(s, "target", None), OpenOcdTarget)):
+            continue
+        try:
+            pc = s.register("pc")
+            here = any(b.enabled and b.addr and b.addr.startswith("0x") and int(b.addr, 16) == pc
+                       for b in s.breakpoints() if b.expr is None)
+            if here:                # sa demande d'arrêt levée, le pas ne ferait rien
+                for b in s._cti_hooks:
+                    acknowledge(s.write_u32, b)
+                s.monitor("step")
+                s.cli("flushregs")
+        except Exception:  # noqa: BLE001 - gdb l'enjambera lui-même
+            pass
+
+
+def _disarm(session) -> None:
+    for base in list(getattr(session, "_cti_hooks", [])):
+        program(session.write_u32, base, False)
+    session._cti_hooks[:] = []
+
+
+def armed(read_u32, base: int) -> bool:
+    """Le CTI demande-t-il l'arrêt du cœur (GLBEN et une sortie vers EDBGRQ) ?"""
+    return bool(read_u32(base + CTICONTROL) & 1 and read_u32(base + CTIOUTEN0) & (1 << CHANNELS) - 1)
+
+
+def disarm_stale(session, components) -> list[str]:
+    """À la connexion : CTI du cœur (tables ROM) laissés armés par une session précédente,
+    désarmés ; journal."""
+    log = []
+    if getattr(session, "_cti_hooks", None):
+        return log                          # les nôtres
+    for c in components:
+        if c.kind != "CTI":
+            continue
+        try:
+            if armed(session.read_u32, c.addr):
+                program(session.write_u32, c.addr, False)
+                log.append(f"CTI {c.addr:#010x} laissé armé par une session précédente (arrêt "
+                           "croisé) : désarmé")
+        except Exception:  # noqa: BLE001 - CTI illisible : rien à faire
+            continue
+    return log

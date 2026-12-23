@@ -542,3 +542,20 @@ def test_etr_streaming_follows_the_write_pointer_and_detects_overruns():
     data, gap = cap.poll(t.read)
     assert not gap and len(data) > 400                       # reprise au pointeur d'écriture
     assert "lu en marche" in cap.describe() and "rattrapées" in cap.describe()
+
+
+def test_itm_view_connects_to_the_stlink_swo_port():
+    """Vue ITM, Connecter : le SWO de ST-LINK_gdbserver est sur le port `-z` choisi au lancement,
+    pas sur 3443 (OpenOCD) ; lancé sans SWO, c'est dit et rien n'est tenté."""
+    from gdbtrace.core.target import StLinkTarget
+    from gdbtrace.views.itm import ItmView
+    errors = []
+    target = object.__new__(StLinkTarget)
+    target.swo_port = 45123
+    view = types.SimpleNamespace(session=types.SimpleNamespace(target=target),
+                           app=types.SimpleNamespace(report_error=errors.append))
+    assert ItmView._probe_swo(view) == "127.0.0.1:45123" and not errors
+    target.swo_port = None
+    assert ItmView._probe_swo(view) == "" and "sans SWO" in errors[0]
+    view.session.target = types.SimpleNamespace(swo_port=1)           # autre serveur : le champ
+    assert ItmView._probe_swo(view) is None

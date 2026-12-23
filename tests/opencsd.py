@@ -71,6 +71,15 @@ ETM_M7_IDR = {"TRCIDR0(0x078)": 0x080006E1, "TRCIDR1(0x079)": 0x4100F400,
               "TRCAUTHSTATUS(0x3EE)": 0x000000C0}
 
 
+#: registres d'identification de l'ETM-M33 d'une RP2350 (lus sur une RP2350-Zero) : ETMv4.2,
+#: sans spéculation (TRCIDR8 0), COMMOPT 1 (TRCIDR0)
+ETM_M33_IDR = {"TRCIDR0(0x078)": 0x280006E1, "TRCIDR1(0x079)": 0x4100F422,
+               "TRCIDR2(0x07A)": 0x00000004, "TRCIDR8(0x060)": 0,
+               "TRCIDR9(0x061)": 0, "TRCIDR10(0x062)": 0, "TRCIDR11(0x063)": 0,
+               "TRCIDR12(0x064)": 0x00000001, "TRCIDR13(0x065)": 0,
+               "TRCAUTHSTATUS(0x3EE)": 0x000000CC}
+
+
 def make_snapshot_etm4(directory: str, image, framed_trace: bytes, trace_id: int = 2,
                        configr: int = 0x1, idr: dict | None = None) -> None:
     """Snapshot d'un ETM-M7 (ETMv4). OpenCSD ne connaît pas le Cortex-M7 : on déclare un

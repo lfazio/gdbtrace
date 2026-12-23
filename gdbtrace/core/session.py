@@ -204,6 +204,7 @@ class Session:
         self.task_focus = None
         #: hooks d'écriture (avant chaque écriture mémoire du débogueur : cohérence des caches)
         self._write_hooks: list[Callable[[int, int], None]] = []
+        self._disconnect_hooks: list[Callable[[], None]] = []
         #: plages écrites par gdb lui-même (`=memory-changed` : set var, Watch…) depuis la
         #: dernière reprise
         self.changed_ranges: list[tuple[int, int]] = []
@@ -353,6 +354,30 @@ class Session:
     def restore_context(self) -> None:
         for fn in list(self._context_restorers):
             fn()
+
+    def add_disconnect_hook(self, fn: Callable[[], None]) -> None:
+        """fn() est appelée à la déconnexion, cible arrêtée (arrêtée pour elle si elle tournait,
+        puis relancée si la déconnexion la laisse tourner) : défaire ce qui survivrait à la
+        session dans la puce (CTI armés, que même un reset système garde)."""
+        self._disconnect_hooks.append(fn)
+
+    def _run_disconnect_hooks(self, halt: bool) -> None:
+        if not self._disconnect_hooks or self.state not in ("stopped", "running"):
+            return
+        resume = self.state == "running" and not halt
+        try:
+            if self.state == "running":
+                self.halt()
+            for fn in list(self._disconnect_hooks):
+                try:
+                    fn()
+                except Exception:  # noqa: BLE001 - on ferme quand même
+                    pass
+            if resume:
+                self.gdb.command("-exec-continue", timeout=10)
+                self.state = "running"
+        except (GdbError, TimeoutError):   # cible ou gdb qui ne répond plus : on ferme quand même
+            pass
 
     def add_write_hook(self, fn: Callable[[int, int], None]) -> None:
         """fn(adresse, taille) est appelée avant chaque écriture mémoire du débogueur
@@ -604,6 +629,7 @@ class Session:
         """Ferme gdb et le serveur. `halt=False` : la cible continue de tourner (une sonde
         n'arrête pas le cœur quand on la quitte)."""
         try:
+            self._run_disconnect_hooks(halt)
             if self.state == "running" and halt:
                 try:
                     self.halt()

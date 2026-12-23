@@ -230,6 +230,8 @@ class ConfigEditor(theme.Toplevel):
             row=0, column=2, padx=(4, 0), sticky="n")
         fr.columnconfigure(1, weight=1)
         self._row(fr, 1, "Tâches RTOS vues comme threads gdb (--rtos)", "serveur", "rtos", "bool")
+        self._row(fr, 2, "Exécutable d'OpenOCD (vide : openocd du PATH)", "serveur", "openocd-bin",
+                  browse="exe")
         fr = self.server_frames["stlink"] = ttk.LabelFrame(holder, text="ST-LINK_gdbserver", padding=6)
         self._row(fr, 0, "Numéro de série de la sonde (vide : la seule branchée)", "serveur", "stlink")
         self._row(fr, 1, "Port d'accès du cœur (STM32N6 : 1)", "serveur", "stlink-ap")
@@ -379,7 +381,7 @@ class ConfigEditor(theme.Toplevel):
             d["cible"] = cible
         kind = self.server_var.get()
         srv: dict = {"type": kind}
-        keys = {"qemu": ["machine"], "openocd": [], "stlink": ["stlink", "stlink-ap", "ram-boot"],
+        keys = {"qemu": ["machine"], "openocd": ["openocd-bin"], "stlink": ["stlink", "stlink-ap", "ram-boot"],
                 "gdb": ["args", "cwd", "pid", "non-stop"], "remote": ["remote", "tcl", "remote-exec"]}[kind]
         for key in keys + ["gdb", "gdb-port", "no-load"]:
             var = self.vars[("serveur", key)]

@@ -82,11 +82,12 @@ class TraceSession:
         if sink in self.sinks:
             self.sinks.remove(sink)
 
-    def discontinuity(self) -> None:
+    def discontinuity(self, notify: bool = True) -> None:
         """Des octets ont été perdus entre la capture et le décodage : un morceau de taille
         quelconque manque. Le déformateur TPIU attend la synchronisation suivante (sinon chaque
         trame serait décalée pour toute la session), le décodeur ITM oublie le paquet entamé,
-        et `on_gap()` prévient la trace d'instructions (l'ETM se resynchronise aussi)."""
+        et `on_gap()` prévient la trace d'instructions (l'ETM se resynchronise aussi) ;
+        `notify` False : elle le sait déjà (FIFO de capture, rpfifo.py)."""
         with self._lock:
             self.gaps += 1
             if self.deformatter is not None:
@@ -94,7 +95,7 @@ class TraceSession:
                 self.deformatter.buf.clear()
                 self.deformatter.stream = 0
             self.decoder.buf.clear()
-        if self.on_gap is not None:
+        if notify and self.on_gap is not None:
             self.on_gap()
 
     def close(self) -> None:

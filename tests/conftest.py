@@ -285,7 +285,8 @@ def board_serial(request, spec):
         pytest.skip("tests sur cartes désactivés (--boards=skip)")
     serial = boards.find_board(spec)
     if serial is None:
-        msg = f"{spec.name} non branchée (sonde ST-LINK + {spec.openocd_cfg}, ou {spec.env})"
+        probe = "CMSIS-DAP (debugprobe)" if spec.probe == "cmsis-dap" else "ST-LINK"
+        msg = f"{spec.name} non branchée (sonde {probe} + {spec.openocd_cfg}, ou {spec.env})"
         if mode == "require":
             pytest.fail(msg)
         pytest.skip(msg)

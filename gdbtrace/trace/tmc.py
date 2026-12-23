@@ -59,6 +59,8 @@ def buffer_from_symbols(symbols) -> tuple[int, int] | None:
 class EtrCapture:
     """ETR d'une vraie cible, en tampon circulaire de `size` octets à `buffer`."""
 
+    label = "l'ETR"
+
     def __init__(self, session, chip: TraceChip, buffer: int, size: int, trace_id: int = 2,
                  timestamps: bool = False, stream: bool = False):
         if chip.etr is None:

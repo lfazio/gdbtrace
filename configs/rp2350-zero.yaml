@@ -1,0 +1,23 @@
+# Configuration GdbTrace : RP2350-Zero (RP2350, deux Cortex-M33) derrière une sonde CMSIS-DAP
+# (debugprobe sur une autre RP2350-Zero, configs/rp2350-zero.cfg). Démo FreeRTOS sur le cœur 0,
+# boucle core1_step sur le cœur 1 (examples/rp2350), programmée dans la flash. Le cœur 1 a sa
+# propre session (port 3334 d'OpenOCD). ETM du cœur 0 écrit en SRAM par la FIFO de capture de la
+# puce et le DMA (tampon __trace_buffer__ du firmware), lu à chaque arrêt. C'est la session du
+# test sur carte (tests/test_board_rp2350.py). OpenOCD de Raspberry Pi, construit dans
+# .cache/openocd-rp ; plusieurs sondes CMSIS-DAP : CMSIS_DAP_SERIAL=<numéro de série USB>.
+gdbtrace: 1
+nom: RP2350-Zero
+cible:
+  elf: ../examples/rp2350/rp2350.elf
+  svd: ../.cache/pico-sdk/src/rp2350/hardware_regs/RP2350.svd
+  cpu-hz: 150000000
+  programmer: true
+  coeurs: [cpu1=127.0.0.1:3334]
+serveur:
+  type: openocd
+  openocd: [rp2350-zero.cfg]
+  openocd-bin: ../.cache/openocd-rp/bin/openocd
+os: freertos
+trace:
+  etm-config: true
+  etm-port: etr

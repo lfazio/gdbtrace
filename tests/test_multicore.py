@@ -73,9 +73,14 @@ def test_qemu_log_of_one_cpu():
 def test_cti_programming_on_fake_memory():
     from gdbtrace.core import cti
     mem = {}
-    cti.program(lambda a, v: mem.__setitem__(a, v), 0xE0042000)
-    assert mem[0xE0042000 + cti.CTILAR] == cti.UNLOCK and mem[0xE0042000 + cti.CTICONTROL] == 1
-    assert mem[0xE0042000 + cti.CTIINEN0] == mem[0xE0042000 + cti.CTIOUTEN0] == mem[0xE0042000 + cti.CTIGATE] == 1
+    b = 0xE0042000
+    cti.program(lambda a, v: mem.__setitem__(a, v), b, index=1, count=2)
+    assert mem[b + cti.CTILAR] == cti.UNLOCK and mem[b + cti.CTICONTROL] == 1
+    # un canal par cœur : le cœur 1 émet sur le canal 1 et reçoit le canal 0 (pas le sien)
+    assert (mem[b + cti.CTIINEN0], mem[b + cti.CTIOUTEN0], mem[b + cti.CTIGATE]) == (2, 1, 3)
+    assert cti.armed(mem.__getitem__, b)
+    cti.program(lambda a, v: mem.__setitem__(a, v), b, enable=False)
+    assert mem[b + cti.CTICONTROL] == 0 and not cti.armed(mem.__getitem__, b)
 
     class Fake:                                  # QEMU : pas de table ROM
         state = "stopped"
@@ -91,9 +96,12 @@ def test_cti_programming_on_fake_memory():
 
         def add_resume_hook(self, fn):
             self.hooks.append(fn)
+
+        def add_disconnect_hook(self, fn):
+            self.hooks.append(fn)
     f = Fake()
     res = cti.setup([("a", f), ("b", f)])
-    assert res.ctis == {"a": []} and "pas de table ROM" in res.summary() and len(f.hooks) == 1
+    assert res.ctis == {"a": []} and "pas de table ROM" in res.summary() and len(f.hooks) == 2
 
 
 @pytest.fixture(scope="module")

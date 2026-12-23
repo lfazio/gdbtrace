@@ -34,6 +34,16 @@ class CoreError(ValueError):
     pass
 
 
+def _stale_ctis(session) -> list[str]:
+    """CTI d'un cœur laissés armés par une session précédente : désarmés (cti.disarm_stale)."""
+    from ..trace.coresight import walk
+    from .cti import disarm_stale
+    try:
+        return disarm_stale(session, walk(session.read_memory))
+    except Exception:  # noqa: BLE001 - pas de table ROM lisible (QEMU) : rien à faire
+        return []
+
+
 @dataclass
 class CoreSpec:
     """Un `--core` : NOM[=SOURCE][,ELF]. SOURCE : numéro de processus du même serveur, ou
@@ -139,6 +149,9 @@ class CoreSet:
                     continue
                 out.cores.append(out._add(session, sp, gdb))
                 log(f"cœur {sp.name} : {out.cores[-1].source}")
+                if out.cores[-1].own_session:
+                    for line in _stale_ctis(out.cores[-1].session):
+                        log(f"cœur {sp.name} : {line}")
         except BaseException:
             out.close()
             raise
@@ -214,7 +227,11 @@ class CoreSet:
         return out
 
     def go_all(self) -> None:
-        for s in self.sessions:
+        from .cti import acknowledge_all, step_off_breakpoints
+        sessions = [s for s in self.sessions if s.state == "stopped"]
+        step_off_breakpoints(sessions)          # arrêt croisé : pas de gdb après l'acquittement
+        acknowledge_all(sessions)               # aucune demande effacée en route
+        for s in sessions:
             if s.state == "stopped":
                 s.go()
 

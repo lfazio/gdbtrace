@@ -59,7 +59,8 @@ def build_target(args, elf: str) -> object:
                             cpu_hz=args.cpu_hz, swo_hz=args.swo_hz)
     if args.openocd is not None:
         return OpenOcdTarget(configs=args.openocd or ["board/st_nucleo_f4.cfg"],
-                             gdb_port=args.gdb_port or 3333, rtos=args.rtos)
+                             gdb_port=args.gdb_port or 3333, rtos=args.rtos,
+                             openocd=args.openocd_bin or "openocd")
     from .core.arch import elf_arch, qemu_for
     try:
         arch = elf_arch(elf)
@@ -363,6 +364,8 @@ class BatchSession:
             trace.detect_core(s)                 # ARMv6-M : ni ITM ni ETM, refusés clairement
             if not s.riscv:                      # RISC-V : ni CoreSight, ni ETM
                 trace.discover(s)                # tables ROM : ETM présent ou non, sa version
+                for line in trace.discover_log:  # CTI laissés armés
+                    log(line)
                 warning = chip_core_warning(self.chip, trace)
                 if warning:
                     log(warning)
@@ -461,6 +464,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="CMSIS-Pack de la puce : fichier .pack, .pdsc, ou son dossier ; avec --device")
     p.add_argument("--rtos", nargs="?", const="auto", metavar="TYPE",
                    help="avec --openocd : support RTOS d'OpenOCD (tâches vues comme threads gdb)")
+    p.add_argument("--openocd-bin", metavar="CHEMIN",
+                   help="avec --openocd : l'exécutable d'OpenOCD (défaut : openocd du PATH ; RP2350 : "
+                        "celui de Raspberry Pi)")
     t = p.add_argument_group("trace SWO/ITM")
     t.add_argument("--swo", metavar="HOST:PORT", help="capture SWO servie en TCP (OpenOCD, Orbuculum, J-Link)")
     t.add_argument("--swo-file", metavar="FICHIER", help="rejouer une capture SWO brute")
@@ -621,6 +627,8 @@ def validate(args) -> list[str]:
             errors.append("--trace-record : un autre fichier que --trace-file")
     if getattr(args, "junit", None) and not args.script:
         errors.append("--junit : avec --script (ses fonctions test_* sont les cas)")
+    if getattr(args, "openocd_bin", None) and args.openocd is None:
+        errors.append("--openocd-bin : avec --openocd")
     if not args.etm_config:              # options de programmation de l'ETM : sinon ignorées
         stray = [opt for opt, on in ((f"--etm-port {args.etm_port}", args.etm_port != "parallel"),
                                      ("--etm-stall", args.etm_stall), ("--stm32", args.stm32),

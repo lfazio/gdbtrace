@@ -1,8 +1,8 @@
 """Cartes de test branchées : détection, session GUI pilotée, relevé du contenu des vues.
 
-Une carte est reconnue à sa sonde ST-LINK (numéro de série lu dans /sys) puis à l'identité de
-sa puce (DBGMCU_IDCODE), lue par OpenOCD sans reset, ou par ST-LINK_gdbserver pour une puce
-qu'OpenOCD ne connaît pas (STM32N6). `GDBTRACE_<CARTE>_SERIAL` impose la sonde. L'option
+Une carte est reconnue à sa sonde (ST-LINK, ou CMSIS-DAP pour la RP2350 : numéro de série lu
+dans /sys) puis à l'identité de sa puce (DBGMCU_IDCODE ; RP2350 : SYSINFO.CHIP_ID), lue par
+OpenOCD sans reset, ou par ST-LINK_gdbserver pour une puce qu'OpenOCD ne connaît pas (STM32N6). `GDBTRACE_<CARTE>_SERIAL` impose la sonde. L'option
 pytest `--boards` choisit : `auto` (tests ignorés sans la carte), `require` (absente =
 échec : à utiliser pour une release), `skip`.
 """
@@ -34,6 +34,9 @@ class BoardSpec:
     dev_id: int                   # DEV_ID attendu (bits 11:0)
     svd: str                      # nom du fichier SVD (STM32CubeIDE)
     apid: int = 0                 # port d'accès du cœur (ST-LINK_gdbserver -m)
+    probe: str = "stlink"         # « cmsis-dap » : debugprobe (USB 2e8a:000c)
+    openocd_bin: str | None = None  # OpenOCD propre à la puce (RP2350 : celui de Raspberry Pi)
+    id_mask: int = 0xFFF          # bits de l'identité comparés à `dev_id`
 
 
 NUCLEO_F746 = BoardSpec("nucleo-f746zg", "GDBTRACE_F746_SERIAL", "configs/nucleo-f746zg.cfg",
@@ -46,6 +49,9 @@ NUCLEO_G070 = BoardSpec("nucleo-g070rb", "GDBTRACE_G070_SERIAL", "configs/nucleo
                         0x40015800, 0x460, "STM32G070.svd")
 NUCLEO_F072 = BoardSpec("nucleo-f072rb", "GDBTRACE_F072_SERIAL", "configs/nucleo-f072rb.cfg",
                         0x40015800, 0x448, "STM32F0x2.svd")
+RP2350_ZERO = BoardSpec("rp2350-zero", "GDBTRACE_RP2350_SERIAL", "configs/rp2350-zero.cfg",
+                        0x40000000, 0x0004927, "RP2350.svd", probe="cmsis-dap",
+                        openocd_bin=".cache/openocd-rp/bin/openocd", id_mask=0x0FFFFFFF)
 
 
 def stlink_serials() -> list[tuple[str, str]]:
@@ -55,15 +61,37 @@ def stlink_serials() -> list[tuple[str, str]]:
     return stlink_probes()
 
 
+def cmsis_dap_serials() -> list[str]:
+    """Numéros de série des sondes debugprobe (CMSIS-DAP de Raspberry Pi, USB 2e8a:000c)."""
+    out = []
+    for dev in glob.glob("/sys/bus/usb/devices/*"):
+        try:
+            ids = [open(os.path.join(dev, f)).read().strip() for f in ("idVendor", "idProduct", "serial")]
+        except OSError:
+            continue
+        if ids[:2] == ["2e8a", "000c"]:
+            out.append(ids[2])
+    return sorted(out)
+
+
+def openocd_of(spec: BoardSpec) -> str | None:
+    """Exécutable d'OpenOCD de la carte (le sien, sinon celui du PATH), ou None."""
+    if spec.openocd_bin:
+        path = os.path.join(ROOT, spec.openocd_bin)
+        return path if os.access(path, os.X_OK) else None
+    return shutil.which("openocd")
+
+
 def read_idcode(spec: BoardSpec, serial: str) -> int | None:
     """DBGMCU_IDCODE de la puce derrière la sonde, lu par OpenOCD sans reset, ou None."""
     if spec.openocd_cfg is None:
         return read_idcode_stlink(spec, serial)
-    if not shutil.which("openocd"):
+    openocd = openocd_of(spec)
+    if openocd is None:
         return None
-    env = dict(os.environ, STLINK_SERIAL=serial, CONNECT_UNDER_RESET="0")
+    env = dict(os.environ, STLINK_SERIAL=serial, CMSIS_DAP_SERIAL=serial, CONNECT_UNDER_RESET="0")
     try:
-        r = subprocess.run(["openocd", "-f", os.path.join(ROOT, spec.openocd_cfg),
+        r = subprocess.run([openocd, "-f", os.path.join(ROOT, spec.openocd_cfg),
                             "-c", "gdb_port disabled", "-c", "tcl_port disabled",
                             "-c", "telnet_port disabled", "-c", "init",
                             "-c", f"mdw {spec.idcode_addr:#x}", "-c", "shutdown"],
@@ -121,9 +149,14 @@ _found: dict[str, str | None] = {}
 def find_board(spec: BoardSpec) -> str | None:
     """Numéro de série de la sonde de la carte `spec`, ou None si elle n'est pas branchée."""
     if spec.name not in _found:
-        serials = [os.environ[spec.env]] if os.environ.get(spec.env) else [s for s, _p in stlink_serials()]
+        if os.environ.get(spec.env):
+            serials = [os.environ[spec.env]]
+        elif spec.probe == "cmsis-dap":
+            serials = cmsis_dap_serials()
+        else:
+            serials = [s for s, _p in stlink_serials()]
         _found[spec.name] = next((s for s in serials
-                                  if (read_idcode(spec, s) or 0) & 0xFFF == spec.dev_id), None)
+                                  if (read_idcode(spec, s) or 0) & spec.id_mask == spec.dev_id), None)
     return _found[spec.name]
 
 

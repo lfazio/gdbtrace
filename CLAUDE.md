@@ -98,7 +98,10 @@ démos `make cartes`, par OpenOCD dans les deux modes de la ST-LINK, firmware ha
 `tests/test_board_trustzone.py`, N6, démo `examples/tz-n6` par `configs/nucleo-n657x0-q-tz.yaml` :
 pile des deux mondes, SAU, registres bancaires, SecureFault, pas à pas sur CLRM/BLXNS, Step / Step.Over
 / Finish aux changements de monde, vues, puis
-session habituelle).
+session habituelle ; `tests/test_board_rp2350.py`, RP2350-Zero derrière une sonde debugprobe
+(CMSIS-DAP 2e8a:000c, `BoardSpec.probe`, CHIP_ID lu par l'OpenOCD de Raspberry Pi, `openocd_bin`),
+en `--batch` par `configs/rp2350-zero.yaml` : CTI à chaque breakpoint, trace des deux cœurs par
+la FIFO (cœur 0 = OpenCSD), reset, ITM d'un cœur).
 Chaque test sur carte lance la session de sa
 configuration (`--config configs/<carte>.yaml`) ; `tests/test_config.py` vérifie qu'elle
 redonne exactement les arguments de la session de test. Options : `--boards=auto|require|skip` (`tests/boards.py` trouve la sonde par
@@ -272,6 +275,18 @@ mais avec son firmware de test.
   par le même déformateur (`QemuEtmSim._convert_cores`) ; OpenCSD à deux sources sur un
   tampon redonne les deux chemins (`tests/test_funnel.py`). ITM, MTB, retour arrière et trace
   sur disque : cœur de la session seulement.
+  CTI (`core/cti.py`, `cti_sync`, validé sur la RP2350) : **un canal par cœur** (k émet sur k,
+  reçoit les autres : INEN0 = 1<<k, OUTEN0 = groupe sans k, GATE = groupe ; un canal partagé se
+  redemandait l'arrêt). La sortie (EDBGRQ) est **verrouillée** jusqu'à CTIINTACK, et un cœur
+  dont la demande est posée ne fait même pas un pas : `go_all` = `step_off_breakpoints`
+  (cœur sur un breakpoint : son CTI acquitté, `monitor step`, `flushregs` ; sinon l'impulsion
+  du pas de gdb arrête les autres), puis `acknowledge_all`, puis les reprises ; le resume hook
+  saute une fois après. Aucun serveur ne doit acquitter à la reprise (`resume-start` d'OpenOCD
+  effaçait l'arrêt demandé par un cœur reparti juste avant). Arrêt non demandé (Go d'un cœur,
+  breakpoint à condition) : l'intercepteur juge — dû au CTI et aucun autre cœur arrêté en
+  `SETTLE` (0,3 s) → acquitté, `resume_internal`, sinon `deliver_stop`. Survit au reset système ;
+  désarmé à la déconnexion (`add_disconnect_hook`), ceux d'une session précédente à la
+  connexion (`disarm_stale`).
 - Retour arrière (`trace/replay.py`, jalon 25) : `ReplayManager` prend un instantané
   (registres, sections inscriptibles de l'ELF, pile jusqu'au sommet de la table des vecteurs)
   à chaque reprise une fois activé (`--replay`, `gdbtrace.replay.enable()`), après la fin du
@@ -718,7 +733,20 @@ GUI (aussi utilisé en batch ; `post` rappelle dans le bon thread).
   sinon à l'arrêt (cycle-accurate, `--etr-at-stop` : ETM coupé, ETF/ETR vidés) ; relancé à
   chaque reprise
   (attributs RIF du maître AXI et horloges réécrits : un reset système les efface) ; décodé
-  par le fil ETM, un tampon plein = un `_GAP` dans la file. Trace de données sur un DWT
+  par le fil ETM, un tampon plein = un `_GAP` dans la file. RP2350 (`trace/rpfifo.py`,
+  `FifoCapture`, choisie par `start_etm_tmc` quand `chip.capture`) : pas d'ETR ni de SWO ; le
+  TPIU (port de 32 bits) alimente une FIFO de capture que le canal DMA 15 vide en anneau dans
+  `__trace_buffer__` du firmware ; à l'arrêt ETM coupés, TPIU vidé, anneau lu, flux séparés par
+  ID (`last_streams`, `_feed_core_streams` : chaque cœur à son décodeur, `_ETM_GAP` si l'anneau
+  a tourné ou si le cœur tournait). Entrées du funnel (mesurées) : 0/1 ITM/ETM du cœur 0, 2/3
+  ceux du cœur 1, cœur lu dans SIO.CPUID ; **deux au plus** (trois débordent toujours) : l'ITM
+  cède la place, dit. ITM sans SYNCENA sur une telle puce (`SwoConfig`) : les paquets de synchro
+  font déborder la FIFO. `FifoItmSource` (source `partial` : le journal des tâches reste versé)
+  reçoit l'ITM à chaque arrêt, paquet entamé oublié à chaque exécution. `setup` fait un cycle à
+  vide (`_prime`) : une trame laissée par une session finie cible en marche ne sort qu'au premier
+  relâchement de la FIFO ; `restart` vide le TPIU avant de la relâcher. Le Pico SDK remet le DMA
+  à zéro au démarrage : l'exécution qui suit un reset est `lost` (dite), la programmation refaite.
+  Trace de données sur un DWT
   ARMv8-M (`dwt_is_v8m`) : MATCH/ACTION/DATAVSIZE, pas de MASK. ITM : une page de ports
   au-delà de `ItmDecoder.max_page` (0 : 32 ports) est un octet perdu, ignorée.
   `EtmTrace(version=…)` choisit v3 ou v4 ; `TraceManager.detect_etm()` lit TRCIDR1 (sous
@@ -810,7 +838,9 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
 - RP2350 (`configs/rp2350-zero.cfg`, sonde CMSIS-DAP debugprobe) : OpenOCD de Raspberry Pi
   seulement ; une session par cœur (`USE_SMP 0`, `--core cpu1=127.0.0.1:3334`). « reset run »
   d'OpenOCD relâche les cœurs l'un après l'autre : le cœur 1, lancé par le cœur 0, est renvoyé
-  dans la ROM de démarrage ; toujours « reset halt » puis reprise.
+  dans la ROM de démarrage ; toujours « reset halt » puis reprise. `--openocd-bin` (clé
+  `serveur.openocd-bin`) : l'exécutable, `.cache/openocd-rp` dans la configuration. ETM-M33 :
+  ETMv4.2, MAXSPEC 0, COMMOPT 1 (`opencsd.ETM_M33_IDR`).
 - QEMU et TrustZone (`mps2-an505`) : DSCSR lu à 0 ; accès du débogueur dans le monde courant
   (depuis le non sécurisé : mémoire sécurisée refusée, SAU et SHCSR lus à 0) ; il faut
   NSCCFG.CODENSC (0x50080014) en plus du SAU pour une zone NSC. Plusieurs CPU : un processus
@@ -831,7 +861,8 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   `STM32F0x2.svd`) : run-control, `DWT_PCSR` du Cortex-M0, RTOS en marche. Prêt, pas encore
   passé : Nucleo-G070RB (`-k g070`, DEV_ID 0x460, `STM32G070.svd` à confirmer). Jalon 23 :
   TrustZone validée sous QEMU (an505) et sur la N6 (`examples/tz-n6`, `test_board_trustzone.py`),
-  plusieurs cœurs sous QEMU seulement (an521) ; CTI pas passé ; trace de deux cœurs par le funnel (jalon 28) : QEMU et OpenCSD, pas sur carte (STM32H7). Validé sur Nucleo-F446RE (`tests/test_board_f446.py`) :
+  plusieurs cœurs sous QEMU (an521) et sur la RP2350-Zero (`tests/test_board_rp2350.py` : CTI,
+  trace des deux cœurs par la FIFO de capture, cœur 0 = OpenCSD). Validé sur Nucleo-F446RE (`tests/test_board_f446.py`) :
   ETMv3 par SWO (décodage = OpenCSD sur une vraie capture), filtres plage et start/stop,
   ETMFFLR. Un ETMv3 par SWO sans filtre prend toute la broche : l'ITM n'y passe plus et un
   firmware qui attend sa FIFO se fige (dit par `EtmConfig.summary()`). Validés sur carte
@@ -857,7 +888,8 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   STM32N6), cycle-accurate et horodatage compris ; BF* suivies comme le dit TRCIDR0.BF (0 sur
   la N6, validé ; 1 : aucune carte).
 - ST-LINK_gdbserver : SWV servi en octets ITM bruts (`-z`, débit = `-a` / `-b`) ; l'ST-LINK
-  intégré d'une N6 perd parfois un octet de SWO à 2 Mbit/s.
+  intégré d'une N6 perd parfois un octet de SWO à 2 Mbit/s. Connecter de la vue ITM : le port
+  `-z` du serveur (`ItmView._probe_swo`), pas 3443 ; pas de semihosting (RTT à la place).
 - OpenCSD et un flux ETMv3 coupé au milieu d'un paquet (arrêt de la cible) : il répète en fin une
   instruction déjà émise. Ne lui donner que les paquets entiers (`Etm3Decoder.buf` : le reste).
 - ETMv4 : un atome = un point de passage (`Instr.waypoint` : branchement ou ISB), pas une

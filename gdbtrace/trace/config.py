@@ -79,7 +79,11 @@ class SwoConfig:
 
     # ------------------------------------------------------------------ registres
     def register_writes(self) -> list[RegWrite]:
-        tcr = (self.trace_bus_id & 0x7F) << 16 | 1 << 3 | 1 << 2 | (1 << 1 if self.timestamps else 0) | 1
+        # SYNCENA : paquets de synchronisation de l'ITM ; par la FIFO de capture de la RP2350,
+        # ils la font déborder (3 exécutions sur 5, trace des deux cœurs corrompue ; aucune
+        # sans eux, échantillonnage du PC, exceptions et horodatages compris : mesuré)
+        sync = 0 if getattr(self.chip, "capture", None) else 1 << 2
+        tcr = (self.trace_bus_id & 0x7F) << 16 | 1 << 3 | sync | (1 << 1 if self.timestamps else 0) | 1
         dwt = 1 | 1 << 10                                   # CYCCNTENA, SYNCTAP = CYCCNT[24]
         if self.pc_sampling_hz:
             tap, preset, _ = self.pc_sampling()
@@ -98,6 +102,10 @@ class SwoConfig:
 
     def _swo_writes(self) -> list[RegWrite]:
         chip = self.chip
+        if chip is not None and chip.swo_kind == "none":
+            if getattr(chip, "capture", None):  # TPIU programmé par la capture (rpfifo.py)
+                return []
+            raise ValueError(f"{chip.name} : pas de broche SWO")
         if chip is None or chip.swo_kind == "tpiu":
             base = chip.swo_base if chip is not None else 0xE0040000
             return [

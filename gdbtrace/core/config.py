@@ -47,7 +47,7 @@ OS_TYPES = {"aucun": "Aucun", **_RTOS_LABELS, "pthread": "Pthread (programme de 
 #: clés propres à chaque type de serveur, et clés communes
 SERVER_KEYS = {
     "qemu": ["machine", "qemu-load"],
-    "openocd": ["openocd", "rtos"],
+    "openocd": ["openocd", "rtos", "openocd-bin"],
     "stlink": ["stlink", "stlink-ap", "ram-boot"],
     "gdb": ["args", "cwd", "pid", "non-stop"],
     "remote": ["remote", "tcl", "remote-exec", "args", "cwd", "non-stop"],
@@ -72,7 +72,7 @@ TOP_KEYS = ["gdbtrace", "nom", "cible", "serveur", "os", "script", "couverture",
 #: clés dont la valeur est un chemin de fichier (relatif au YAML)
 PATH_KEYS = {("cible", "elf"), ("cible", "svd"), ("cible", "programmer"), ("cible", "add-symbols"),
              ("cible", "flash-loader"), ("cible", "pack"), ("cible", "coeurs"),
-             ("serveur", "openocd"), ("serveur", "cwd"), ("serveur", "qemu-load"),
+             ("serveur", "openocd"), ("serveur", "openocd-bin"), ("serveur", "cwd"), ("serveur", "qemu-load"),
              ("", "script"), ("script", "fichier"), ("script", "junit"),
              ("couverture", "fusionner"), ("couverture", "exporter"),
              ("trace", "swo-file"), ("trace", "trace-file"), ("trace", "trace-record")}
@@ -193,8 +193,8 @@ class SessionConfig:
         base = self.base_dir
 
         def fn(section, key, v):
-            if (section, key) == ("serveur", "openocd"):
-                return _resolve_found(v, base)
+            if (section, key) in (("serveur", "openocd"), ("serveur", "openocd-bin")):
+                return _resolve_found(v, base)          # sinon : dossier de scripts, PATH
             if (section, key) in (("cible", "svd"), ("cible", "flash-loader")) and isinstance(v, str) \
                     and "/" not in v and os.sep not in v:     # nom seul : STM32CubeIDE, CubeProgrammer, « pack »
                 return _resolve_found(v, base)
@@ -407,7 +407,8 @@ class SessionConfig:
             dest = key.replace("-", "_")
             if changed(dest):
                 v = getattr(args, dest)
-                srv[key] = (os.path.abspath(v) if key == "cwd" else
+                srv[key] = (os.path.abspath(v) if key == "cwd" or (key == "openocd-bin" and os.sep in v)
+                            else
                             [os.path.abspath(x) for x in v] if key == "qemu-load" else v)
         d["serveur"] = srv
         if getattr(args, "os", None):

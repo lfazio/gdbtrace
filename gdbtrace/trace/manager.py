@@ -65,9 +65,10 @@ class _CoreStream:
         self.busy = self.flush_pending = False
         self.thread: threading.Thread | None = None
 
-    def feed(self, data: bytes) -> None:
+    def feed(self, data) -> None:
+        """Octets ETM du cœur, ou `_ETM_GAP` : un trou (son flux a été coupé)."""
         with self.cv:
-            self.queue.append(bytes(data))
+            self.queue.append(data if data is _ETM_GAP else bytes(data))
             if self.thread is None or not self.thread.is_alive():
                 self.thread = threading.Thread(target=self._loop, name="etm-core", daemon=True)
                 self.thread.start()
@@ -96,10 +97,17 @@ class _CoreStream:
             with self.cv:
                 while not self.queue:
                     self.cv.wait()
-                data = b"".join(self.queue)
-                self.queue.clear()
+                lost = self.queue[0] is _ETM_GAP     # jusqu'au prochain trou, qui ouvre le lot suivant
+                if lost:
+                    self.queue.popleft()
+                parts = []
+                while self.queue and self.queue[0] is not _ETM_GAP:
+                    parts.append(self.queue.popleft())
+                data = b"".join(parts)
                 self.busy = True
             try:
+                if lost:
+                    self.trace.discontinuity()
                 for i in range(0, len(data), ETM_CHUNK):
                     self.trace.feed(data[i:i + ETM_CHUNK])
                 self.on_change()
@@ -157,7 +165,7 @@ class TraceManager:
         self.mtb = None                     # MtbCapture
         self.mtb_sim = None                 # QemuMtbSim
         # ETM écrit en RAM par l'ETR de la puce (STM32N6), lu à chaque arrêt
-        self.tmc = None                     # EtrCapture
+        self.tmc = None                     # EtrCapture (STM32N6) ou rpfifo.FifoCapture (RP2350)
         self._etr_live = None               # canal mémoire en marche : ETR lu en continu
         self._etr_thread: threading.Thread | None = None
         self._etr_halt = threading.Event()
@@ -196,6 +204,7 @@ class TraceManager:
         self.arch: str | None = None
         #: composants CoreSight des tables ROM (discover) ; vide : pas de table (QEMU)
         self.components: list = []
+        self.discover_log: list[str] = []   # discover : CTI laissés armés, désarmés
         self.setup_log: list[str] = []
         self.setup_error: str | None = None
         #: filtre de la trace ETM : effectif (tel que le matériel l'applique), spécifications
@@ -272,8 +281,10 @@ class TraceManager:
     @property
     def task_log_active(self) -> bool:
         """Le journal en RAM fait foi : il existe et aucune capture SWO ne tourne (sinon c'est
-        l'ITM, jamais les deux)."""
-        return self.task_log is not None and self.source is None
+        l'ITM, jamais les deux). Une source qui ne garde que la fin de chaque exécution (FIFO
+        de capture de la RP2350 : `partial`) ne le remplace pas."""
+        return self.task_log is not None and (self.source is None
+                                               or getattr(self.source, "partial", False))
 
     def poll_task_log(self, read) -> int:
         """Nouvelles entrées du journal en RAM (cible en marche par le canal live, à l'arrêt
@@ -285,7 +296,7 @@ class TraceManager:
             if log is None:
                 return 0
             entries = log.poll(read)
-            feed = self.source is None
+            feed = self.source is None or getattr(self.source, "partial", False)
             if log.restarted:
                 self.task_switches.clear()
                 if feed:
@@ -355,6 +366,7 @@ class TraceManager:
         """Prépare le décodage ETM pour cet ELF. `cycle_accurate` doit refléter la
         configuration de l'ETM (ETMCR bit 12) ; `version` : 3 (M3/M4) ou 4 (M7), voir
         `detect_etm`. Retourne un message si impossible."""
+        self.symbols = symbols              # aussi sans décodeur (tampon de la FIFO de capture)
         self.setup_task_log(symbols)
         from ..core.arch import CORTEX_M, elf_arch
         try:
@@ -494,6 +506,8 @@ class TraceManager:
             self.components = walk(session.read_memory)
         except Exception:  # noqa: BLE001 - cible qui ne répond pas : pas de table
             self.components = []
+        from ..core.cti import disarm_stale
+        self.discover_log = disarm_stale(session, self.components)
         return self.components
 
     def has_component(self, kind: str) -> bool | None:
@@ -622,7 +636,10 @@ class TraceManager:
         c.tpiu = False
         c.version = self.core_traces[name].version
         c.filter = None
-        return [f"{name} : {reg} = {val:#010x}" for reg, val in c.apply(session)]
+        log = [f"{name} : {reg} = {val:#010x}" for reg, val in c.apply(session)]
+        if self.tmc is not None and hasattr(self.tmc, "add_core"):   # FIFO de la RP2350
+            log += self.tmc.add_core(name, session)
+        return log
 
     def enable_qemu_sim(self, qmp) -> None:
         from .etm.qemu_sim import QemuEtmSim
@@ -735,7 +752,7 @@ class TraceManager:
             return f"MTB (AUTOHALT, {self.mtb.autohalts} arrêts)" if self.mtb.autohalt else "MTB"
         if self.tmc is not None:
             full = ", tampon plein : début de l'exécution perdu" if self.tmc.last_wrapped else ""
-            return f"ETM par l'ETR ({self.tmc.size >> 10} Ko en RAM{full})"
+            return f"ETM par {self.tmc.label} ({self.tmc.size >> 10} Ko en RAM{full})"
         if self.etm_sim is not None:
             return "trace simulée (QEMU, RISC-V)" if self.riscv else "ETM simulé (QEMU)"
         return "capture ETM" if self.active else "trace ETM"
@@ -894,6 +911,9 @@ class TraceManager:
             except Exception as exc:  # noqa: BLE001
                 self.on_error(f"ETM : remise en marche impossible : {exc}")
         if self.tmc is not None:                # tampon vidé, ETM rallumé
+            for name in getattr(self.tmc, "cores", {}):   # autres cœurs : nouvelle exécution
+                if name in self.core_traces:
+                    self.core_traces[name].resumed()
             try:
                 self.tmc.restart()
             except Exception as exc:  # noqa: BLE001
@@ -945,17 +965,19 @@ class TraceManager:
                 if mtb is not None:
                     errors = mtb.decoder.stats.errors
                     self.etm.feed_events(mtb.collect(), errors=mtb.decoder.stats.errors - errors)
-                if tmc is not None and session is not None and self.etm is not None:
+                if tmc is not None and session is not None:
                     self._stop_etr_stream()         # avant la lecture du reste, par gdb
                     # décodé par le fil ETM, par tranches qui laissent la main au GUI (d'un
                     # bloc, le verrou de la trace serait tenu des secondes : vues figées)
                     data = tmc.collect()
-                    if tmc.last_wrapped:         # tampon plein : son début est perdu
-                        self._etm_feed(_ETM_GAP)
-                    if data:
-                        self._etm_feed(data, flush=True)
-                    elif self.etm.flush():
-                        self._etm_changed()
+                    if self.etm is not None and getattr(tmc, "etm", True):
+                        if tmc.last_wrapped:     # tampon plein : son début est perdu
+                            self._etm_feed(_ETM_GAP)
+                        if data:
+                            self._etm_feed(data, flush=True)
+                        elif self.etm.flush():
+                            self._etm_changed()
+                    self._feed_core_streams(tmc)
             except Exception as exc:  # noqa: BLE001
                 self.post(self.on_error, f"trace d'instructions : {exc}")
             finally:
@@ -963,6 +985,29 @@ class TraceManager:
             self._etm_changed()
         self.etm_busy = True          # avant le thread : wait_etm() ne peut pas le manquer
         threading.Thread(target=work, name="trace-run", daemon=True).start()
+
+    def _feed_core_streams(self, tmc) -> None:
+        """Flux des autres cœurs lus avec celui de la session (FIFO de la RP2350) : chacun vers
+        son décodeur, après un trou si l'anneau a tourné ou si le cœur tournait pendant la
+        lecture ; puis validé (fin d'une exécution)."""
+        streams = getattr(tmc, "last_streams", None)
+        if streams is None:
+            return
+        from .rpfifo import FifoItmSource
+        if isinstance(self.source, FifoItmSource):      # ITM du cœur de la session
+            try:
+                self.source.push(streams.get(self.source.stream_id, b""), gap=tmc.last_wrapped)
+            except Exception as exc:  # noqa: BLE001
+                self.post(self.on_error, f"ITM : {exc}")
+        for name, sid in self.core_ids.items():
+            stream = self.core_streams.get(name)
+            if stream is None:
+                continue
+            if tmc.last_wrapped or getattr(tmc, "core_cut", {}).get(name):
+                stream.feed(_ETM_GAP)
+            if streams.get(sid):
+                stream.feed(streams[sid])
+            stream.stop()
 
     def _flush_etm(self) -> None:
         """Fin d'une exécution : le dernier élément de la trace ETM capturée est validé, après
@@ -1227,42 +1272,85 @@ class TraceManager:
         self.setup_log = log
         return log
 
+    def start_itm_fifo(self, session, chip, stream_id: int = 1,
+                       buffer: tuple[int, int] | None = None) -> list[str]:
+        """ITM du cœur de la session lu par la FIFO de capture de la RP2350 (`rpfifo.py`), à
+        chaque arrêt : avec l'ETM s'il est capturé (`start_etm_tmc`, avant ou après), sinon une
+        capture de l'ITM seul. Retourne le journal."""
+        from . import rpfifo
+        log = []
+        if self.tmc is None:
+            symbols = getattr(self.etm, "symbols", None) or getattr(self, "symbols", None)
+            buffer = buffer or rpfifo.buffer_from_symbols(symbols)
+            if buffer is None:
+                self.setup_error = ("ITM par la FIFO de capture : réserver un tableau "
+                                    "`__trace_buffer__` (32 Ko au plus, aligné sur sa taille)")
+                raise RuntimeError(self.setup_error)
+            tmc = rpfifo.FifoCapture(session, chip, *buffer, etm=False)
+            tmc.itm = True
+            log += tmc.setup()
+            tmc.pause = self._yield_to_gui
+            self.tmc = tmc
+            self.attach_session(session)
+        else:
+            log += self.tmc.set_itm(True)
+        src = rpfifo.FifoItmSource(stream_id)
+        self._start(src, formatter=False, etm_sink=False)
+        log.append(f"ITM (ID {stream_id}) lu par la FIFO de capture, à chaque arrêt")
+        return log
+
     def start_etm_tmc(self, session, buffer: tuple[int, int] | None = None, stall: bool = False,
                       chip=None, cycle_accurate: bool = False, timestamps: bool = False,
                       live=None) -> list[str]:
-        """ETM écrit en RAM par l'ETR de la puce (cible arrêtée ; STM32N6) : funnel, ETF, ETR
-        et ETM programmés, tampon lu à chaque arrêt. `buffer` : (adresse, taille), sinon le
-        tampon réservé par le firmware (`__etr_buffer__`). Retourne le journal ; en cas
-        d'échec, la cause reste dans `setup_error`. `live` : canal mémoire en marche (relais de
-        ST-LINK_gdbserver) ; le tampon est alors lu en continu, pas seulement à l'arrêt."""
+        """ETM écrit en RAM par la puce (cible arrêtée) : l'ETR d'un STM32N6 (funnel, ETF,
+        ETR), la FIFO de capture et le DMA d'une RP2350 (funnel, TPIU, `rpfifo.py`) ; ETM
+        programmé, tampon lu à chaque arrêt. `buffer` : (adresse, taille), sinon le tampon
+        réservé par le firmware (`__etr_buffer__`, `__trace_buffer__`). Retourne le journal ;
+        en cas d'échec, la cause reste dans `setup_error`. `live` : canal mémoire en marche
+        (relais de ST-LINK_gdbserver) ; le tampon de l'ETR est alors lu en continu, pas
+        seulement à l'arrêt."""
+        from . import rpfifo
         from .chips import detect_chip
         from .etm.config import EtmConfig
         from .tmc import EtrCapture, buffer_from_symbols
         self.setup_error = None
+        what = "la trace en RAM"
         try:
             self._require_etm()
             if self.etm is None:
                 raise RuntimeError("trace ETM indisponible (capstone requis, ou pas d'ELF)")
             chip = chip or detect_chip(session.read_u32)
-            if chip is None or chip.etr is None:
-                raise RuntimeError("pas d'ETR connu sur cette puce (STM32N6 seulement pour "
-                                   "l'instant) : --etm-port swo ou parallel")
+            if chip is None or not chip.ram_trace:
+                raise RuntimeError("pas de trace en RAM connue sur cette puce (ETR du STM32N6, FIFO "
+                                   "de capture de la RP2350) : --etm-port swo ou parallel")
+            fifo = chip.capture == "rp2350-fifo"
+            what = "la FIFO de capture" if fifo else "l'ETR"
             if buffer is None:
-                buffer = buffer_from_symbols(self.etm.symbols)
+                buffer = (rpfifo.buffer_from_symbols if fifo else buffer_from_symbols)(self.etm.symbols)
+                if buffer is None and fifo:
+                    raise RuntimeError("tampon de la capture : réserver un tableau `__trace_buffer__` "
+                                       "(32 Ko au plus, aligné sur sa taille) dans le firmware, ou "
+                                       "--etr-buffer ADRESSE:TAILLE")
                 if buffer is None:
                     raise RuntimeError("tampon de l'ETR : réserver un tableau `__etr_buffer__` "
                                        "(aligné sur 4 Ko) dans le firmware, ou --etr-buffer "
                                        "ADRESSE:TAILLE")
             if self.detect_etm(session) != 4:
-                raise RuntimeError("l'ETR n'est géré qu'avec un ETMv4")
+                raise RuntimeError(f"{what} : ETMv4 seulement")
             note = None
+            if fifo:
+                live = None                   # lue à l'arrêt seulement (voir rpfifo.py)
             if live is not None and cycle_accurate:
                 # ~3 fois plus de trace : plus que la sonde ne lit en marche (STLINK-V3 :
                 # ~550 Ko/s, un M55 à 64 MHz en écrit ~700 Ko/s) ; des tours complets de
                 # l'écriture entre deux lectures passeraient inaperçus
                 live, note = None, ("ETR lu à l'arrêt : en cycle-accurate, la trace dépasse ce que "
                                     "la sonde lit en marche (fin de l'exécution, exacte)")
-            tmc = EtrCapture(session, chip, *buffer, timestamps=timestamps, stream=live is not None)
+            if fifo:                          # remplace celle de l'ITM seul (start_itm_fifo)
+                tmc = rpfifo.FifoCapture(session, chip, *buffer, timestamps=timestamps)
+                tmc.itm = bool(getattr(self.tmc, "itm", False))
+            else:
+                tmc = EtrCapture(session, chip, *buffer, timestamps=timestamps, stream=live is not None)
             log = tmc.setup()
             if note:
                 log.append(note)
@@ -1272,7 +1360,7 @@ class TraceManager:
                                                 cycle_accurate=cycle_accurate,
                                                 timestamps=timestamps), session)
         except Exception as exc:
-            self.setup_error = f"ETM par l'ETR : {exc}"
+            self.setup_error = f"ETM par {what} : {exc}"
             raise
         tmc.pause = self._yield_to_gui
         self.tmc = tmc
@@ -1470,10 +1558,13 @@ class TraceManager:
         self.session.add_sink(self.exceptions)
         self.session.add_sink(self.counter_tally)
         self.session.add_sink(self.datatrace)
-        if self._task_from_log:             # l'ITM prend le relais : pas de mélange des sources
-            self.tasktrace.reset()
-            self._task_from_log = False
-        self.session.add_sink(self.tasktrace)
+        if getattr(source, "partial", False):
+            pass                            # le journal en RAM garde le temps des tâches
+        else:
+            if self._task_from_log:         # l'ITM prend le relais : pas de mélange des sources
+                self.tasktrace.reset()
+                self._task_from_log = False
+            self.session.add_sink(self.tasktrace)
         if self._profile is not None:
             self._attach_profile()
         self.source = source
@@ -1555,6 +1646,8 @@ class TraceManager:
             cfg.chip = detect_chip(session.read_u32)
         log = [f"{name} = {val:#010x} (relu {back:#010x})" for name, val, back in cfg.apply(session)]
         from ..core.target import OpenOcdTarget, RemoteTarget, StLinkTarget
+        if getattr(cfg.chip, "capture", None):          # RP2350 : pas de broche SWO
+            return log + self.start_itm_fifo(session, cfg.chip, cfg.trace_bus_id)
         if isinstance(target, StLinkTarget):
             if not target.swo_port:
                 raise RuntimeError("ST-LINK_gdbserver lancé sans SWO : relancer avec --swo-config "

@@ -1097,6 +1097,8 @@ class App:
         if self.session is not None and self.session.state == "stopped" and not self.native:
             self.trace.detect_core(self.session)
             self.trace.discover(self.session)
+            for line in self.trace.discover_log:          # CTI laissés armés : désarmés
+                self.pump.post(self.write_console, line + "\n", "gdb")
 
     def _setup_live(self, target: TargetServer, detected: bool = False) -> None:
         """Ouvre le canal mémoire latéral de la cible (s'il existe) et démarre le poller.

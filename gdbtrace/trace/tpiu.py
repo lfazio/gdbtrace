@@ -40,10 +40,12 @@ SKIP_WINDOWS = 4
 class TpiuDeformatter:
     _skip = 0                       # octets à parcourir (synchro seule) avant de juger à nouveau
 
-    def __init__(self, aligned: bool = False, ids=None, scorer=None):
+    def __init__(self, aligned: bool = False, ids=None, scorer=None, synced: bool | None = None):
         self.buf = bytearray()
         self.aligned = aligned        # trames alignées, sans synchro (mémoire d'un TMC)
-        self.synced = aligned
+        #: `synced` : alignées dès le premier octet, mais des synchros entre les trames (sortie
+        #: d'un TPIU capturée depuis son repos : FIFO de la RP2350)
+        self.synced = aligned if synced is None else synced
         self.stream = 0             # ID de flux courant (0 = aucun)
         self.frames = 0
         #: flux attendus et juge des décalages : alignement retrouvé sans synchro (en-tête)
