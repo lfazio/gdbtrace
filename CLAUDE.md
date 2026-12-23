@@ -245,7 +245,8 @@ mais avec son firmware de test.
   dans l'appelée non sécurisée (Step.Over d'un BLXNS) et ne revient pas d'elle (Finish : QEMU
   refuse, la sonde de la N6 repart sans fin). Step depuis le NS : `bl` de la ligne suivis dans le
   code des ELF (`code_bytes`, `entry_behind` : stubs `ldr.w pc, [pc]` / `b.w`, puis SG + B.W),
-  breakpoints masqués après le prologue (`after_prologue` : fin de la première ligne) ; retour
+  breakpoints masqués après le prologue (`after_prologue` : fin de la première ligne), et sur
+  chaque `blx rN` de la ligne (`register_calls` : le registre y dit la fonction appelée) ; retour
   vers le sécurisé : adresse et sp pris au cadre FNC_RETURN (`nonsecure_return`,
   `WorldFrame.fnc_return`), breakpoint conditionné par `$sp`. Une reprise vue de l'extérieur
   (`Session.chain` : commande, puis à chaque arrêt `after(arrêt, sur_un_des_nôtres)` décide de

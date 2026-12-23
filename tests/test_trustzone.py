@@ -311,7 +311,8 @@ def _one_resume(s: Session, step, reason: str = "end-stepping-range") -> list:
 def test_step_into_a_secure_entry(tz):
     """Step depuis le non sécurisé sur l'appel d'une fonction d'entrée : gdb l'enjambait (stub
     et veneer sans ligne) ; GdbTrace s'arrête après son prologue, en une reprise. Finish revient
-    à l'appelant non sécurisé ; une ligne sans appel sécurisé reste le pas de gdb."""
+    à l'appelant non sécurisé ; une ligne sans appel sécurisé reste le pas de gdb. Appel par
+    pointeur : vers une fonction d'entrée, de même ; vers le non sécurisé, le Step de gdb."""
     s, live = tz
     ScriptAPI(s, live)
     stop_at(s, f"nonsecure.c:{ns_line('ns_result = secure_add')}")
@@ -323,6 +324,19 @@ def test_step_into_a_secure_entry(tz):
     assert s.register("r0") == int(s.evaluate("ns_loops")) + 1        # valeur rendue
     stop_at(s, "ns_step")
     assert _one_resume(s, s.step) == ["ns_step", ns_line("ns_result = secure_add")]
+    # appel par pointeur (blx r3) : le registre, lu sur le blx, dit la fonction appelée
+    indirect = f"nonsecure.c:{ns_line('ns_indirect = ns_add')}"
+    stop_at(s, indirect)
+    for b in s.breakpoints():
+        s.delete_break(b.number)
+    assert _one_resume(s, s.step) == ["secure_add", tz_line("secure_calls++")]
+    assert _one_resume(s, s.step_out, "function-finished")[0] == "ns_main"
+    stop_at(s, indirect)
+    for b in s.breakpoints():
+        s.delete_break(b.number)
+    # pointeur vers le non sécurisé (bit Thumb : gdb rend l'adresse de la fonction sans lui)
+    s.set_var("ns_add", "(int (*)(int, int))((unsigned)ns_callback | 1)")
+    assert _one_resume(s, s.step) == ["ns_callback", ns_line("ns_callbacks++;")]
 
 
 @needs_qemu

@@ -36,10 +36,15 @@ static void __attribute__((noinline)) ns_step(void)
         secure_visit(ns_callback);
 }
 
+volatile int ns_indirect;
+int (*volatile ns_add)(int, int);                /* fonction d'entrée appelée par pointeur (blx) */
+
 int ns_main(void)
 {
+    ns_add = secure_add;
     for (;;) {
         ns_step();
+        ns_indirect = ns_add((int)ns_loops, 2);
         if (ns_fault_kind == 1u) {
             ns_fault_kind = 0u;
             ((void (*)(void))(SECURE_CODE | 1u))();      /* pas une entrée NSC : INVEP */

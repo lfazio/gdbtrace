@@ -665,6 +665,8 @@ def entry_behind(session, target: int) -> int | None:
 
 _LINE = re.compile(r"starts at address (0x[0-9a-fA-F]+).*?and ends at (0x[0-9a-fA-F]+)", re.S)
 _CALL = re.compile(r"^(blx?)\s+(0x[0-9a-fA-F]+)")
+_REG_CALL = re.compile(r"^blx\s+(r\d+|ip|fp|sl|sb|lr)\b")
+_REG_ALIAS = {"ip": "r12", "fp": "r11", "sl": "r10", "sb": "r9"}
 
 
 def line_range(session, pc: int) -> tuple[int, int] | None:
@@ -690,7 +692,7 @@ def after_prologue(session, entry: int) -> int:
 
 def entry_calls(session, pc: int) -> list[int]:
     """Fonctions d'entrée sécurisées qu'appelle le reste de la ligne courante (bl / blx d'une
-    adresse ; un appel par registre n'est pas suivi), par leur adresse après le prologue."""
+    adresse ; les appels par registre : `register_calls`), par leur adresse après le prologue."""
     out = []
     for ins in _line_insns(session, pc):
         m = _CALL.match(ins.get("inst", ""))
@@ -701,6 +703,22 @@ def entry_calls(session, pc: int) -> list[int]:
                 if post not in out:
                     out.append(post)
     return out
+
+
+def register_calls(session, pc: int) -> dict[int, str]:
+    """Appels par registre (`blx rN`) du reste de la ligne courante : {adresse : registre}."""
+    out = {}
+    for ins in _line_insns(session, pc):
+        m = _REG_CALL.match(ins.get("inst", ""))
+        if m:
+            out[ins["address"]] = _REG_ALIAS.get(m.group(1), m.group(1))
+    return out
+
+
+def _entry_in(session, reg: str) -> int | None:
+    """Fonction d'entrée sécurisée (adresse après le prologue) qu'appelle `blx reg`, ou None."""
+    entry = entry_behind(session, session.register(reg))
+    return after_prologue(session, entry) if entry is not None else None
 
 
 def calls_nonsecure(session, pc: int) -> bool:
@@ -741,7 +759,8 @@ def world_step(session, kind: str) -> bool:
 
     - Step depuis le non sécurisé sur l'appel d'une fonction d'entrée : gdb l'enjambe (stub
       et veneer sans ligne) ; breakpoints masqués après le prologue des fonctions d'entrée
-      appelées par la ligne, un arrêt sur l'un d'eux finit le pas.
+      appelées par la ligne, un arrêt sur l'un d'eux finit le pas. Appel par registre
+      (`blx rN`) : breakpoint masqué sur le blx, le registre y dit la fonction appelée.
     - Step depuis le sécurisé sur un appel du non sécurisé par l'assistant de libgcc
       (ARMv8.0-M) : gdb s'arrête dans l'assistant ; Go jusqu'après le prologue de la fonction
       non sécurisée (r4).
@@ -763,9 +782,15 @@ def world_step(session, kind: str) -> bool:
         pc = session.register("pc")
         if kind == "step" and state.secure is False:
             targets = entry_calls(session, pc)
-            if not targets:
+            sites = register_calls(session, pc)
+            if pc in sites:                     # registre déjà connu : arrêté sur le blx
+                post = _entry_in(session, sites.pop(pc))
+                if post is not None and post not in targets:
+                    targets.append(post)
+            if not targets and not sites:
                 return False
-            plan = ("-exec-step", None, [(t, None) for t in targets])
+            after = (lambda s_, rec, hit: _at_register_call(s_, sites, rec, hit)) if sites else None
+            plan = ("-exec-step", after, [(t, None) for t in targets] + [(a, None) for a in sites])
         elif kind in ("step", "step_over") and state.secure:
             if not calls_nonsecure(session, pc):
                 return False
@@ -823,6 +848,19 @@ def _function_start(session, pc: int) -> bool:
     """`pc` est-il la première adresse d'une fonction (gdb : `info symbol` sans décalage) ?"""
     out = session.cli(f"info symbol {pc:#x}") or ""
     return " in section " in out and " + " not in out.split(" in section ")[0]
+
+
+def _at_register_call(session, sites: dict[int, str], rec: dict, hit: bool):
+    """Step depuis le non sécurisé, arrêté sur un `blx rN` de la ligne : le registre dit si
+    l'appel va à une fonction d'entrée (breakpoint masqué après son prologue) ; le Step
+    continue. Arrêté sur une fonction d'entrée : le pas est fini."""
+    if not hit:
+        return None
+    reg = sites.get(session.register("pc"))
+    if reg is None:
+        return None
+    post = _entry_in(session, reg)
+    return "-exec-step", ((post, None) if post is not None else None)
 
 
 def _into_nonsecure(session, rec: dict, hit: bool):

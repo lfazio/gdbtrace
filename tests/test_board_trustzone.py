@@ -161,6 +161,9 @@ step("fin_rappel", s.step_out)
 step("suite", s.step_over)
 stop("nonsecure.c:ADD"); s.delete_break(s.breakpoints()[0].number)
 step("enjambe", s.step_over)
+stop("nonsecure.c:INDIRECT"); s.delete_break(s.breakpoints()[0].number)
+step("pointeur", s.step)
+step("fin_pointeur", s.step_out)
 print("RESULT " + json.dumps(out))
 """
 
@@ -176,7 +179,8 @@ def batch(serial, code, tmp_path, *argv):
     script = tmp_path / "s.py"
     for key, text, name in (("LINE", "secure_calls++", "secure.c"), ("BACK", "    back();", "secure.c"),
                             ("ADD", "ns_result = secure_add", "nonsecure.c"),
-                            ("VISIT", "secure_visit(ns_callback)", "nonsecure.c")):
+                            ("VISIT", "secure_visit(ns_callback)", "nonsecure.c"),
+                            ("INDIRECT", "ns_indirect = ns_add", "nonsecure.c")):
         code = code.replace(key, str(tz_line(text, name)))
     script.write_text(code, encoding="utf-8")
     r = subprocess.run([sys.executable, "-m", "gdbtrace", *(argv or ("--config", CONFIG)),
@@ -293,8 +297,9 @@ def test_step_through_the_nonsecure_call(serial, tmp_path):
 
 
 def test_steps_across_the_worlds(serial, tmp_path):
-    """Step, Step.Over et Finish aux changements de monde, chacun une seule reprise vue de
-    l'extérieur, sans breakpoint masqué laissé chez gdb. Sans GdbTrace, gdb enjambe la fonction
+    """Step, Step.Over et Finish aux changements de monde (appel direct ou par pointeur d'une
+    fonction d'entrée), chacun une seule reprise vue de l'extérieur, sans breakpoint masqué
+    laissé chez gdb. Sans GdbTrace, gdb enjambe la fonction
     d'entrée (Step), s'arrête dans le rappel non sécurisé (Step.Over d'un BLXNS) et ne revient
     jamais du rappel (Finish : la cible repart sans fin)."""
     out = batch(serial, WORLD_STEPS, tmp_path)
@@ -318,6 +323,10 @@ def test_steps_across_the_worlds(serial, tmp_path):
     assert at("suite") == (["secure_visit", body("    back();") + 1], "end-stepping-range"), out
     assert at("enjambe") == (["ns_step", body("if ((ns_loops & 7u)", "nonsecure.c")],
                              "end-stepping-range"), out
+    # appel par pointeur (blx r3) d'une fonction d'entrée
+    assert at("pointeur") == (["secure_add", body("secure_calls++")], "end-stepping-range"), out
+    assert at("fin_pointeur") == (["ns_main", body("ns_indirect = ns_add", "nonsecure.c")],
+                                  "function-finished"), out
 
 
 def gui_scenario(out):
