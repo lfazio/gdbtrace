@@ -374,9 +374,14 @@ def test_rtos_tools(client, rtos_elf):
     import time
     c = client
     c("connect", args=os.path.relpath(rtos_elf, ROOT))
-    c("go", wait=0)
-    time.sleep(0.8)
-    c("halt")
+    for _ in range(10):         # producer suspendue (le plus souvent) : la courante n'a rien à charger
+        c("go", wait=0)
+        time.sleep(0.8)
+        c("halt")
+        if "*producer" not in c("rtos"):
+            break
+    else:
+        raise AssertionError("producer toujours courante à l'arrêt")
     times = c("task_times")
     assert "journal des tâches en RAM" in times and "worker" in times
     assert "#0" in c("task", name="sleeper")

@@ -1336,6 +1336,54 @@ def test_go_after_a_target_reports_its_end(app):
     assert "Programme terminé sur la cible" in app.status.get()
 
 
+def test_hidden_views_refreshed_one_by_one(app):
+    """Après un arrêt, les vues à l'écran tout de suite, les cachées ensuite, une par rappel de la
+    pompe : l'interface reprend la main entre deux (0,93 s figée sur la F446 avant). Aucune vue
+    cachée si la cible a repris ; un rafraîchissement plus récent remplace l'ancien ; pendant
+    une programmation, elles attendent sa fin (gdb occupé)."""
+    s = app.session
+    pump(app, lambda: False, timeout=0.3)
+    views = list(app.views.views)
+    shown = {v for v in views if app.views.visible(v)}
+    hidden = set(views) - shown
+    assert shown and hidden
+    calls = []
+    for v in views:
+        v.refresh = lambda v=v: calls.append(v)
+    try:
+        app.views.refresh_all()
+        assert set(calls) == shown and len(calls) == len(shown)
+        assert app.pump._q.qsize() >= len(hidden)              # un rappel par vue cachée
+        assert pump(app, lambda: len(calls) == len(views))
+        assert set(calls) == set(views)
+
+        calls.clear()                                          # la cible repart avant
+        app.views.refresh_all()
+        s.state = "running"
+        pump(app, lambda: False, timeout=0.3)
+        s.state = "stopped"
+        assert set(calls) == shown
+
+        calls.clear()                                          # deux de suite : un seul passage
+        app.views.refresh_all()
+        app.views.refresh_all()
+        assert pump(app, lambda: set(calls) == set(views))
+        pump(app, lambda: False, timeout=0.3)
+        assert all(calls.count(v) == 1 for v in hidden) and all(calls.count(v) == 2 for v in shown)
+
+        calls.clear()                                          # programmation en cours
+        app._exclusive = "programmation de test"
+        app.views.refresh_all()
+        pump(app, lambda: False, timeout=0.4)
+        assert set(calls) == shown
+        app._exclusive = None
+        assert pump(app, lambda: set(calls) == set(views))
+    finally:
+        app._exclusive = None
+        for v in views:
+            del v.refresh
+
+
 def test_refresh_after_a_resume_is_not_an_error(app):
     """Un script relance la cible juste après un arrêt : le rafraîchissement des vues, encore en
     cours, voit gdb refuser (« Selected thread is running »). Vue périmée, pas une erreur ; une

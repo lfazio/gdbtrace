@@ -838,10 +838,10 @@ class App:
             self._program_changed(session.elf, refresh=False)
         if session.target is not None and session.state != "disconnected":
             self._setup_live(session.target)
+        self._leave_home()                      # avant : la source à l'écran est rafraîchie tout de suite
         if session.state == "stopped":
             self.refresh_all()
         self.update_status()
-        self._leave_home()
 
     def _leave_home(self) -> None:
         """Une session commence : la source remplace la page d'accueil au premier plan."""

@@ -438,7 +438,11 @@ par tour. Un fil de calcul Python prend le GIL au thread GUI : chaque appel Tk a
 ensuite l'intervalle de bascule (réduit à 0,5 ms par `App`). Donc peu d'appels Tk par rendu
 (une image pour la chronologie des tâches, un seul `insert` par vue texte,
 `view_base.insert_rows` pour les lignes d'un Treeview), pas de rendu
-périodique d'une vue cachée (`View.shown`, `redraw_when_shown`), et pas de rendu complet de
+périodique d'une vue cachée (`View.shown`, `redraw_when_shown`) ; après un arrêt, `ViewManager.refresh_all`
+rafraîchit tout de suite les vues à l'écran (`visible` : onglet choisi, plus tôt que `winfo_ismapped`),
+les autres une par rappel de la pompe (`_refresh_later` : rien si la cible a repris ou si un
+rafraîchissement plus récent suit ; attente pendant une programmation, `App.busy`) — lire une vue
+cachée juste après demande de pomper ; et pas de rendu complet de
 la trace tant qu'elle change (`View.trace_settling`). Le décodage ETM cède la place quand
 la pompe exécute des rappels (`EventPump.busy` → `TraceManager.gui_busy`). `App.busy`
 (programmation de la flash) refuse les commandes de marche. Connexion : cœur, tables ROM et

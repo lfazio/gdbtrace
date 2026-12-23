@@ -220,11 +220,54 @@ class ViewManager:
 
     # ---- diffusion d'événements
     def refresh_all(self) -> None:
+        """Après un arrêt (ou un changement de frame, de mémoire…) : les vues à l'écran tout de
+        suite, les autres une par une par la pompe, chacune son rappel. Tout rafraîchir d'un
+        seul tenant figeait l'interface (0,9 s sur la F446, plus de la moitié pour des vues
+        cachées) ; la pompe rend la main à Tk dès qu'un tour dépasse 100 ms. Une vue en attente
+        n'est plus rafraîchie si la cible a repris entre-temps, ou si un rafraîchissement plus
+        récent s'en charge (`_refresh_token`)."""
         s = getattr(self.app, "session", None)
         if s is not None and s.non_stop:        # non-stop : les vues lisent le thread suivi
             self.app.safe(s.select_focus)
+        self._refresh_token = token = getattr(self, "_refresh_token", 0) + 1
+        pump = getattr(self.app, "pump", None)
+        later = []
         for v in list(self.views):
-            self.app.safe_refresh(v.refresh)
+            if pump is None or self.visible(v):
+                self.app.safe_refresh(v.refresh)
+            else:
+                later.append(v)
+        stop = s.stop_count if s is not None else None
+        for v in later:
+            pump.post(self._refresh_later, v, token, stop)
+
+    def visible(self, view: View) -> bool:
+        """La vue sera à l'écran au prochain dessin : onglet choisi de son notebook, ou fenêtre
+        flottante ouverte. Plus tôt que `View.shown` (`winfo_ismapped`) : un onglet choisi dans le
+        même rappel n'est pas encore affiché."""
+        try:
+            top = self.toplevels.get(view)
+            if top is not None:
+                return top.state() not in ("withdrawn", "iconic")
+            name = self.where(view)
+            return view.shown if name is None else self.notebooks[name].select() == str(view)
+        except tk.TclError:
+            return False
+
+    def _refresh_later(self, view: View, token: int, stop: int | None) -> None:
+        if token != self._refresh_token or view not in self.views:
+            return
+        s = getattr(self.app, "session", None)
+        if s is not None and (s.state != "stopped" or s.stop_count != stop):
+            return                              # cible repartie : le prochain arrêt la rafraîchira
+        if getattr(self.app, "busy", None):
+            # programmation de la flash : gdb occupé, la vue l'attendrait (1,5 s sur la F446) ;
+            # elle repasse ensuite, sauf si l'arrêt d'après programmation la rafraîchit
+            self.app.root.after(100, self.app.pump.post, self._refresh_later, view, token, stop)
+            return
+        if s is not None and s.non_stop:
+            self.app.safe(s.select_focus)
+        self.app.safe_refresh(view.refresh)
 
     def running_all(self) -> None:
         for v in list(self.views):
