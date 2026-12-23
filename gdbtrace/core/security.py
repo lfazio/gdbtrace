@@ -8,9 +8,17 @@ courant, comparé à `msp_s`, `psp_s`, `msp_ns`, `psp_ns` (registres que gdb exp
 à extension de sécurité). La comparaison passe d'abord ; DSCSR départage.
 
 SAU (0xE000EDD0) : SAU_CTRL (ENABLE, ALLNS), SAU_TYPE.SREGION, SAU_RNR, SAU_RBAR, SAU_RLAR
-(NSC, ENABLE). Lisible depuis l'état sécurisé seulement (RAZ/WI depuis le non sécurisé) ;
-chaque région se lit en écrivant RNR, remis à sa valeur à la fin ; une écriture ignorée (QEMU
-8.2) ne laisse lisible que la région choisie par le firmware, dit par la note.
+(NSC, ENABLE). RAZ/WI pour un accès non sécurisé ; la sonde accède au SCS dans l'état courant
+du cœur, sauf DSCSR.SBRSELEN = 1 : banc sécurisé choisi par SBRSEL, le SAU se lit alors cœur
+arrêté dans le non sécurisé (N6 par ST-LINK_gdbserver) ; DSCSR non écrit (QEMU) : illisible
+depuis le non sécurisé, dit. Chaque région se lit en écrivant RNR, remis à sa valeur à la fin ; une
+écriture ignorée (QEMU 8.2) ne laisse lisible que la région choisie par le firmware, dit par la
+note.
+
+Registres bancaires du SCS (MPU, VTOR, CFSR…) vus par la sonde : le banc de l'état courant du
+cœur, sauf DSCSR.SBRSELEN = 1, qui choisit le banc par SBRSEL (`banked_scs`). L'alias non
+sécurisé 0xE002xxxx est réservé au logiciel sécurisé : lu à 0 par la sonde de la N6 dans les
+deux états, il ne sert que là où DSCSR ne s'écrit pas (QEMU).
 
 Pile : gdb s'arrête au changement de monde.
 - Sécurisé appelé par le non sécurisé (SG) : gdb donne le premier cadre non sécurisé (son lr
@@ -19,7 +27,10 @@ Pile : gdb s'arrête au changement de monde.
 - Non sécurisé appelé par le sécurisé (BLXNS) : gdb donne le pseudo-cadre FNC_RETURN
   (0xFEFFFFFF) et ne lit pas la pile sécurisée. Le cadre FNC_RETURN (adresse de retour, RETPSR
   partiel) est en haut de la pile sécurisée du moment de l'appel ; la suite se déroule depuis
-  l'adresse de retour.
+  l'adresse de retour. Un ARMv8.1-M (M55, M85) appelle le non sécurisé par une séquence
+  en ligne de GCC (`stmdb sp!, {r4-r11}`, `sub sp, #n`, `vlstm`, `clrm`, `blxns`) sans CFI :
+  r4-r11 de l'appelant (r7 : pointeur de cadre à -O0) sont repris dans la pile sécurisée et sp
+  y est remis comme après la séquence (`_inline_nscall`).
 Pour dérouler l'autre côté, les registres du cadre (r0-r12, sp, lr, pc) sont écrits le temps de
 demander la pile à gdb, puis remis (`_context`) : gdb n'a pas d'autre moyen de partir d'un
 cadre arbitraire. Lecture de la pile sécurisée depuis l'état non sécurisé : refusée sous QEMU
@@ -38,8 +49,10 @@ SAU_TYPE = 0xE000EDD4
 SAU_RNR = 0xE000EDD8
 SAU_RBAR = 0xE000EDDC
 SAU_RLAR = 0xE000EDE0
-#: alias non sécurisé du SCS (0xE002E000), lisible depuis l'état sécurisé : MPU_NS, CFSR_NS…
+#: alias non sécurisé du SCS (0xE002E000), pour le logiciel sécurisé : MPU_NS, CFSR_NS… (la
+#: sonde de la N6 le lit à 0 : `banked_scs` passe d'abord par DSCSR.SBRSEL)
 SCS_NS_OFFSET = 0x20000
+DSCSR_SBRSELEN, DSCSR_SBRSEL, DSCSR_CDSKEY = 1, 2, 1 << 17
 
 #: registres bancaires (suffixes _s et _ns), dans l'ordre de la vue Registres
 BANKED = ("msp", "psp", "msplim", "psplim", "control", "primask", "basepri", "faultmask")
@@ -48,8 +61,8 @@ CONTEXT = tuple(f"r{i}" for i in range(13)) + ("sp", "lr", "pc")
 #: changements de monde suivis au plus dans une pile
 MAX_SWITCHES = 8
 
-SAU_NOTE_NS = ("SAU illisible depuis l'état non sécurisé (RAZ) : arrêter le cœur dans le "
-               "monde sécurisé")
+SAU_NOTE_NS = ("SAU illisible depuis l'état non sécurisé (RAZ : le serveur accède dans l'état "
+               "du cœur, DSCSR.SBRSEL non écrit) : arrêter le cœur dans le monde sécurisé")
 SAU_NOTE_RNR = ("sélection de région ignorée par le serveur (le gdbstub de QEMU 8.2 n'écrit pas "
                 "dans les registres du cœur) : seule la région choisie par le firmware (SAU_RNR) "
                 "est décodée")
@@ -147,8 +160,9 @@ class SauRegion:
     def row(self) -> tuple:
         """Ligne de la vue : active, début, fin, taille, attribut."""
         from .mpu import _size_text
+        size = _size_text(self.limit - self.base + 1) if self.limit >= self.base else "—"
         return ("oui" if self.enabled else "non", f"{self.base:#010x}", f"{self.limit:#010x}",
-                _size_text(self.limit - self.base + 1), self.attribute)
+                size, self.attribute)
 
     def as_dict(self) -> dict:
         return {"région": self.number, "active": self.enabled, "début": self.base,
@@ -207,10 +221,11 @@ def decode_sau(number: int, rbar: int, rlar: int) -> SauRegion:
 
 def read_sau(read_u32: Callable[[int], int], write_u32: Callable[[int, int], None] | None,
              secure: bool | None = True) -> SauState:
-    """SAU de la cible arrêtée. `secure` False : état non sécurisé, SAU illisible (RAZ)."""
-    if secure is False:
-        return SauState(0, 0, note=SAU_NOTE_NS, readable=False)
+    """SAU de la cible arrêtée. `secure` False : cœur dans l'état non sécurisé ; lu quand même
+    (sonde à débogage sécurisé), illisible si tout vaut 0 (RAZ : accès dans l'état du cœur)."""
     stype, ctrl = read_u32(SAU_TYPE), read_u32(SAU_CTRL)
+    if secure is False and not stype and not ctrl:
+        return SauState(0, 0, note=SAU_NOTE_NS, readable=False)
     sregion = stype & 0xFF
     state = SauState(ctrl, sregion)
     if sregion == 0:
@@ -245,8 +260,55 @@ def read_sau(read_u32: Callable[[int], int], write_u32: Callable[[int, int], Non
 
 
 def session_sau(session, state: SecurityState | None = None) -> SauState:
+    """SAU vu par la sonde ; cœur arrêté dans le non sécurisé, par le banc sécurisé du SCS
+    (DSCSR.SBRSEL) si le serveur l'écrit, sinon lu tel quel (RAZ : illisible, dit)."""
     state = state or security_state(session)
-    return read_sau(session.read_u32, session.write_u32, None if state is None else state.secure)
+    secure = None if state is None else state.secure
+    if secure is False:
+        try:
+            with banked_scs(session, "S", state):
+                return read_sau(session.read_u32, session.write_u32, True)
+        except ValueError:      # DSCSR non écrit : accès dans l'état du cœur
+            pass
+    return read_sau(session.read_u32, session.write_u32, secure)
+
+
+# ====================================================================== registres bancaires du SCS
+@contextmanager
+def banked_scs(session, world: str, state: SecurityState | None = None):
+    """Le temps du bloc, les registres bancaires du SCS (MPU, VTOR, CFSR…) de `world` (« S » ou
+    « NS ») tels que la sonde les voit : rend le décalage à ajouter à leur adresse, 0 ou l'alias
+    non sécurisé (`SCS_NS_OFFSET`). DSCSR.SBRSELEN / SBRSEL si le serveur l'écrit (relu), remis
+    ensuite ; sinon le banc de l'état courant, ou l'alias depuis l'état sécurisé (QEMU). Lève
+    ValueError si le banc demandé est inaccessible (cœur non sécurisé, banc sécurisé)."""
+    state = state or security_state(session)
+    current = None if state is None else ("S" if state.secure else "NS")
+    try:
+        dscsr = session.read_u32(DSCSR)
+    except Exception:  # noqa: BLE001 - DSCSR illisible : alias ou banc courant
+        dscsr = None
+    chosen = False
+    if dscsr is not None:
+        want = DSCSR_SBRSELEN | (DSCSR_SBRSEL if world == "S" else 0)
+        try:
+            session.write_u32(DSCSR, DSCSR_CDSKEY | want)     # CDSKEY : CDS inchangé
+            chosen = session.read_u32(DSCSR) & 3 == want
+        except Exception:  # noqa: BLE001 - écriture refusée : alias ou banc courant
+            chosen = False
+    try:
+        if chosen or world == current:
+            yield 0
+        elif world == "NS" and current == "S":
+            yield SCS_NS_OFFSET
+        else:
+            raise ValueError("registres sécurisés du SCS : inaccessibles cœur arrêté dans le "
+                             "monde non sécurisé (DSCSR.SBRSEL non écrit par le serveur)")
+    finally:
+        if chosen:
+            try:
+                session.write_u32(DSCSR, DSCSR_CDSKEY | (dscsr & 3))
+            except Exception:  # noqa: BLE001 - laissé tel quel : dit par aucune vue
+                pass
 
 
 # ====================================================================== pile des deux mondes
@@ -333,6 +395,7 @@ def world_backtrace(session, state: SecurityState | None = None,
     out: list[WorldFrame] = []
     world = "S" if state.secure else "NS"
     pending_secure_sp: int | None = None      # haut de la pile sécurisée à l'appel non sécurisé
+    handler_sp: int | None = None             # MSP_S à l'entrée d'un gestionnaire sécurisé pris du NS
     ctx: dict[str, int] | None = None         # None : registres réels
     skip_first = False
     first_note = ""
@@ -363,12 +426,12 @@ def world_backtrace(session, state: SecurityState | None = None,
                     break
                 if is_fnc_return(f.pc):
                     out.append(WorldFrame(f, world, "retour vers le monde sécurisé (FNC_RETURN)"))
-                    nxt, by_gdb = _secure_caller(session, thread, i, cur, pending_secure_sp,
-                                                 secure_read, out)
+                    nxt, by_gdb, at = _secure_caller(session, thread, i, cur, pending_secure_sp,
+                                                     secure_read, out, handler_sp)
                     pending_secure_sp = None
                     if nxt is not None:
                         world = "S"
-                        first_note = f"appelant sécurisé (cadre FNC_RETURN à {nxt['sp'] - 8:#010x})"
+                        first_note = f"appelant sécurisé (cadre FNC_RETURN à {at:#010x})"
                         if not by_gdb:          # gdb ne lit pas la pile sécurisée : ce cadre seul
                             only_first = True
                             first_note += (" ; pile sécurisée lue hors de gdb, non déroulée "
@@ -377,10 +440,16 @@ def world_backtrace(session, state: SecurityState | None = None,
                 if _magic_exception(f):
                     out.append(WorldFrame(f, world, "exception"))
                     try:
-                        exc = _frame_regs(session, thread, i, ("pc",)).get("pc", f.pc)
+                        pseudo = _frame_regs(session, thread, i, ("pc", "sp"))
                     except Exception:  # noqa: BLE001 - EXC_RETURN illisible : monde inchangé
-                        exc = f.pc
+                        pseudo = {}
+                    exc = pseudo.get("pc", f.pc)
                     if exc & 0xFF000000 == 0xFF000000:
+                        if world == "S" and not exc >> 6 & 1 and "sp" in pseudo:
+                            # gestionnaire sécurisé qui a interrompu le NS : son cadre est sur
+                            # MSP_S ; le sp du pseudo-cadre est MSP_S à l'entrée, celui que le
+                            # monde NS a laissé (cadre FNC_RETURN d'un appel BLXNS en Thread)
+                            handler_sp = pseudo["sp"]
                         world = "S" if exc >> 6 & 1 else "NS"     # EXC_RETURN.S
                     continue
                 if world == "S" and i >= 1:
@@ -416,16 +485,21 @@ class _nullcontext:
         return False
 
 
-def _secure_caller(session, thread, level, cur, pending_secure_sp, secure_read, out):
+def _secure_caller(session, thread, level, cur, pending_secure_sp, secure_read, out,
+                   handler_sp=None):
     """Pseudo-cadre FNC_RETURN au niveau `level` : (registres du cadre sécurisé appelant, lus
-    par gdb ?), ou (None, False) : pile sécurisée illisible, dit par une note."""
+    par gdb ?, adresse du cadre FNC_RETURN), ou (None, False, None) : pile sécurisée illisible ou cadre FNC_RETURN introuvable, dit
+    par une note. `handler_sp` : MSP_S à l'entrée du gestionnaire sécurisé qui a interrompu le
+    non sécurisé (le MSP_S courant porte en plus le cadre du gestionnaire)."""
     regs = _frame_regs(session, thread, level, CONTEXT + ("xpsr",))
     if pending_secure_sp is not None:
         sp = pending_secure_sp
     else:
         above = _frame_regs(session, thread, level - 1, ("xpsr",)) if level else {}
         handler = bool(above.get("xpsr", cur.get("xpsr", 0)) & 0x1FF)
-        sp = cur.get(stack_name("S", handler, cur.get("control_s", 0)), cur.get("msp_s", 0))
+        name = stack_name("S", handler, cur.get("control_s", 0))
+        sp = handler_sp if name == "msp_s" and handler_sp is not None else \
+            cur.get(name, cur.get("msp_s", 0))
     by_gdb = True
     try:
         data = session.read_memory(sp, 8)
@@ -439,7 +513,102 @@ def _secure_caller(session, thread, level, cur, pending_secure_sp, secure_read, 
             data = b""
     if len(data) < 8:
         out[-1].note += f" ; pile sécurisée illisible depuis l'état non sécurisé ({sp:#010x})"
-        return None, False
+        return None, False, None
     ret = int.from_bytes(data[:4], "little")
+    read = session.read_memory if by_gdb else secure_read
+    call = None
+    if in_code(session, (ret & ~1) - 2):
+        try:
+            call = int.from_bytes(read((ret & ~1) - 2, 2), "little")
+        except Exception:  # noqa: BLE001 - code illisible : pas un retour d'appel
+            call = None
+    if call is None or call & 0xFF87 != 0x4784:
+        # un retour FNC_RETURN suit toujours un BLXNS : sinon la pile sécurisée n'est pas celle
+        # de l'appel, et gdb déroulerait n'importe quoi (lectures à des adresses quelconques,
+        # qui ont bloqué le bus d'une STM32N6)
+        out[-1].note += f" ; cadre FNC_RETURN introuvable à {sp:#010x} (pas de BLXNS avant {ret:#010x})"
+        return None, False, None
     regs.update(pc=ret & ~1, sp=sp + 8)
-    return regs, by_gdb
+    saved = _inline_nscall(read, ret & ~1, sp + 8)
+    if saved:
+        regs.update(saved)
+    return regs, by_gdb, sp
+
+
+_CODE_RANGES: dict[tuple, list[tuple[int, int]]] = {}
+
+
+def in_code(session, addr: int) -> bool:
+    """`addr` est-elle dans une section exécutable des ELF de la session (programme et symboles
+    ajoutés) ? Sans ELF lisible : oui (rien pour en juger). Une adresse de retour prise dans une
+    pile mal située ne doit jamais être lue telle quelle : sur une STM32N6, la lecture d'une
+    adresse sans mémoire par la sonde a bloqué le port d'accès du cœur jusqu'à une coupure."""
+    import os
+    elf = getattr(session, "elf", None)
+    files = [(elf, 0)] + [tuple(e) for e in getattr(session, "extra_symbols", ())]
+    files = [(p, o) for p, o in files if isinstance(p, str) and os.path.isfile(p)]
+    if not files:
+        return True
+    key = tuple((p, o, os.path.getmtime(p)) for p, o in files)
+    ranges = _CODE_RANGES.get(key)
+    if ranges is None:
+        from elftools.elf.elffile import ELFFile
+        ranges = []
+        for p, o in files:
+            try:
+                with open(p, "rb") as fh:
+                    for sec in ELFFile(fh).iter_sections():
+                        if sec["sh_flags"] & 0x4 and sec["sh_size"]:      # SHF_EXECINSTR
+                            lo = sec["sh_addr"] + (o or 0)
+                            ranges.append((lo, lo + sec["sh_size"]))
+            except Exception:  # noqa: BLE001 - ELF illisible : ignoré
+                continue
+        _CODE_RANGES[key] = ranges
+    return not ranges or any(lo <= addr < hi for lo, hi in ranges)
+
+
+def _inline_nscall(read, ret: int, sp: int) -> dict[str, int] | None:
+    """Appel non sécurisé en ligne (GCC, ARMv8.1-M) qui revient à `ret`, pile sécurisée `sp`
+    juste après le cadre FNC_RETURN : `stmdb sp!, {liste}`, `sub sp, #n` (facultatif), puis
+    seulement `vlstm sp` / `clrm` avant `blxns`. Rend les registres de la liste repris dans la
+    pile et sp comme après la séquence, ou None (autre code : `__gnu_cmse_nonsecure_call` de
+    l'ARMv8.0-M a sa CFI, gdb le déroule)."""
+    try:
+        code = read(ret - 40, 40)
+    except Exception:  # noqa: BLE001 - code illisible : pas de reprise
+        return None
+    if len(code) < 40:
+        return None
+    hw = [int.from_bytes(code[i:i + 2], "little") for i in range(0, 40, 2)]
+    if hw[-1] & 0xFF87 != 0x4784:                       # blxns rN
+        return None
+    for start in range(len(hw) - 3, -1, -1):
+        if hw[start] != 0xE92D or hw[start + 1] & 0xA000:   # stmdb sp!, {…} sans sp ni pc
+            continue
+        regs, i, sub = hw[start + 1], start + 2, 0
+        while i < len(hw) - 1:
+            h = hw[i]
+            if h & 0xFF80 == 0xB080:                    # sub sp, #imm7*4
+                sub += (h & 0x7F) * 4
+                i += 1
+            elif (h, hw[i + 1] if i + 1 < len(hw) else None) == (0xEC2D, 0x0A00):   # vlstm sp
+                i += 2
+            elif h == 0xE89F:                           # clrm {…}
+                i += 2
+            else:
+                break
+        if i != len(hw) - 1:
+            continue
+        names = [f"r{n}" for n in range(13) if regs >> n & 1]
+        if not names:
+            return None
+        try:
+            words = read(sp + sub, 4 * len(names))
+        except Exception:  # noqa: BLE001
+            return None
+        if len(words) < 4 * len(names):
+            return None
+        out = {n: int.from_bytes(words[4 * k:4 * k + 4], "little") for k, n in enumerate(names)}
+        out["sp"] = sp + sub + 4 * len(names)
+        return out
+    return None

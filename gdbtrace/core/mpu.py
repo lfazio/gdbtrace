@@ -15,7 +15,7 @@ ignore cette écriture (le gdbstub de QEMU 8.2, pour tout registre de périphér
 région déjà choisie est lisible (ARMv7-M), ou son groupe de quatre par les alias (ARMv8-M) ;
 la note le dit, rien n'est inventé. MPU sécurisée et non sécurisée de TrustZone : à
 0xE000ED90, celle de l'état courant du cœur ; depuis l'état sécurisé, la MPU non sécurisée par
-l'alias du SCS (0xE002ED90, `session_mpu(nonsecure=True)`).
+DSCSR.SBRSEL, sinon l'alias du SCS (0xE002ED90, `session_mpu(nonsecure=True)`).
 """
 from __future__ import annotations
 
@@ -122,7 +122,8 @@ class MpuRegion:
         subs = ("désactivées : " + ",".join(map(str, self.subregions_off))) if self.subregions_off else ""
         xn = "XN" + (" PXN" if self.pxn else "") if self.xn else ("PXN" if self.pxn else "")
         return ("oui" if self.enabled else "non", f"{self.base:#010x}", f"{self.limit:#010x}",
-                _size_text(self.size), subs, self.access(), xn, self.memory)
+                _size_text(self.size) if self.limit >= self.base else "—", subs, self.access(), xn,
+                self.memory)
 
     def as_dict(self) -> dict:
         return {"région": self.number, "active": self.enabled, "début": self.base, "fin": self.limit,
@@ -254,18 +255,23 @@ def read_mpu(read_u32: Callable[[int], int], write_u32: Callable[[int, int], Non
 
 def session_mpu(session, nonsecure: bool = False) -> MpuState:
     """MPU d'une session arrêtée, architecture d'après CPUID. TrustZone : celle de l'état
-    courant, ou la non sécurisée (`nonsecure`, par l'alias depuis l'état sécurisé)."""
+    courant, ou la non sécurisée (`nonsecure` : DSCSR.SBRSEL, sinon l'alias depuis l'état
+    sécurisé, `security.banked_scs`)."""
     from .fault import core_arch
-    from .security import SCS_NS_OFFSET, security_state
+    from .security import banked_scs, security_state
     arch = core_arch(session.read_u32(0xE000ED00))
     sec = security_state(session) if arch.startswith("ARMv8-M") else None
     if nonsecure and sec is None:
         raise ValueError("MPU non sécurisée : le cœur n'a pas l'extension de sécurité (TrustZone)")
     if sec is not None:
-        alias = nonsecure and sec.secure is True
-        state = read_mpu(session.read_u32, session.write_u32, arch, SCS_NS_OFFSET if alias else 0)
-        state.world = "non sécurisée" if nonsecure or sec.secure is False else (
-            "sécurisée" if sec.secure else "")
+        if sec.secure is None and not nonsecure:
+            state = read_mpu(session.read_u32, session.write_u32, arch)
+            state.world = ""
+            return state
+        world = "NS" if nonsecure or sec.secure is False else "S"
+        with banked_scs(session, world, sec) as offset:
+            state = read_mpu(session.read_u32, session.write_u32, arch, offset)
+        state.world = "non sécurisée" if world == "NS" else "sécurisée"
         return state
     if arch == "ARMv6-M":
         try:

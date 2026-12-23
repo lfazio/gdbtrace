@@ -86,10 +86,108 @@ def test_sau_decoding_and_attribution():
     assert regs[security.SAU_RNR] == 2                          # sélection du firmware remise
     assert (st.attribution(0x00200100), st.attribution(0x10100004), st.attribution(0x10000000)) == \
         ("NS", "NSC", "S")
-    assert security.read_sau(read, write, secure=False).summary().startswith("SAU : SAU illisible")
+    # cœur dans le non sécurisé : lu quand même (sonde à débogage sécurisé, N6) ; RAZ sous QEMU
+    assert security.read_sau(read, write, secure=False).readable
+    assert security.read_sau(lambda a: 0, write, secure=False).summary().startswith("SAU : SAU illisible")
+    off = security.decode_sau(3, 0x24104000, 0)                 # région coupée, sans bornes
+    assert off.row()[0] == "non" and off.row()[3] == "—"
     regs[security.SAU_CTRL] = 2
     assert security.read_sau(read, write).attribution(0x10000000) == "NS"   # ALLNS
     assert security.is_fnc_return(0xFEFFFFFF) and not security.is_fnc_return(0xFFFFFFF9)
+
+
+class FakeScs:
+    """Sonde vers le SCS : DSCSR écrivable ou non, MPU_TYPE de chaque banc et de l'alias."""
+    def __init__(self, dscsr_writable, secure=True):
+        self.dscsr = 1 << 16 if secure else 0
+        self.writable, self.writes = dscsr_writable, []
+        self.state = security.SecurityState(secure, "test")
+
+    def read_u32(self, addr):
+        if addr == security.DSCSR:
+            return self.dscsr
+        if addr == 0xE000ED94:          # MPU_CTRL : 1 = banc sécurisé, 2 = non sécurisé
+            selected = self.dscsr & 1 and not self.dscsr & 2
+            return 2 if selected or not self.dscsr >> 16 & 1 else 1
+        if addr == 0xE000ED94 + security.SCS_NS_OFFSET:
+            return 2
+        return 0
+
+    def write_u32(self, addr, value):
+        self.writes.append((addr, value))
+        if addr == security.DSCSR and self.writable:
+            self.dscsr = self.dscsr & ~3 | value & 3     # CDSKEY : CDS inchangé
+
+
+def test_banked_scs_by_dscsr_then_alias():
+    """Banc non sécurisé du SCS : DSCSR.SBRSEL s'il s'écrit (N6 : l'alias y est lu à 0), remis
+    ensuite ; sinon l'alias depuis l'état sécurisé (QEMU) ; banc sécurisé inaccessible depuis le
+    non sécurisé sans DSCSR."""
+    p = FakeScs(dscsr_writable=True)
+    with security.banked_scs(p, "NS", p.state) as off:
+        assert off == 0 and p.read_u32(0xE000ED94 + off) == 2
+    assert p.dscsr == 1 << 16 and p.writes[-1] == (security.DSCSR, security.DSCSR_CDSKEY)
+    p = FakeScs(dscsr_writable=False)
+    with security.banked_scs(p, "NS", p.state) as off:
+        assert off == security.SCS_NS_OFFSET and p.read_u32(0xE000ED94 + off) == 2
+    with security.banked_scs(p, "S", p.state) as off:
+        assert off == 0
+    p = FakeScs(dscsr_writable=False, secure=False)
+    p.state = security.SecurityState(False, "test")
+    with pytest.raises(ValueError, match="inaccessibles"):
+        with security.banked_scs(p, "S", p.state):
+            pass
+
+
+class FakeSau(FakeScs):
+    """Sonde dont l'accès au SCS suit l'état du cœur, sauf DSCSR.SBRSEL (N6) : SAU lu à 0 par
+    un accès non sécurisé."""
+    def read_u32(self, addr):
+        secure = self.dscsr & 2 if self.dscsr & 1 else self.dscsr >> 16 & 1
+        if addr in (0xE000EDD0, 0xE000EDD4):         # SAU_CTRL, SAU_TYPE
+            return (1 if addr == 0xE000EDD0 else 8) if secure else 0
+        return super().read_u32(addr)
+
+
+def test_sau_from_the_nonsecure_state_by_dscsr():
+    """Cœur arrêté dans le non sécurisé : SAU lu par le banc sécurisé (DSCSR.SBRSEL), DSCSR
+    remis ; sans DSCSR écrivable, lu à 0 : illisible, dit."""
+    p = FakeSau(dscsr_writable=True, secure=False)
+    p.state = security.SecurityState(False, "test")
+    sau = security.session_sau(p, p.state)
+    assert sau.readable and sau.enabled and sau.sregion == 8 and p.dscsr == 0
+    p = FakeSau(dscsr_writable=False, secure=False)
+    p.state = security.SecurityState(False, "test")
+    sau = security.session_sau(p, p.state)
+    assert not sau.readable and "DSCSR.SBRSEL" in sau.note
+
+
+#: séquence d'appel non sécurisé en ligne de GCC (ARMv8.1-M), relevée dans examples/tz-n6
+INLINE_NSCALL = bytes.fromhex(
+    "2de9f00f"      # stmdb sp!, {r4-r11}
+    "a2b0"          # sub sp, #136
+    "2dec000a"      # vlstm sp
+    "9fe8f79f"      # clrm {r0-r2, r4-r12, APSR}
+    "9c47")         # blxns r3
+
+
+def test_inline_nonsecure_call_restores_callee_saved():
+    """Appelant sécurisé d'un BLXNS en ligne (M55) : r4-r11 repris dans la pile sécurisée, sp
+    comme après la séquence ; autre code (veneer de l'ARMv8.0-M) : rien."""
+    ret, sp = 0x3418067C, 0x341FEF30
+    mem = {ret - len(INLINE_NSCALL) + i: b for i, b in enumerate(INLINE_NSCALL)}
+    saved = sp + 136
+    for k in range(8):
+        for i, b in enumerate((0x40 + k).to_bytes(4, "little")):
+            mem[saved + 4 * k + i] = b
+
+    def read(addr, n):
+        return bytes(mem.get(addr + i, 0) for i in range(n))
+    regs = security._inline_nscall(read, ret, sp)
+    assert regs == {**{f"r{4 + k}": 0x40 + k for k in range(8)}, "sp": sp + 136 + 32}
+    for i in range(len(INLINE_NSCALL) - 2):
+        mem[ret - len(INLINE_NSCALL) + i] = 0              # pas de stmdb : pas de reprise
+    assert security._inline_nscall(read, ret, sp) is None
 
 
 @needs_qemu
@@ -164,6 +262,26 @@ def test_securefault_invep(tz):
     frames = security.world_backtrace(s, secure_read=live.read_physical)
     assert [(w.world, w.frame.func) for w in frames][:4:3] == [("S", "SecureFault_Handler"),
                                                                ("NS", "ns_main")]
+    # dans le corps du gestionnaire (son cadre empilé sur MSP_S, comme après un Break) : le
+    # cadre FNC_RETURN est au MSP_S de l'entrée (sp du pseudo-cadre), pas au MSP_S courant
+    entry = s.register("msp_s")
+    while s.register("msp_s") == entry:
+        s.step_asm()
+    names = [(w.world, w.frame.func) for w in security.world_backtrace(s, secure_read=live.read_physical)
+             if not security.is_fnc_return(w.frame.pc)]
+    assert names[3:] == [("NS", "ns_main"), ("NS", "NS_Reset_Handler"),
+                         ("S", "__gnu_cmse_nonsecure_call"), ("S", "start_nonsecure"), ("S", "main")]
+    # cadre FNC_RETURN faux (pas de BLXNS avant l'adresse de retour) : arrêt, dit, rien de déroulé
+    ret = live.read_physical(entry, 4)
+    s.write_u32(entry, 0x10000001)
+    try:
+        frames = security.world_backtrace(s, secure_read=live.read_physical)
+    finally:
+        s.write_u32(entry, int.from_bytes(ret, "little"))
+    assert security.is_fnc_return(frames[-1].frame.pc) and "introuvable" in frames[-1].note
+    # adresse hors du code (pile mal située) : jamais lue par la sonde
+    assert security.in_code(s, 0x10000224) and not security.in_code(s, 0x4D54535C)
+    assert not security.in_code(s, entry)
 
 
 @needs_qemu

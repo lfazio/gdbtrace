@@ -18,6 +18,15 @@ Le relais fait aussi ce que gdb ne sait pas faire avec ce serveur :
   main sans que gdb perde sa connexion ;
 - les paquets « O » (texte du serveur) arrivés hors d'une marche ou d'une commande monitor
   sont retirés : gdb les prendrait pour la réponse à sa requête (« Invalid hex digit 79 »).
+- pas à pas matériel annoncé (`hardware_step`) : ST-LINK_gdbserver fait `vCont;s` mais n'annonce
+  ni `vContSupported+` ni l'action `S` ; gdb pas à pas alors en logiciel, un breakpoint sur
+  l'instruction suivante d'après son propre décodeur, qui ne connaît pas toutes celles de
+  l'ARMv8.1-M (CLRM, lu comme un LDM qui charge le pc : breakpoint à une adresse quelconque, le
+  cœur part et ne s'arrête plus). Le relais ajoute les deux annonces et ramène les actions à
+  signal (`S05`, `C02` : gdb ne livre pas de signal à un Cortex-M) à `s` et `c`. gdb reprend
+  alors par `vCont`, auquel ce serveur répond `OK` tout de suite (réponse du mode non-stop), puis
+  le paquet d'arrêt : en all-stop, ce `OK` est retiré (`_resume_ok`), sinon une requête du relais
+  envoyée pendant la marche le prendrait pour sa réponse.
 """
 from __future__ import annotations
 
@@ -71,6 +80,44 @@ def unrle(payload: bytes) -> bytes:
     return bytes(out)
 
 
+def plain_resume(text: str) -> str | None:
+    """Paquet de reprise de gdb sans signal (`vCont;S05:1` → `vCont;s:1`, `C02;adr` → `cadr`),
+    ou None s'il n'en porte pas : ST-LINK_gdbserver ne connaît que `s` et `c`."""
+    def plain(act: str) -> str:
+        if act[:1] in ("S", "C") and len(act) == 3 and _is_hex(act[1:]):
+            return act[0].lower()
+        return act
+    if text.startswith("vCont;"):
+        acts = []
+        for a in text[6:].split(";"):
+            act, sep, thread = a.partition(":")
+            acts.append(plain(act) + sep + thread)
+        new = "vCont;" + ";".join(acts)
+    elif text[:1] in ("S", "C") and len(text) >= 3 and _is_hex(text[1:3]):
+        rest = text[3:]
+        new = text[0].lower() + (rest[1:] if rest.startswith(";") else rest)
+    else:
+        return None
+    return new if new != text else None
+
+
+def _is_hex(t: str) -> bool:
+    return bool(t) and all(c in "0123456789abcdefABCDEF" for c in t)
+
+
+def with_hardware_step(asked: str, reply: bytes) -> bytes:
+    """Réponse du serveur à `asked` complétée pour que gdb pas à pas par le serveur :
+    `vContSupported+` dans celle de qSupported, `C` et `S` dans celle de `vCont?`."""
+    if asked.startswith("qSupported") and reply and b"vContSupported" not in reply:
+        return reply + b";vContSupported+"
+    if asked == "vCont?" and reply.startswith(b"vCont"):
+        acts = reply.split(b";")[1:]
+        for small, big in ((b"c", b"C"), (b"s", b"S")):
+            if small in acts and big not in acts:
+                reply += b";" + big
+    return reply
+
+
 def take_token(buf: bytearray) -> bytes | None:
     """Retire de `buf` le premier élément complet : b"+", b"-", b"\\x03" ou un paquet
     `$…#cc` / `%…#cc` ; None s'il est incomplet. Les octets parasites sont ignorés."""
@@ -107,8 +154,9 @@ class RspRelay:
     d'écoute pour gdb (0 : choisi par le système, lu ensuite dans `self.port`)."""
 
     def __init__(self, server: tuple[str, int], host: str = "127.0.0.1", port: int = 0,
-                 log=None):
+                 log=None, hardware_step: bool = True):
         self.server = server
+        self.hardware_step = hardware_step
         self.host = host
         self._listen = socket.socket()
         self._listen.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -130,6 +178,9 @@ class RspRelay:
         self.gdb_waiting = False      # gdb attend la réponse à une requête
         self._noack_asked = False
         self._monitor = False         # commande monitor en cours (qRcmd : paquets O légitimes)
+        self._asked = ""              # dernière requête de gdb (réponse complétée : hardware_step)
+        self._non_stop = False        # QNonStop:1 demandé par gdb
+        self._resume_ok = False       # vCont envoyé en all-stop : `OK` du serveur à retirer
         self._acks: collections.deque[str] = collections.deque()   # « gdb » / « relay »
         self._inflight: _Job | None = None
         #: requêtes de la poignée de main de gdb (jusqu'à sa première lecture de registres),
@@ -298,6 +349,7 @@ class RspRelay:
             return
         if self._inflight is not None:
             self._sent_at = time.monotonic()
+            _trace("job>", self._inflight.packet)
             self._srv.sendall(self._inflight.packet)
             if not self.noack:
                 self._acks.append("relay")
@@ -308,6 +360,15 @@ class RspRelay:
         if tok[:1] in (b"$", b"%"):
             p = payload_of(tok)
             text = p.decode(errors="replace")
+            if self.hardware_step and (plain := plain_resume(text)) is not None:
+                text, p = plain, plain.encode()
+                tok = frame(p)
+                _trace("gdb>", tok)
+            self._asked = text
+            if text.startswith("QNonStop:"):
+                self._non_stop = text.endswith("1")
+            if text.startswith("vCont;") and not self._non_stop:
+                self._resume_ok = True
             if text.startswith(RESUME) and not text.startswith("vCont?"):
                 self.running = True
             elif text == "k":
@@ -337,6 +398,15 @@ class RspRelay:
             return
         p = payload_of(tok)
         console = p[:1] == b"O" and p != b"OK"
+        if self._resume_ok and not console:
+            # premier paquet après un vCont : `OK` de ST-LINK_gdbserver, jamais une réponse
+            # (le serveur répond dans l'ordre : une requête du relais envoyée après le vCont
+            # a sa réponse ensuite)
+            self._resume_ok = False
+            if p == b"OK":
+                if not self.noack:
+                    self._srv.sendall(b"+")
+                return
         if self._inflight is not None and not console and not (
                 self.running and p[:1] in (b"S", b"T", b"W", b"X", b"F")):
             job, self._inflight = self._inflight, None
@@ -357,6 +427,10 @@ class RspRelay:
             self._monitor = False
             if self._noack_asked and p == b"OK":
                 self.noack = True
+            if self.hardware_step and tok[:1] == b"$":
+                full = with_hardware_step(self._asked, unrle(p))
+                if full != unrle(p):
+                    tok = frame(full)
         self._gdb.sendall(tok)
 
     # ------------------------------------------------------------------ reset

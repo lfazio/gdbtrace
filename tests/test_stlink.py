@@ -102,8 +102,18 @@ class FakeServer:
                     if 0x1000 <= a < 0x1000 + len(self.mem):
                         self.mem[a - 0x1000:a - 0x1000 + len(data) // 2] = bytes.fromhex(data)
                     send("OK")
-                elif p in ("c", "vCont;c"):
+                elif p == "c":
                     self.running = True             # réponse : le paquet d'arrêt, plus tard
+                elif p == "vCont;c":
+                    send("OK")                      # ST-LINK_gdbserver : OK, puis l'arrêt
+                    self.running = True
+                elif p == "vCont?":
+                    send("vCont;c;s;t")             # comme ST-LINK_gdbserver : ni C ni S
+                elif p == "s":
+                    send("T05")
+                elif p in ("vCont;s", "vCont;s:1"):
+                    send("OK")
+                    send("T05")
                 elif p == "D":
                     send("OK")
                 else:
@@ -206,6 +216,28 @@ def test_relay_reset_reconnects_and_replays_the_handshake(relay):
     assert second[:3] == ["qSupported:swbreak+;hwbreak+", "QStartNoAckMode", "?"]
     assert gdb.ask("m1000,1") == "00"                       # gdb n'a rien vu
     assert len(srv.connections) == 2
+
+
+def test_relay_announces_hardware_step(relay):
+    """gdb pas à pas par le serveur : vContSupported+ et l'action S annoncés (sinon gdb pas à
+    pas en logiciel, d'après son décodeur : CLRM de l'ARMv8.1-M mal lu) ; actions à signal
+    ramenées à s / c, les seules du serveur."""
+    srv, r = relay
+    g = Gdb(r.port)
+    assert "vContSupported+" in g.ask("qSupported:swbreak+;hwbreak+;vContSupported+")
+    assert g.ask("vCont?") == "vCont;c;s;t;C;S"
+    assert g.ask("vCont;S05:1") == "T05" and g.ask("S05") == "T05"
+    assert srv.connections[-1][-2:] == ["vCont;s:1", "s"]
+    assert g.ask("m1000,4") == "00010203"
+    # vCont en all-stop : le `OK` du serveur n'est ni la réponse de gdb ni celle d'une requête
+    # du relais envoyée pendant la marche
+    g.send("vCont;c")
+    mem = RelayMemory(r)
+    for _ in range(20):
+        assert mem.read(0x1010, 4) == bytes(range(16, 20))
+    g.c.sendall(b"\x03")
+    assert g.reply() == "S02"
+    assert g.ask("m1000,4") == "00010203"
 
 
 def test_relay_fails_requests_without_gdb():

@@ -382,13 +382,14 @@ def analyze(session) -> FaultReport:
                 report.registers.update({"SFSR": sfsr, "SFAR": sfar})
         ns_causes = []
         if arch.startswith("ARMv8-M"):
-            from .security import SCS_NS_OFFSET, security_state
+            from .security import banked_scs, security_state
             sec = security_state(session)
             if sec is not None:
                 report.security = sec.text()
-                if sec.secure:          # fautes du monde non sécurisé : CFSR bancaire, par l'alias
+                if sec.secure:          # fautes du monde non sécurisé : CFSR bancaire (DSCSR.SBRSEL ou alias)
                     try:
-                        cfsr_ns = session.read_u32(CFSR + SCS_NS_OFFSET)
+                        with banked_scs(session, "NS", sec) as offset:
+                            cfsr_ns = session.read_u32(CFSR + offset)
                     except Exception:  # noqa: BLE001
                         cfsr_ns = 0
                     if cfsr_ns:

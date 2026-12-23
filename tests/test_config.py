@@ -155,6 +155,9 @@ BOARD_ARGV = {   # sessions des tests sur carte, avant les configurations (ELF, 
     "nucleo-n657x0-q.yaml": ["examples/nucleo-n6/nucleo-n6.elf", "--stlink", "--stlink-ap", "1",
                              "--ram-boot", "--program", "--cpu-hz", "64000000", "--swo-config",
                              "--etm-config", "--etm-port", "etr", "--var-trace", "produced:write"],
+    "nucleo-n657x0-q-tz.yaml": ["examples/tz-n6/tz-n6.elf", "--stlink", "--stlink-ap", "1",
+                                "--ram-boot", "--program", "--add-symbols",
+                                "examples/tz-n6/nonsecure.elf"],
     "nucleo-g070rb.yaml": ["examples/nucleo-g070/nucleo-g070.elf", "--openocd", "configs/nucleo-g070rb.cfg",
                            "--program", "--cpu-hz", "16000000"],
     "nucleo-f446re.yaml": ["examples/nucleo-f446/nucleo-f446.elf", "--openocd", "configs/nucleo-f446re.cfg",
@@ -179,7 +182,8 @@ BOARD_ARGV = {   # sessions des tests sur carte, avant les configurations (ELF, 
 }
 #: OS de chaque session sur carte (FreeRTOS sauf les démos RTOS)
 BOARD_OS = {"nucleo-f446re-riot.yaml": "riot", "nucleo-f072rb-riot.yaml": "riot",
-            "nucleo-f446re-threadx.yaml": "threadx", "nucleo-f446re-zephyr.yaml": "zephyr"}
+            "nucleo-f446re-threadx.yaml": "threadx", "nucleo-f446re-zephyr.yaml": "zephyr",
+            "nucleo-n657x0-q-tz.yaml": None}      # os: aucun → pas de --os
 
 
 def _normal(args: dict) -> dict:

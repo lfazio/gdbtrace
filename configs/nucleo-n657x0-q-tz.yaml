@@ -1,0 +1,16 @@
+# Configuration GdbTrace : Nucleo-N657X0-Q (STM32N6, Cortex-M55), démo TrustZone en RAM
+# (examples/tz-n6 : monde sécurisé, image non sécurisée et ses symboles), chargée par
+# ST-LINK_gdbserver (cavalier JP2 en 2-3). C'est la session de tests/test_board_trustzone.py.
+# Plusieurs sondes : --stlink <numéro> sur la ligne de commande.
+gdbtrace: 1
+nom: Nucleo-N657X0-Q TrustZone
+cible:
+  elf: ../examples/tz-n6/tz-n6.elf
+  svd: STM32N657.svd
+  programmer: true
+  add-symbols: [../examples/tz-n6/nonsecure.elf]
+serveur:
+  type: stlink
+  stlink-ap: 1
+  ram-boot: true
+os: aucun

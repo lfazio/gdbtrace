@@ -93,6 +93,9 @@ def test_armv8m_regions_with_mair():
     assert r2.memory == "attribut 1 : Device-nGnRE"
     assert r3.pxn and "non cacheable" in r3.memory and r3.size == 4096
     assert mpu.mair_attr(0x00) == "Device-nGnRnE" and mpu.mair_attr(0xBB).startswith("Normal")
+    # région coupée laissée par une ROM de démarrage (RBAR écrit, RLAR à 0) : pas de taille
+    off = mpu.decode_v8(4, 0x34064000, 0, mair)
+    assert not off.enabled and off.row()[3] == "—" and r3.row()[3] == "4 Ko"
 
 
 def test_server_ignoring_rnr_writes():

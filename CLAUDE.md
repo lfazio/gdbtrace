@@ -26,6 +26,7 @@ make -C examples/nucleo-f072     # firmware de test STM32F072RB (M0, 8 MHz ; dé
 make -C examples/nucleo-f446     # firmware de test STM32F446RE (M4F, flash, ETMv3 par SWO)
 make -C examples/flashalgo       # algorithmes de flash de test (FLM, .stldr) et pack GdbTrace.QEMU_DFP
 make -C examples/tz-an505        # TrustZone (QEMU mps2-an505) : secure.elf + nonsecure.elf (--qemu-load)
+make -C examples/tz-n6           # TrustZone sur la N6 : tz-n6.elf (sécurisé, porte nonsecure.elf), deux éditions de liens
 make -C examples/multicore-an521 # deux Cortex-M33 (QEMU mps2-an521, --core cpu1=2)
 make -C examples/riscv           # RISC-V rv32imac (QEMU virt) : demo.elf (fautes, CLINT), freertos.elf
 make -C examples/faults cartes   # démo des fautes pour F746, F446, F072 (flash) et N6 (RAM) ; examples/terminal cartes : F746, F446, F072
@@ -91,7 +92,10 @@ démo (`-k riot-f446`…) : vues RTOS et Temps des tâches (journal en RAM), sui
 breakpoint par tâche, contexte FPU, threads d'OpenOCD comparés aux nôtres (`OPENOCD_EXACT` : ce
 qu'OpenOCD 0.12 lit juste), firmware de test habituel reflashé à la fin, `boards.reflash` ;
 `tests/test_board_faults.py`, vraies fautes et semihosting d'OpenOCD (`-k f746`, `f446`, `f072`, `n6`),
-démos `make cartes`, par OpenOCD dans les deux modes de la ST-LINK, firmware habituel remis).
+démos `make cartes`, par OpenOCD dans les deux modes de la ST-LINK, firmware habituel remis ;
+`tests/test_board_trustzone.py`, N6, démo `examples/tz-n6` par `configs/nucleo-n657x0-q-tz.yaml` :
+pile des deux mondes, SAU, registres bancaires, SecureFault, pas à pas sur CLRM/BLXNS, vues, puis
+session habituelle).
 Chaque test sur carte lance la session de sa
 configuration (`--config configs/<carte>.yaml`) ; `tests/test_config.py` vérifie qu'elle
 redonne exactement les arguments de la session de test. Options : `--boards=auto|require|skip` (`tests/boards.py` trouve la sonde par
@@ -187,7 +191,11 @@ mais avec son firmware de test.
   paquets `m`/`M` (`RelayMemory`, le canal en direct) quand gdb n'attend rien ou que la cible
   tourne, retient gdb pendant ce temps, retire les paquets « O » hors d'une marche, et fait le
   reset système (AIRCR, détachement, reconnexion, poignée de main de gdb rejouée : après
-  SYSRESETREQ le serveur refuse toute reprise). `ram_boot` (STM32N6) : reset, puis `load` et
+  SYSRESETREQ le serveur refuse toute reprise). Pas à pas matériel annoncé (`hardware_step` :
+  `vContSupported+`, actions `C`/`S`, ramenées à `c`/`s` par `plain_resume`) : sans lui, gdb pas
+  à pas en logiciel d'après son décodeur, qui lit CLRM (v8.1-M) comme un LDM chargeant le pc (le
+  cœur part) ; le `OK` que le serveur répond à un `vCont` avant le paquet d'arrêt est retiré
+  (`_resume_ok`, all-stop), sinon une requête du relais en marche le prend pour sa réponse. `ram_boot` (STM32N6) : reset, puis `load` et
   VTOR/sp/pc pris dans la table des vecteurs (`after_load`, aussi après le `load` de la
   connexion). `verify_by_read` : le CRC de `compare-sections` est faux sur un N6.
 - Configurations (`core/config.py`, `SessionConfig`) : le YAML (sections `cible`, `serveur`,
@@ -222,8 +230,16 @@ mais avec son firmware de test.
   (« previous frame inner » après un SG, pseudo-cadre FNC_RETURN) : `world_backtrace`
   écrit les registres du cadre (`_context`, remis ensuite) et redemande la pile ; appelant
   sécurisé pris dans le cadre FNC_RETURN ; depuis le non sécurisé sous QEMU, mémoire
-  sécurisée par `QemuQmp.read_physical` (xp). SAU (RNR comme la MPU), MPU non sécurisée par
-  l'alias 0xE002ED90, `fault` : cadre sur la pile du monde interrompu (EXC_RETURN.S).
+  sécurisée par `QemuQmp.read_physical` (xp). Appel BLXNS en ligne de GCC sur l'ARMv8.1-M
+  (`stmdb`, `sub`, `vlstm`, `clrm`, `blxns`, sans CFI) : r4-r11 de l'appelant repris dans la pile
+  sécurisée (`_inline_nscall`). Gestionnaire sécurisé qui a interrompu le NS : cadre FNC_RETURN au
+  MSP_S de l'entrée (sp du pseudo-cadre, `handler_sp`). Adresse de retour acceptée seulement dans
+  le code des ELF (`in_code`) et après un BLXNS : une lecture à une adresse sans mémoire a bloqué
+  l'AP du cœur d'une N6 jusqu'à une coupure. Registres du SCS : la sonde y accède dans l'état du
+  cœur ; `banked_scs` choisit le banc par DSCSR.SBRSEL (relu, remis), sinon l'alias 0xE002xxxx
+  depuis le sécurisé (QEMU ; lu à 0 par la sonde de la N6) : MPU et CFSR non sécurisés, SAU
+  depuis le non sécurisé (`session_sau`). `fault` : cadre sur la pile du monde interrompu
+  (EXC_RETURN.S).
 - Plusieurs cœurs (`core/cores.py`) : `--core NOM[=N|=HÔTE:PORT][,ELF]` ; processus N du
   même serveur = inférieur du même gdb (`Session.add_process`, `schedule-multiple`,
   `scheduler-locking step`) ; autre serveur = sa `Session` (pas de non-stop chez QEMU ni
@@ -787,7 +803,8 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   de l'ARMv8-M. Validé sur Nucleo-F072RB (`tests/test_board_m0.py -k f072`, DEV_ID 0x448,
   `STM32F0x2.svd`) : run-control, `DWT_PCSR` du Cortex-M0, RTOS en marche. Prêt, pas encore
   passé : Nucleo-G070RB (`-k g070`, DEV_ID 0x460, `STM32G070.svd` à confirmer). Jalon 23 :
-  TrustZone et plusieurs cœurs validés sous QEMU seulement (an505, an521) ; CTI pas passé ; trace de deux cœurs par le funnel (jalon 28) : QEMU et OpenCSD, pas sur carte (STM32H7). Validé sur Nucleo-F446RE (`tests/test_board_f446.py`) :
+  TrustZone validée sous QEMU (an505) et sur la N6 (`examples/tz-n6`, `test_board_trustzone.py`),
+  plusieurs cœurs sous QEMU seulement (an521) ; CTI pas passé ; trace de deux cœurs par le funnel (jalon 28) : QEMU et OpenCSD, pas sur carte (STM32H7). Validé sur Nucleo-F446RE (`tests/test_board_f446.py`) :
   ETMv3 par SWO (décodage = OpenCSD sur une vraie capture), filtres plage et start/stop,
   ETMFFLR. Un ETMv3 par SWO sans filtre prend toute la broche : l'ITM n'y passe plus et un
   firmware qui attend sa FIFO se fige (dit par `EtmConfig.summary()`). Validés sur carte

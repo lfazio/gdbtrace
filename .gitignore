@@ -6,6 +6,8 @@ build/
 dist/
 examples/**/*.elf
 examples/tz-an505/*.o
+examples/tz-n6/*.o
+examples/tz-n6/*.bin
 gdbtrace-layout.json
 .pytest_cache/
 .cache/
