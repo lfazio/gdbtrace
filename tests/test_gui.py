@@ -262,7 +262,9 @@ def test_rtos_view(rtos_app):
     regs_v, stack_v = app.views.show(RegistersView), app.views.show(StackView)
     v.tasks.focus(cons)
     v._follow()
-    pump(app, lambda: False, timeout=0.1)
+    # Registres et RTOS sont cachés derrière la Pile : rafraîchis un par un par la pompe
+    pump(app, lambda: "followed" in v.tasks.item(cons, "tags")
+         and "registres relus" in regs_v.task_info.cget("text"))
     assert app.follow_label.cget("text") == "Suivie : consumer"
     assert "« consumer » — registres relus sur sa pile" in regs_v.task_info.cget("text")
     funcs = [stack_v.frames.item(i, "values")[2] for i in stack_v.frames.get_children()]
@@ -271,7 +273,7 @@ def test_rtos_view(rtos_app):
     assert "cmd" in {stack_v.locals.item(i, "values")[0] for i in stack_v.locals.get_children()}
     assert "followed" in v.tasks.item(cons, "tags")
     v._unfollow()
-    pump(app, lambda: False, timeout=0.1)
+    pump(app, lambda: regs_v.task_info.cget("text") == "")
     assert app.session.frame().func == "worker_step" and not app.follow_label.winfo_ismapped()
     assert regs_v.task_info.cget("text") == "" and app.session.register_owner is None
 
@@ -1395,11 +1397,15 @@ def test_refresh_after_a_resume_is_not_an_error(app):
     v = app.views.find(RegistersView)
     s = app.session
 
+    called = []
+
     def resumed():
+        called.append(1)
         s.state = "running"                     # la relance est arrivée pendant le rafraîchissement
         raise GdbError("-data-list-register-values x: Selected thread is running.")
     v.refresh = resumed
     app.views.refresh_all()
+    assert pump(app, lambda: called)            # vue cachée : rafraîchie par la pompe
     pump(app, lambda: False, timeout=0.1)
     assert "Selected thread is running" not in con.out.get("1.0", "end")
     s.state = "stopped"
