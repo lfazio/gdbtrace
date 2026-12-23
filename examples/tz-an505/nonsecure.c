@@ -5,15 +5,21 @@
 
 extern uint32_t _estack, _etext, _sdata, _edata, _sbss, _ebss;
 int secure_add(int a, int b);            /* veneer de la bibliothèque d'import */
+void secure_visit(void (*callback)(void));
 
 volatile uint32_t ns_loops;
 volatile int ns_result;
 volatile uint32_t ns_fault_kind;
+volatile uint32_t ns_callbacks;
+
+static void ns_callback(void);
 
 static void __attribute__((noinline)) ns_step(void)
 {
     ns_loops++;
     ns_result = secure_add((int)ns_loops, 1);
+    if ((ns_loops & 7) == 0)
+        secure_visit(ns_callback);           /* le sécurisé rappelle ns_callback */
 }
 
 int ns_main(void)
@@ -25,6 +31,11 @@ int ns_main(void)
             ((void (*)(void))(0x10000001u))();   /* code sécurisé, pas une entrée : INVEP */
         }
     }
+}
+
+static void __attribute__((noinline)) ns_callback(void)
+{
+    ns_callbacks++;                          /* appelé par le monde sécurisé (BLXNS) */
 }
 
 void NS_Default_Handler(void) { for (;;) {} }

@@ -45,6 +45,18 @@ int __attribute__((cmse_nonsecure_entry)) secure_add(int a, int b)
     return a + b;
 }
 
+volatile uint32_t secure_visits;         /* rappels du monde NS faits par secure_visit */
+
+/* Fonction d'entrée qui rappelle le monde NS (NS → S → NS) : appel non sécurisé par
+ * __gnu_cmse_nonsecure_call (ARMv8.0-M), retour par FNC_RETURN. */
+void __attribute__((cmse_nonsecure_entry, noinline)) secure_visit(void (*callback)(void))
+{
+    ns_entry_t back = (ns_entry_t)cmse_nsfptr_create(callback);
+    secure_visits++;
+    back();
+    secure_visits += 0x100;                  /* après le retour du monde NS */
+}
+
 static void mpc_ns(uint32_t mpc, uint32_t first_word, uint32_t words)
 {
     for (uint32_t w = first_word; w < first_word + words; w++) {

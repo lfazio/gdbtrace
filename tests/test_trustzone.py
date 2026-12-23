@@ -11,6 +11,7 @@ from conftest import ROOT, needs_qemu
 from gdbtrace.core import fault, security
 from gdbtrace.core.live import QemuQmp
 from gdbtrace.core.scripting import ScriptAPI
+from gdbtrace.core.gdb_backend import GdbError
 from gdbtrace.core.session import Session
 from gdbtrace.core.target import QemuTarget, free_port
 
@@ -21,6 +22,11 @@ NONSECURE = os.path.join(TZ, "nonsecure.elf")
 
 def tz_line(text: str) -> int:
     with open(os.path.join(TZ, "secure.c"), encoding="utf-8") as fh:
+        return next(i for i, line in enumerate(fh, 1) if text in line)
+
+
+def ns_line(text: str) -> int:
+    with open(os.path.join(TZ, "nonsecure.c"), encoding="utf-8") as fh:
         return next(i for i, line in enumerate(fh, 1) if text in line)
 
 
@@ -243,6 +249,116 @@ def test_state_and_stack_from_the_secure_world(tz):
     s.go()                                                      # la cible repart normalement
     s.wait_stopped(10)
     assert int(s.evaluate("secure_calls")) == 1
+
+
+class _CodeOf:
+    """Session réduite à ses ELF (security.code_bytes, entry_behind)."""
+    def __init__(self, elf, extra=()):
+        self.elf, self.extra_symbols = elf, list(extra)
+
+
+def _symbol(elf: str, name: str) -> int:
+    from elftools.elf.elffile import ELFFile
+    with open(elf, "rb") as fh:
+        sym = ELFFile(fh).get_section_by_name(".symtab").get_symbol_by_name(name)[0]
+    return sym["st_value"] & ~1
+
+
+def test_entry_behind_the_linker_stubs(tz_elfs, monkeypatch):
+    """Appel du non sécurisé → fonction d'entrée sécurisée, code lu dans les ELF : stub B.W
+    (an505), stub lointain `ldr.w pc, [pc]` + littéral (N6 : code à 0x24100000, entrées à
+    0x34180000), veneer SG puis B.W ; un appel ordinaire ne mène à aucune entrée."""
+    assert security.branch_target(0x341FF00C, 0xF781, 0xBA18) == 0x34180440
+    assert security.branch_target(0x10100004, 0xF700, 0xB842) == 0x1000008C
+    assert security.branch_target(0x0, 0x4770, 0x0000) is None             # bx lr
+    sess = _CodeOf(SECURE, [(NONSECURE, 0)])
+    for name in ("secure_add", "secure_visit"):
+        veneer = _symbol(NONSECURE, f"__{name}_veneer")
+        assert security.entry_behind(sess, veneer) == _symbol(SECURE, f"__acle_se_{name}")
+    assert security.entry_behind(sess, _symbol(NONSECURE, "ns_callback")) is None
+    assert security.entry_behind(_CodeOf(None), 0x200138) is None          # sans ELF
+    assert security.crosses_worlds(_CodeOf(SECURE))                         # veneers SG
+    assert not security.crosses_worlds(_CodeOf(NONSECURE))                  # appels SG seulement
+    assert security.crosses_worlds(_CodeOf(NONSECURE, [(SECURE, 0)]))
+    n6 = {0x24100130: bytes.fromhex("5ff800f0" "09f01f34"),               # stub lointain
+          0x341FF008: bytes.fromhex("7fe97fe9" "81f718ba")}               # sg ; b.w 0x34180440
+    def code(_s, addr, n):
+        for base, data in n6.items():
+            if base <= addr and addr + n <= base + len(data):
+                return data[addr - base:addr - base + n]
+        return None
+    monkeypatch.setattr(security, "code_bytes", code)
+    assert security.entry_behind(None, 0x24100130) == 0x34180440
+
+
+def _one_resume(s: Session, step, reason: str = "end-stepping-range") -> list:
+    """Fait `step`, vérifie qu'il ne se voit que comme une reprise et un arrêt (`reason`) et
+    qu'aucun breakpoint masqué ne reste chez gdb ; rend la frame d'arrivée."""
+    events = []
+    s.on_event(lambda kind, data: events.append((kind, data.get("reason")))
+               if kind in ("running", "stopped") else None)
+    step()
+    assert [k for k, _ in events] == ["running", "stopped"], events
+    assert events[-1][1] == reason == s.stop_reason.get("reason"), events
+    bkpts = s.gdb.command("-break-list")["BreakpointTable"].get("body", [])
+    assert len(bkpts) == len(s.breakpoints()), bkpts
+    s._listeners.pop()
+    f = s.frame()
+    return [f.func, f.line]
+
+
+@needs_qemu
+def test_step_into_a_secure_entry(tz):
+    """Step depuis le non sécurisé sur l'appel d'une fonction d'entrée : gdb l'enjambait (stub
+    et veneer sans ligne) ; GdbTrace s'arrête après son prologue, en une reprise. Finish revient
+    à l'appelant non sécurisé ; une ligne sans appel sécurisé reste le pas de gdb."""
+    s, live = tz
+    ScriptAPI(s, live)
+    stop_at(s, f"nonsecure.c:{ns_line('ns_result = secure_add')}")
+    for b in s.breakpoints():
+        s.delete_break(b.number)
+    assert _one_resume(s, s.step) == ["secure_add", tz_line("secure_calls++")]
+    assert int(s.evaluate("secure_calls")) == 0
+    assert _one_resume(s, s.step_out, "function-finished")[0] == "ns_step"
+    assert s.register("r0") == int(s.evaluate("ns_loops")) + 1        # valeur rendue
+    stop_at(s, "ns_step")
+    assert _one_resume(s, s.step) == ["ns_step", ns_line("ns_result = secure_add")]
+
+
+@needs_qemu
+def test_steps_across_a_nonsecure_callback(tz):
+    """Appel du non sécurisé depuis une fonction d'entrée (ARMv8.0-M : par l'assistant de
+    libgcc, BLXNS r4) : Step entre dans la fonction non sécurisée (gdb s'arrêtait dans
+    l'assistant) ; Finish revient dans l'appelant sécurisé (gdb : « Cannot find the caller
+    frame ») ; Step.Over passe l'appel ; un breakpoint dans la fonction appelée l'arrête."""
+    s, live = tz
+    ScriptAPI(s, live)
+    back, after = tz_line("    back();"), tz_line("secure_visits += 0x100")
+    body = ns_line("ns_callbacks++;")
+    stop_at(s, f"secure.c:{back}")
+    for b in s.breakpoints():
+        s.delete_break(b.number)
+    calls = int(s.evaluate("ns_callbacks"))
+    assert _one_resume(s, s.step) == ["ns_callback", body]
+    assert int(s.evaluate("ns_callbacks")) == calls
+    # retour de l'assistant : juste après son appel, première adresse de la ligne suivante
+    assert _one_resume(s, s.step_out, "function-finished") == ["secure_visit", after]
+    assert int(s.evaluate("ns_callbacks")) == calls + 1
+    stop_at(s, f"secure.c:{back}")
+    for b in s.breakpoints():
+        s.delete_break(b.number)
+    assert _one_resume(s, s.step_over) == ["secure_visit", after]
+    assert int(s.evaluate("ns_callbacks")) == calls + 2
+    stop_at(s, f"secure.c:{back}")
+    s.break_("ns_callback")                     # breakpoint de l'utilisateur dans l'appelée
+    s.step_over()
+    assert s.frame().func == "ns_callback" and s.stop_reason.get("reason") == "breakpoint-hit"
+    assert _one_resume(s, s.step_out, "function-finished")[0] == "secure_visit"
+    stop_at(s, "ns_callback")                   # cadre FNC_RETURN illisible : refus dit
+    s.secure_reader = None                      # QEMU : gdb ne lit pas la pile sécurisée
+    with pytest.raises(GdbError, match="Finish impossible : appelant sécurisé introuvable"):
+        s.step_out()
+    assert s.state == "stopped" and s.frame().func == "ns_callback"
 
 
 @needs_qemu

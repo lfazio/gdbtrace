@@ -13,6 +13,8 @@ ST-LINK_gdbserver, session de configs/nucleo-n657x0-q-tz.yaml.
 - SecureFault INVEP et AUVIOL : cause, adresse, cadre sur la pile non sécurisée ;
 - pas à pas à travers la séquence d'appel du non sécurisé (CLRM, BLXNS de l'ARMv8.1-M) : par le
   serveur (pas matériel annoncé par le relais), le décodeur de gdb ne connaît pas CLRM ;
+- Step, Step.Over et Finish aux changements de monde, là où gdb se trompe : Step dans une
+  fonction d'entrée et dans le rappel non sécurisé, Step.Over d'un BLXNS, Finish du rappel ;
 - vues Registres, Pile et Système du GUI ;
 puis la carte retrouve son firmware de test (session habituelle, vérifiée)."""
 import json
@@ -31,8 +33,8 @@ TZ = os.path.join(ROOT, "examples", "tz-n6")
 CONFIG = os.path.join(ROOT, "configs", "nucleo-n657x0-q-tz.yaml")
 
 
-def tz_line(text: str) -> int:
-    with open(os.path.join(TZ, "secure.c"), encoding="utf-8") as fh:
+def tz_line(text: str, name: str = "secure.c") -> int:
+    with open(os.path.join(TZ, name), encoding="utf-8") as fh:
         return next(i for i, line in enumerate(fh, 1) if text in line)
 
 
@@ -130,6 +132,38 @@ out["clrm"] = clrm
 print("RESULT " + json.dumps(out))
 """
 
+WORLD_STEPS = COMMON + """
+import time
+events = []
+s.on_event(lambda k, d: events.append([k, d.get("reason")]) if k in ("running", "stopped") else None)
+
+def step(name, fn):
+    events.clear()
+    t0 = time.monotonic()
+    fn()
+    f = s.frame()
+    out[name] = {"lieu": [f.func, f.line], "evenements": list(events),
+                 "raison": s.stop_reason.get("reason"), "duree": time.monotonic() - t0,
+                 "masques": len(s.gdb.command("-break-list")["BreakpointTable"].get("body", []))}
+
+stop("nonsecure.c:ADD"); s.delete_break(s.breakpoints()[0].number)
+step("entree", s.step)
+step("retour", s.step_out)
+stop("nonsecure.c:VISIT"); s.delete_break(s.breakpoints()[0].number)
+step("visite", s.step)
+stop("secure.c:BACK"); s.delete_break(s.breakpoints()[0].number)
+before = int(s.evaluate("ns_callbacks"))
+step("par_dessus", s.step_over)
+out["rappels"] = int(s.evaluate("ns_callbacks")) - before
+stop("secure.c:BACK"); s.delete_break(s.breakpoints()[0].number)
+step("rappel", s.step)
+step("fin_rappel", s.step_out)
+step("suite", s.step_over)
+stop("nonsecure.c:ADD"); s.delete_break(s.breakpoints()[0].number)
+step("enjambe", s.step_over)
+print("RESULT " + json.dumps(out))
+"""
+
 USUAL = """
 import json
 s = gdbtrace.s
@@ -140,7 +174,11 @@ print("RESULT " + json.dumps({"frame": s.frame().func}))
 
 def batch(serial, code, tmp_path, *argv):
     script = tmp_path / "s.py"
-    script.write_text(code.replace("LINE", str(tz_line("secure_calls++"))), encoding="utf-8")
+    for key, text, name in (("LINE", "secure_calls++", "secure.c"), ("BACK", "    back();", "secure.c"),
+                            ("ADD", "ns_result = secure_add", "nonsecure.c"),
+                            ("VISIT", "secure_visit(ns_callback)", "nonsecure.c")):
+        code = code.replace(key, str(tz_line(text, name)))
+    script.write_text(code, encoding="utf-8")
     r = subprocess.run([sys.executable, "-m", "gdbtrace", *(argv or ("--config", CONFIG)),
                         "--stlink", serial, "--batch", "--script", str(script)],
                        capture_output=True, text=True, cwd=ROOT, timeout=180)
@@ -252,6 +290,34 @@ def test_step_through_the_nonsecure_call(serial, tmp_path):
     assert pc1 == out["clrm"] + 4 and f1 == "start_nonsecure", out        # blxns
     assert f2 == f3 == "NS_Reset_Handler" and pc3 > pc2 >= 0x24100000, out
     assert out["ligne"][0] in ("NS_Reset_Handler", "ns_main"), out
+
+
+def test_steps_across_the_worlds(serial, tmp_path):
+    """Step, Step.Over et Finish aux changements de monde, chacun une seule reprise vue de
+    l'extérieur, sans breakpoint masqué laissé chez gdb. Sans GdbTrace, gdb enjambe la fonction
+    d'entrée (Step), s'arrête dans le rappel non sécurisé (Step.Over d'un BLXNS) et ne revient
+    jamais du rappel (Finish : la cible repart sans fin)."""
+    out = batch(serial, WORLD_STEPS, tmp_path)
+    for name, r in out.items():
+        if isinstance(r, dict):
+            assert [k for k, _ in r["evenements"]] == ["running", "stopped"], (name, r)
+            assert r["masques"] == 0 and r["duree"] < 10, (name, r)
+    def at(name):
+        return out[name]["lieu"], out[name]["raison"]
+    body = lambda text, f="secure.c": tz_line(text, f)                     # noqa: E731
+    assert at("entree") == (["secure_add", body("secure_calls++")], "end-stepping-range"), out
+    assert at("retour") == (["ns_step", body("ns_result = secure_add", "nonsecure.c")],
+                            "function-finished"), out
+    assert at("visite") == (["secure_visit", body("cmse_nsfptr_create")], "end-stepping-range"), out
+    assert at("par_dessus") == (["secure_visit", body("    back();") + 1], "end-stepping-range"), out
+    assert out["rappels"] == 1, out
+    assert at("rappel") == (["ns_callback", body("ns_callbacks++;", "nonsecure.c")],
+                            "end-stepping-range"), out
+    # BLXNS en ligne : le retour est au milieu de la ligne de l'appel, Step.Over la finit
+    assert at("fin_rappel") == (["secure_visit", body("    back();")], "function-finished"), out
+    assert at("suite") == (["secure_visit", body("    back();") + 1], "end-stepping-range"), out
+    assert at("enjambe") == (["ns_step", body("if ((ns_loops & 7u)", "nonsecure.c")],
+                             "end-stepping-range"), out
 
 
 def gui_scenario(out):

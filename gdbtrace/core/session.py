@@ -181,6 +181,9 @@ class Session:
         self.elf: str | None = None
         #: ELF dont les symboles s'ajoutent à ceux de l'ELF de la session : [(chemin, décalage)]
         self.extra_symbols: list[tuple[str, int]] = []
+        #: rend la lecture de la mémoire sécurisée quand gdb la refuse (QEMU : espace physique),
+        #: ou None ; posé par ScriptAPI (pas à travers les mondes TrustZone)
+        self.secure_reader: Callable[[], Callable[[int, int], bytes] | None] | None = None
         self.state = "disconnected"  # disconnected | stopped | running | exited
         self.non_stop = False                    # programme natif en mode non-stop
         self.focus: str | None = None            # non-stop : thread suivi (celui des vues)
@@ -1032,16 +1035,26 @@ class Session:
         self.wait_stopped(wait)
 
     def step(self) -> None:          # Step.single (source, entre dans les fonctions)
-        if not self._task_step("step"):
+        if not self._task_step("step") and not self._world_step("step"):
             self._sync("-exec-step")
 
     def step_over(self) -> None:     # Step.Over
-        if not self._task_step("step_over"):
+        if not self._task_step("step_over") and not self._world_step("step_over"):
             self._sync("-exec-next")
 
     def step_out(self) -> None:      # Go.Return
-        if not self._task_step("step_out"):
+        if not self._task_step("step_out") and not self._world_step("step_out"):
             self._sync("-exec-finish")
+
+    def _world_step(self, kind: str) -> bool:
+        """Pas qui traverse un changement de monde TrustZone, là où gdb se trompe
+        (`security.world_step`). Rend vrai s'il a été fait."""
+        if self.riscv or self.state != "stopped" or getattr(self.target, "native", False):
+            return False
+        from . import security
+        if not security.has_security(self):
+            return False
+        return security.world_step(self, kind)
 
     def step_asm(self) -> None:      # Step.single en mode assembleur
         if not self._task_step("step_asm"):
@@ -1153,6 +1166,82 @@ class Session:
         self._arm_watch_check()
         self.gdb.command("-exec-continue --all" if self.non_stop else "-exec-continue")
         return num
+
+    def chain(self, first: str, after=None, breaks=(), timeout: float = 60.0,
+              reason: str = "end-stepping-range") -> dict:
+        """Pas composé, une seule reprise vue de l'extérieur comme `run_to` (`_looping` : un
+        `running`, un `stopped`) : la commande MI `first`, puis, à chaque arrêt,
+        `after(arrêt, sur_un_des_nôtres)` décide de la suite : None (fin), ou (commande MI,
+        breakpoint masqué à poser avant : (adresse, condition) ou None). `breaks` : breakpoints
+        masqués [(adresse, condition)] posés avant `first`. Un arrêt sur l'un des nôtres porte
+        `reason` (sans bkptno) ; un autre arrêt (breakpoint, halt()) passe à `after` tel quel.
+        Tous les nôtres sont retirés à la fin. Rend l'arrêt final."""
+        with self._lock:
+            if self.state != "stopped":
+                raise GdbError("la cible doit être arrêtée")
+        self._drop_transient()
+        ours: set[str] = set()
+        try:
+            for addr, cond in breaks:
+                ours.add(str(self._hidden_break(addr, cond)))
+            self._continuing = False
+            self._stopped.clear()
+            self._run_resume_hooks()
+        except Exception:
+            for num in ours:
+                self._delete_hidden(num)
+            raise
+        with self._lock:
+            self._looping, self._loop_first, self._halt_wanted = True, True, False
+        rec, error, cmd = dict(self.stop_reason), None, first
+        try:
+            for _ in range(32):
+                with self._lock:
+                    if self._halt_wanted:
+                        break
+                    self._loop_inflight = True
+                self._loop_stop.clear()
+                self.gdb.command(cmd)
+                if not self._loop_stop.wait(timeout):
+                    try:
+                        self.gdb.command("-exec-interrupt")
+                    except GdbError:
+                        pass
+                    self._loop_stop.wait(5)
+                    error = f"pas d'arrivée en {timeout:g} s : cible interrompue"
+                rec = dict(self._loop_reason)
+                if error or self.state in ("disconnected", "exited"):
+                    break
+                hit = rec.get("reason") == "breakpoint-hit" and str(rec.get("bkptno")) in ours
+                if hit:
+                    num = str(rec.get("bkptno"))
+                    ours.discard(num)
+                    self._delete_hidden(num)
+                    rec = {k: v for k, v in rec.items() if k not in ("bkptno", "disp")}
+                    rec["reason"] = reason
+                nxt = after(rec, hit) if after is not None else None
+                if nxt is None:
+                    break
+                cmd, place = nxt
+                if place is not None:
+                    ours.add(str(self._hidden_break(*place)))
+        finally:
+            with self._lock:
+                self._looping = self._loop_inflight = False
+                self._halt_wanted = False
+            if self.state != "disconnected":
+                for num in ours:
+                    self._delete_hidden(num)
+            final = dict(rec)
+            if error:
+                final["error"] = error
+            self.stop_reason = final
+            if self.state != "exited":
+                if self.state != "disconnected":
+                    self.state = "stopped"
+                self._emit("stopped", final)
+            self._stopped.set()
+        return final
 
     def run_to(self, addr: int, condition: str | None = None, then: str | None = None,
                timeout: float = 60.0, extra: dict | None = None,

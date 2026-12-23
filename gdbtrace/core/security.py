@@ -39,9 +39,12 @@ moniteur lit l'espace physique) la remplace.
 """
 from __future__ import annotations
 
+import re
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Callable
+
+from .gdb_backend import GdbError
 
 DSCSR = 0xE000EE08
 SAU_CTRL = 0xE000EDD0
@@ -318,6 +321,7 @@ class WorldFrame:
     frame: object                    # session.Frame
     world: str | None
     note: str = ""                   # changement de monde, pile illisible…
+    fnc_return: int | None = None    # appelant sécurisé d'un BLXNS : adresse du cadre FNC_RETURN
 
     def as_dict(self) -> dict:
         f = self.frame
@@ -399,6 +403,7 @@ def world_backtrace(session, state: SecurityState | None = None,
     ctx: dict[str, int] | None = None         # None : registres réels
     skip_first = False
     first_note = ""
+    first_at: int | None = None               # cadre FNC_RETURN du premier cadre du tour suivant
     only_first = False
     for _round in range(MAX_SWITCHES + 1):
         nxt = None
@@ -418,7 +423,8 @@ def world_backtrace(session, state: SecurityState | None = None,
                 if i == 0 and skip_first:
                     continue
                 if i == 0 and first_note:
-                    out.append(WorldFrame(f, world, first_note.lstrip(" ;")))
+                    out.append(WorldFrame(f, world, first_note.lstrip(" ;"), first_at))
+                    first_at = None
                     if only_first:
                         break
                     continue
@@ -432,6 +438,7 @@ def world_backtrace(session, state: SecurityState | None = None,
                     if nxt is not None:
                         world = "S"
                         first_note = f"appelant sécurisé (cadre FNC_RETURN à {at:#010x})"
+                        first_at = at
                         if not by_gdb:          # gdb ne lit pas la pile sécurisée : ce cadre seul
                             only_first = True
                             first_note += (" ; pile sécurisée lue hors de gdb, non déroulée "
@@ -535,7 +542,41 @@ def _secure_caller(session, thread, level, cur, pending_secure_sp, secure_read, 
     return regs, by_gdb, sp
 
 
-_CODE_RANGES: dict[tuple, list[tuple[int, int]]] = {}
+#: sections exécutables des ELF d'une session : [(début, fin, octets, nom)], par fichiers
+_CODE: dict[tuple, list[tuple[int, int, bytes, str]]] = {}
+
+
+def _code_key(session) -> tuple | None:
+    """Clé des ELF de la session (chemin, décalage, date), ou None sans ELF lisible."""
+    import os
+    elf = getattr(session, "elf", None)
+    files = [(elf, 0)] + [tuple(e) for e in getattr(session, "extra_symbols", ())]
+    files = [(p, o) for p, o in files if isinstance(p, str) and os.path.isfile(p)]
+    return tuple((p, o, os.path.getmtime(p)) for p, o in files) or None
+
+
+def _elf_code(session) -> list[tuple[int, int, bytes, str]] | None:
+    """Sections exécutables des ELF de la session (programme et symboles ajoutés, à leur
+    décalage), ou None sans ELF lisible."""
+    key = _code_key(session)
+    if key is None:
+        return None
+    sections = _CODE.get(key)
+    if sections is None:
+        from elftools.elf.elffile import ELFFile
+        sections = []
+        for p, o, _t in key:
+            try:
+                with open(p, "rb") as fh:
+                    for sec in ELFFile(fh).iter_sections():
+                        if sec["sh_flags"] & 0x4 and sec["sh_size"]:      # SHF_EXECINSTR
+                            lo = sec["sh_addr"] + (o or 0)
+                            data = sec.data() if sec["sh_type"] != "SHT_NOBITS" else b""
+                            sections.append((lo, lo + sec["sh_size"], data, sec.name))
+            except Exception:  # noqa: BLE001 - ELF illisible : ignoré
+                continue
+        _CODE[key] = sections
+    return sections
 
 
 def in_code(session, addr: int) -> bool:
@@ -543,28 +584,277 @@ def in_code(session, addr: int) -> bool:
     ajoutés) ? Sans ELF lisible : oui (rien pour en juger). Une adresse de retour prise dans une
     pile mal située ne doit jamais être lue telle quelle : sur une STM32N6, la lecture d'une
     adresse sans mémoire par la sonde a bloqué le port d'accès du cœur jusqu'à une coupure."""
-    import os
-    elf = getattr(session, "elf", None)
-    files = [(elf, 0)] + [tuple(e) for e in getattr(session, "extra_symbols", ())]
-    files = [(p, o) for p, o in files if isinstance(p, str) and os.path.isfile(p)]
-    if not files:
+    sections = _elf_code(session)
+    return not sections or any(lo <= addr < hi for lo, hi, _d, _n in sections)
+
+
+def code_bytes(session, addr: int, n: int) -> bytes | None:
+    """`n` octets de code à `addr`, lus dans les ELF (jamais sur la cible : le veneer d'une zone
+    NSC est illisible depuis le non sécurisé sous QEMU), ou None hors de leur code."""
+    for lo, hi, data, _name in _elf_code(session) or ():
+        if lo <= addr and addr + n <= hi and addr + n - lo <= len(data):
+            return data[addr - lo:addr - lo + n]
+    return None
+
+
+# ====================================================================== pas à travers les mondes
+#: assistant de libgcc par lequel GCC appelle le non sécurisé en ARMv8.0-M (adresse dans r4)
+NS_CALL_HELPER = "__gnu_cmse_nonsecure_call"
+_BLXNS = re.compile(rb"[\x84\x8c\x94\x9c\xa4\xac\xb4\xbc\xc4\xcc\xd4\xdc\xe4\xec\xf4\xfc]\x47")
+_CROSSES: dict[tuple, bool] = {}
+
+
+def crosses_worlds(session) -> bool:
+    """Le code des ELF de la session change-t-il de monde : veneers SG (`.gnu.sgstubs`) ou une
+    instruction BLXNS ? Lu une fois par jeu de sections : sinon Step et Step.Over restent ceux de
+    gdb, sans requête de plus. Sans ELF lisible : oui."""
+    sections = _elf_code(session)
+    if not sections:
         return True
-    key = tuple((p, o, os.path.getmtime(p)) for p, o in files)
-    ranges = _CODE_RANGES.get(key)
-    if ranges is None:
-        from elftools.elf.elffile import ELFFile
-        ranges = []
-        for p, o in files:
-            try:
-                with open(p, "rb") as fh:
-                    for sec in ELFFile(fh).iter_sections():
-                        if sec["sh_flags"] & 0x4 and sec["sh_size"]:      # SHF_EXECINSTR
-                            lo = sec["sh_addr"] + (o or 0)
-                            ranges.append((lo, lo + sec["sh_size"]))
-            except Exception:  # noqa: BLE001 - ELF illisible : ignoré
-                continue
-        _CODE_RANGES[key] = ranges
-    return not ranges or any(lo <= addr < hi for lo, hi in ranges)
+    key = _code_key(session)
+    if key not in _CROSSES:
+        _CROSSES[key] = any(
+            name == ".gnu.sgstubs" or any(m.start() % 2 == 0 for m in _BLXNS.finditer(data))
+            for _lo, _hi, data, name in sections)
+    return _CROSSES[key]
+
+
+def _halfwords(data: bytes) -> list[int]:
+    return [int.from_bytes(data[i:i + 2], "little") for i in range(0, len(data) - 1, 2)]
+
+
+def branch_target(addr: int, hw1: int, hw2: int) -> int | None:
+    """Destination de B.W (T4) à `addr`, ou None si ce n'en est pas un."""
+    if hw1 & 0xF800 != 0xF000 or hw2 & 0xD000 != 0x9000:
+        return None
+    s = hw1 >> 10 & 1
+    i1 = ~(hw2 >> 13 & 1 ^ s) & 1
+    i2 = ~(hw2 >> 11 & 1 ^ s) & 1
+    imm = s << 24 | i1 << 23 | i2 << 22 | (hw1 & 0x3FF) << 12 | (hw2 & 0x7FF) << 1
+    if s:
+        imm -= 1 << 25
+    return (addr + 4 + imm) & 0xFFFFFFFF
+
+
+def entry_behind(session, target: int) -> int | None:
+    """Fonction d'entrée sécurisée qu'atteint un appel à `target` : à travers les stubs de
+    l'éditeur de liens (`ldr.w pc, [pc, #n]` : appel lointain ; `b.w`), jusqu'au veneer (SG,
+    puis B.W vers `__acle_se_…`) ; None si l'appel n'y mène pas. Code lu dans les ELF."""
+    for _hop in range(4):
+        target &= ~1
+        code = code_bytes(session, target, 8)
+        if code is None:
+            return None
+        hw1, hw2, hw3, hw4 = _halfwords(code)
+        if hw1 == hw2 == 0xE97F:                             # SG
+            return branch_target(target + 4, hw3, hw4)
+        if hw1 in (0xF85F, 0xF8DF) and hw2 & 0xF000 == 0xF000:   # ldr.w pc, [pc, #±imm]
+            base = (target + 4) & ~3
+            lit = base + (hw2 & 0xFFF) if hw1 == 0xF8DF else base - (hw2 & 0xFFF)
+            word = code_bytes(session, lit, 4)
+            if word is None:
+                return None
+            target = int.from_bytes(word, "little")
+            continue
+        nxt = branch_target(target, hw1, hw2)
+        if nxt is None:
+            return None
+        target = nxt
+    return None
+
+
+_LINE = re.compile(r"starts at address (0x[0-9a-fA-F]+).*?and ends at (0x[0-9a-fA-F]+)", re.S)
+_CALL = re.compile(r"^(blx?)\s+(0x[0-9a-fA-F]+)")
+
+
+def line_range(session, pc: int) -> tuple[int, int] | None:
+    """Adresses [début, fin) de la ligne source qui contient `pc` (gdb : `info line`)."""
+    m = _LINE.search(session.cli(f"info line *{pc:#x}") or "")
+    return (int(m.group(1), 16), int(m.group(2), 16)) if m else None
+
+
+def _line_insns(session, pc: int) -> list[dict]:
+    rng = line_range(session, pc)
+    if rng is None or rng[1] <= pc:
+        return []
+    return session.disassemble(pc, rng[1])
+
+
+def after_prologue(session, entry: int) -> int:
+    """Première adresse après le prologue de la fonction qui commence à `entry` : fin de sa
+    première ligne, là où gdb pose un breakpoint sur la fonction (gdb ne saute pas le prologue
+    d'une fonction d'entrée sécurisée : son lieu est l'adresse du symbole)."""
+    rng = line_range(session, entry)
+    return rng[1] if rng and rng[0] == entry and rng[1] > entry else entry
+
+
+def entry_calls(session, pc: int) -> list[int]:
+    """Fonctions d'entrée sécurisées qu'appelle le reste de la ligne courante (bl / blx d'une
+    adresse ; un appel par registre n'est pas suivi), par leur adresse après le prologue."""
+    out = []
+    for ins in _line_insns(session, pc):
+        m = _CALL.match(ins.get("inst", ""))
+        if m:
+            entry = entry_behind(session, int(m.group(2), 16))
+            if entry is not None:
+                post = after_prologue(session, entry)
+                if post not in out:
+                    out.append(post)
+    return out
+
+
+def calls_nonsecure(session, pc: int) -> bool:
+    """Le reste de la ligne courante appelle-t-il le non sécurisé (BLXNS, ou l'assistant de
+    libgcc) ?"""
+    for ins in _line_insns(session, pc):
+        text = ins.get("inst", "")
+        if text.startswith("blxns") or (text.startswith("bl") and f"<{NS_CALL_HELPER}" in text):
+            return True
+    return False
+
+
+def nonsecure_return(session, state: SecurityState | None = None) -> tuple[int, int] | None:
+    """Arrêté dans une fonction non sécurisée appelée par le sécurisé (pour gdb, son appelant
+    est le pseudo-cadre FNC_RETURN : il ne la relie pas au sécurisé) : (adresse de retour dans
+    l'appelant sécurisé, sp sécurisé à ce retour), lues dans le cadre FNC_RETURN ; None si
+    l'appelant n'est pas le pseudo-cadre FNC_RETURN. LookupError s'il l'est mais que le cadre
+    FNC_RETURN ne se lit pas (la note de la pile dit pourquoi)."""
+    state = state or security_state(session)
+    if state is None or state.secure is not False:
+        return None
+    frames = session.backtrace()
+    if len(frames) < 2 or not is_fnc_return(frames[1].pc):
+        return None
+    reader = getattr(session, "secure_reader", None)
+    wfs = world_backtrace(session, state, secure_read=reader() if callable(reader) else None,
+                          max_frames=4)
+    for w in wfs:
+        if w.fnc_return is not None:
+            return w.frame.pc, w.fnc_return + 8
+    notes = "; ".join(w.note for w in wfs if w.note)
+    raise LookupError(f"appelant sécurisé introuvable derrière FNC_RETURN ({notes})")
+
+
+def world_step(session, kind: str) -> bool:
+    """Pas qui traverse un changement de monde, là où gdb se trompe (`Session.step`,
+    `step_over`, `step_out`) ; rend faux si le pas ordinaire de gdb convient.
+
+    - Step depuis le non sécurisé sur l'appel d'une fonction d'entrée : gdb l'enjambe (stub
+      et veneer sans ligne) ; breakpoints masqués après le prologue des fonctions d'entrée
+      appelées par la ligne, un arrêt sur l'un d'eux finit le pas.
+    - Step depuis le sécurisé sur un appel du non sécurisé par l'assistant de libgcc
+      (ARMv8.0-M) : gdb s'arrête dans l'assistant ; Go jusqu'après le prologue de la fonction
+      non sécurisée (r4).
+    - Step.Over depuis le sécurisé sur un appel BLXNS : gdb s'arrête dans la fonction non
+      sécurisée (son appelant est le pseudo-cadre FNC_RETURN) ; Go jusqu'au retour dans le
+      sécurisé (cadre FNC_RETURN, sp au retour), puis la fin de la ligne.
+    - Finish depuis une fonction non sécurisée appelée par le sécurisé : gdb ne trouve pas son
+      appelant (QEMU : refus ; la sonde : la cible repart sans fin) ; Go jusqu'au retour, puis,
+      arrivé dans l'assistant de libgcc, Finish jusqu'à l'appelant. Cadre FNC_RETURN illisible :
+      refus dit (GdbError), jamais le Finish de gdb."""
+    try:
+        if kind != "step_out" and not crosses_worlds(session):
+            return False
+        if kind == "step_out" and not _caller_is_fnc_return(session):
+            return False                        # une seule requête : l'appelant de gdb
+        state = security_state(session)
+        if state is None or state.secure is None:
+            return False
+        pc = session.register("pc")
+        if kind == "step" and state.secure is False:
+            targets = entry_calls(session, pc)
+            if not targets:
+                return False
+            plan = ("-exec-step", None, [(t, None) for t in targets])
+        elif kind in ("step", "step_over") and state.secure:
+            if not calls_nonsecure(session, pc):
+                return False
+            plan = ("-exec-step" if kind == "step" else "-exec-next",
+                    _into_nonsecure if kind == "step" else _over_nonsecure, [])
+        elif kind == "step_out" and state.secure is False:
+            ret = nonsecure_return(session, state)
+            if ret is None:
+                return False
+            plan = None
+        else:
+            return False
+    except LookupError as e:
+        # le Finish de gdb ne reviendrait pas (la sonde : la cible repart sans fin)
+        raise GdbError(f"Finish impossible : {e}") from None
+    except Exception:  # noqa: BLE001 - analyse impossible : le pas ordinaire de gdb
+        return False
+    if plan is None:
+        addr, sp = ret
+        session.run_to(addr, condition=f"$sp == {sp:#x}", then=lambda: _out_of_helper(session),
+                       reason="function-finished")
+        return True
+    first, after, breaks = plan
+    session.chain(first, after=(lambda rec, hit: after(session, rec, hit)) if after else None,
+                  breaks=breaks)
+    return True
+
+
+def _caller_is_fnc_return(session) -> bool:
+    """L'appelant que gdb donne à la frame courante est-il le pseudo-cadre FNC_RETURN ?"""
+    stack = session.gdb.command("-stack-list-frames 1 1").get("stack", [])
+    for item in stack:
+        f = item.get("frame", item) if isinstance(item, dict) else {}
+        try:
+            return is_fnc_return(int(f.get("addr", "0"), 16))
+        except ValueError:
+            return False
+    return False
+
+
+def _in_helper(session) -> bool:
+    try:
+        return session.frame().func == NS_CALL_HELPER
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _out_of_helper(session) -> str | None:
+    """Arrivé au retour d'un appel non sécurisé : dans l'assistant de libgcc, Finish jusqu'à
+    l'appelant sécurisé ; sinon (BLXNS en ligne) l'arrêt est là."""
+    return "-exec-finish" if _in_helper(session) else None
+
+
+def _function_start(session, pc: int) -> bool:
+    """`pc` est-il la première adresse d'une fonction (gdb : `info symbol` sans décalage) ?"""
+    out = session.cli(f"info symbol {pc:#x}") or ""
+    return " in section " in out and " + " not in out.split(" in section ")[0]
+
+
+def _into_nonsecure(session, rec: dict, hit: bool):
+    """Step depuis le sécurisé : arrêté dans l'assistant de libgcc (ARMv8.0-M), la fonction non
+    sécurisée est dans r4 : Go jusqu'après son prologue ; arrêté à la première adresse de la
+    fonction non sécurisée (BLXNS en ligne : gdb n'y voit pas un appel), de même."""
+    if hit or rec.get("reason") != "end-stepping-range":
+        return None
+    if _in_helper(session):
+        target = session.register("r4") & ~1
+    else:
+        pc = session.register("pc")
+        state = security_state(session)
+        if state is None or state.secure is not False or not _function_start(session, pc):
+            return None
+        target = pc
+    post = after_prologue(session, target)
+    return ("-exec-continue", (post, None)) if post != target or _in_helper(session) else None
+
+
+def _over_nonsecure(session, rec: dict, hit: bool):
+    """Step.Over depuis le sécurisé : arrivé au retour dans le sécurisé, finir la ligne ;
+    arrêté dans la fonction non sécurisée appelée, Go jusqu'au retour."""
+    if hit:
+        return "-exec-next", None
+    if rec.get("reason") != "end-stepping-range":
+        return None                             # breakpoint, faute… : l'arrêt est là
+    ret = nonsecure_return(session)
+    if ret is None:
+        return None
+    addr, sp = ret
+    return "-exec-continue", (addr, f"$sp == {sp:#x}")
 
 
 def _inline_nscall(read, ret: int, sp: int) -> dict[str, int] | None:

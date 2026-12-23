@@ -402,6 +402,7 @@ class ScriptAPI:
         self.s = session
         #: canal mémoire en direct (None si le serveur gdb n'en offre pas)
         self.live = live
+        session.secure_reader = self._secure_read    # pas à travers les mondes TrustZone
         #: périphériques décrits par le SVD chargé (None sinon)
         self.device = device
         self._rtos = None                       # disposition du RTOS (core/rtos), calculée à l'arrêt

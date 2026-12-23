@@ -25,7 +25,7 @@ make -C examples/nucleo-g070     # firmware de test STM32G070RB (M0+, flash, san
 make -C examples/nucleo-f072     # firmware de test STM32F072RB (M0, 8 MHz ; démarrage et config de nucleo-g070)
 make -C examples/nucleo-f446     # firmware de test STM32F446RE (M4F, flash, ETMv3 par SWO)
 make -C examples/flashalgo       # algorithmes de flash de test (FLM, .stldr) et pack GdbTrace.QEMU_DFP
-make -C examples/tz-an505        # TrustZone (QEMU mps2-an505) : secure.elf + nonsecure.elf (--qemu-load)
+make -C examples/tz-an505        # TrustZone (QEMU mps2-an505) : secure.elf + nonsecure.elf (--qemu-load), rappel NS → S → NS
 make -C examples/tz-n6           # TrustZone sur la N6 : tz-n6.elf (sécurisé, porte nonsecure.elf), deux éditions de liens
 make -C examples/multicore-an521 # deux Cortex-M33 (QEMU mps2-an521, --core cpu1=2)
 make -C examples/riscv           # RISC-V rv32imac (QEMU virt) : demo.elf (fautes, CLINT), freertos.elf
@@ -94,7 +94,8 @@ qu'OpenOCD 0.12 lit juste), firmware de test habituel reflashé à la fin, `boar
 `tests/test_board_faults.py`, vraies fautes et semihosting d'OpenOCD (`-k f746`, `f446`, `f072`, `n6`),
 démos `make cartes`, par OpenOCD dans les deux modes de la ST-LINK, firmware habituel remis ;
 `tests/test_board_trustzone.py`, N6, démo `examples/tz-n6` par `configs/nucleo-n657x0-q-tz.yaml` :
-pile des deux mondes, SAU, registres bancaires, SecureFault, pas à pas sur CLRM/BLXNS, vues, puis
+pile des deux mondes, SAU, registres bancaires, SecureFault, pas à pas sur CLRM/BLXNS, Step / Step.Over
+/ Finish aux changements de monde, vues, puis
 session habituelle).
 Chaque test sur carte lance la session de sa
 configuration (`--config configs/<carte>.yaml`) ; `tests/test_config.py` vérifie qu'elle
@@ -239,7 +240,18 @@ mais avec son firmware de test.
   cœur ; `banked_scs` choisit le banc par DSCSR.SBRSEL (relu, remis), sinon l'alias 0xE002xxxx
   depuis le sécurisé (QEMU ; lu à 0 par la sonde de la N6) : MPU et CFSR non sécurisés, SAU
   depuis le non sécurisé (`session_sau`). `fault` : cadre sur la pile du monde interrompu
-  (EXC_RETURN.S).
+  (EXC_RETURN.S). Pas aux changements de monde (`world_step`, appelé par `Session.step` /
+  `step_over` / `step_out` après `_task_step`) : gdb enjambe une fonction d'entrée (Step), s'arrête
+  dans l'appelée non sécurisée (Step.Over d'un BLXNS) et ne revient pas d'elle (Finish : QEMU
+  refuse, la sonde de la N6 repart sans fin). Step depuis le NS : `bl` de la ligne suivis dans le
+  code des ELF (`code_bytes`, `entry_behind` : stubs `ldr.w pc, [pc]` / `b.w`, puis SG + B.W),
+  breakpoints masqués après le prologue (`after_prologue` : fin de la première ligne) ; retour
+  vers le sécurisé : adresse et sp pris au cadre FNC_RETURN (`nonsecure_return`,
+  `WorldFrame.fnc_return`), breakpoint conditionné par `$sp`. Une reprise vue de l'extérieur
+  (`Session.chain` : commande, puis à chaque arrêt `after(arrêt, sur_un_des_nôtres)` décide de
+  la suite) ; seulement si le code change de monde (`crosses_worlds` : `.gnu.sgstubs` ou BLXNS,
+  une fois par ELF) ; FNC_RETURN illisible : Finish refusé (jamais celui de gdb).
+  `Session.secure_reader` (posé par `ScriptAPI`) : la lecture de la mémoire sécurisée de QEMU.
 - Plusieurs cœurs (`core/cores.py`) : `--core NOM[=N|=HÔTE:PORT][,ELF]` ; processus N du
   même serveur = inférieur du même gdb (`Session.add_process`, `schedule-multiple`,
   `scheduler-locking step`) ; autre serveur = sa `Session` (pas de non-stop chez QEMU ni
