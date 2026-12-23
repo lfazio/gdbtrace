@@ -28,6 +28,8 @@ make -C examples/flashalgo       # algorithmes de flash de test (FLM, .stldr) et
 make -C examples/tz-an505        # TrustZone (QEMU mps2-an505) : secure.elf + nonsecure.elf (--qemu-load), rappel NS → S → NS
 make -C examples/tz-n6           # TrustZone sur la N6 : tz-n6.elf (sécurisé, porte nonsecure.elf), deux éditions de liens
 make -C examples/multicore-an521 # deux Cortex-M33 (QEMU mps2-an521, --core cpu1=2)
+tools/fetch_pico_sdk.sh          # Pico SDK et picotool dans .cache (chaîne Debian : picolibc, libstdc++-arm-none-eabi)
+make -C examples/rp2350          # RP2350 (deux M33, RP2350-Zero) : FreeRTOS sur le cœur 0, boucle sur le cœur 1, tampon de trace ; CLK_KHZ=…
 make -C examples/riscv           # RISC-V rv32imac (QEMU virt) : demo.elf (fautes, CLINT), freertos.elf
 make -C examples/faults cartes   # démo des fautes pour F746, F446, F072 (flash) et N6 (RAM) ; examples/terminal cartes : F746, F446, F072
 tools/fetch_riot.sh              # sources de RIOT 2026.10 dans .cache/riot (sinon test_riot ignoré)
@@ -805,6 +807,10 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   (bits de mode réservés : gestionnaire `aligned(4)`) ; une lecture sans mémoire (0x80000) est
   une faute d'accès, 0x1000 est la ROM de reset. Pas de trace matérielle, ni PMP décodée, ni
   plusieurs harts (`--core` refusé), ni retour arrière (Unicorn en Thumb seulement).
+- RP2350 (`configs/rp2350-zero.cfg`, sonde CMSIS-DAP debugprobe) : OpenOCD de Raspberry Pi
+  seulement ; une session par cœur (`USE_SMP 0`, `--core cpu1=127.0.0.1:3334`). « reset run »
+  d'OpenOCD relâche les cœurs l'un après l'autre : le cœur 1, lancé par le cœur 0, est renvoyé
+  dans la ROM de démarrage ; toujours « reset halt » puis reprise.
 - QEMU et TrustZone (`mps2-an505`) : DSCSR lu à 0 ; accès du débogueur dans le monde courant
   (depuis le non sécurisé : mémoire sécurisée refusée, SAU et SHCSR lus à 0) ; il faut
   NSCCFG.CODENSC (0x50080014) en plus du SAU pour une zone NSC. Plusieurs CPU : un processus
