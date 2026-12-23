@@ -28,7 +28,7 @@ make -C examples/flashalgo       # algorithmes de flash de test (FLM, .stldr) et
 make -C examples/tz-an505        # TrustZone (QEMU mps2-an505) : secure.elf + nonsecure.elf (--qemu-load)
 make -C examples/multicore-an521 # deux Cortex-M33 (QEMU mps2-an521, --core cpu1=2)
 make -C examples/riscv           # RISC-V rv32imac (QEMU virt) : demo.elf (fautes, CLINT), freertos.elf
-make -C examples/faults cartes   # démo des fautes pour F746, F072 (flash) et N6 (RAM) ; examples/terminal cartes : F746, F072
+make -C examples/faults cartes   # démo des fautes pour F746, F446, F072 (flash) et N6 (RAM) ; examples/terminal cartes : F746, F446, F072
 tools/fetch_riot.sh              # sources de RIOT 2026.10 dans .cache/riot (sinon test_riot ignoré)
 make -C examples/riot            # démo RIOT : riot.elf (micro:bit, QEMU -M microbit ; BOARD=… pour une carte)
 make -C examples/riot BOARD=nucleo-f446re   # riot-nucleo-f446re.elf (thread fpu) ; BOARD=nucleo-f072rb : riot-nucleo-f072rb.elf
@@ -90,7 +90,7 @@ ThreadX et Zephyr (F446) par `configs/<carte>-<rtos>.yaml` avec `rtos: auto`, pa
 démo (`-k riot-f446`…) : vues RTOS et Temps des tâches (journal en RAM), suivi, `go_task`,
 breakpoint par tâche, contexte FPU, threads d'OpenOCD comparés aux nôtres (`OPENOCD_EXACT` : ce
 qu'OpenOCD 0.12 lit juste), firmware de test habituel reflashé à la fin, `boards.reflash` ;
-`tests/test_board_faults.py`, vraies fautes et semihosting d'OpenOCD (`-k f746`, `f072`, `n6`),
+`tests/test_board_faults.py`, vraies fautes et semihosting d'OpenOCD (`-k f746`, `f446`, `f072`, `n6`),
 démos `make cartes`, par OpenOCD dans les deux modes de la ST-LINK, firmware habituel remis).
 Chaque test sur carte lance la session de sa
 configuration (`--config configs/<carte>.yaml`) ; `tests/test_config.py` vérifie qu'elle
@@ -801,8 +801,8 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   seul bloc du filtre DWT. Validés aussi : démos RIOT, ThreadX et Zephyr et `--rtos` sur la F446
   (`tests/test_board_rtos.py`), trace par tâche sur la F746 (ETMv4 par SWO, cœur ramené à 4 MHz)
   et la N6 (ETR, cycle-accurate) (`test_trace_split_by_task`), RIOT sur la F072
-  (`-k riot-f072`), fautes réelles sur la F746, la F072 et la N6, semihosting d'OpenOCD sur la
-  F746 et la F072 (`tests/test_board_faults.py` ; écriture tamponnée sur le M7 : PC empilé déjà
+  (`-k riot-f072`), fautes réelles sur la F746, la F446, la F072 et la N6, semihosting d'OpenOCD
+  sur la F746, la F446 et la F072 (`tests/test_board_faults.py` ; écriture tamponnée sur le M7 : PC empilé déjà
   dans une appelante). Non validé sur sonde
   réelle : port de trace parallèle, MTB (dont le sens de
   l'adresse source d'une entrée d'exception : prise comme adresse de retour). ETMv4 : M7 (ETMv4.0, par SWO) et M55 (ETMv4.5, par l'ETR d'un
@@ -810,6 +810,8 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   suivie.
 - ST-LINK_gdbserver : SWV servi en octets ITM bruts (`-z`, débit = `-a` / `-b`) ; l'ST-LINK
   intégré d'une N6 perd parfois un octet de SWO à 2 Mbit/s.
+- OpenCSD et un flux ETMv3 coupé au milieu d'un paquet (arrêt de la cible) : il répète en fin une
+  instruction déjà émise. Ne lui donner que les paquets entiers (`Etm3Decoder.buf` : le reste).
 - ETMv4 : un atome = un point de passage (`Instr.waypoint` : branchement ou ISB), pas une
   instruction ; en profondeur de spéculation 1, le dernier élément n'est validé qu'au
   suivant ou par `EtmTrace.flush()` (fait à l'arrêt de la cible). OpenCSD 1.4.1 déborde sur

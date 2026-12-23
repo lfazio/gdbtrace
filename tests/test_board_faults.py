@@ -1,5 +1,5 @@
-"""Fautes réelles et semihosting sur carte (jalon 19) : Nucleo-F746ZG (Cortex-M7) et F072RB
-(Cortex-M0) par OpenOCD, Nucleo-N657X0-Q (Cortex-M55, image en RAM) par ST-LINK_gdbserver.
+"""Fautes réelles et semihosting sur carte (jalon 19) : Nucleo-F746ZG (Cortex-M7), F446RE
+(Cortex-M4) et F072RB (Cortex-M0) par OpenOCD, Nucleo-N657X0-Q (Cortex-M55, image en RAM) par ST-LINK_gdbserver.
 
 Les démos `examples/faults` et `examples/terminal` sont construites pour chaque carte
 (`make cartes`) ; la carte retrouve à la fin son firmware de test.
@@ -46,6 +46,7 @@ V6M = {
 #: carte → (description, suffixe des démos, firmware de test, fautes, adresse sans mémoire)
 CARDS = {
     "f746": (boards.NUCLEO_F746, "f746", "nucleo-f746", V7M, 0x30000000),
+    "f446": (boards.NUCLEO_F446, "f446", "nucleo-f446", V7M, 0x30000000),
     "f072": (boards.NUCLEO_F072, "f072", "nucleo-f072", V6M, 0x30000000),
     "n6": (boards.NUCLEO_N6, "n6", "nucleo-n6", N6, 0x34800000),
 }

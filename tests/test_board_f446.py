@@ -292,7 +292,12 @@ def test_etm3_range_filter_by_dwt_on_board(request, tmp_path, run):
 
     img = CodeImage(FW)
     data = raw_path.read_bytes()
-    ours = [e.addr for e in decode(data, img)[0] if isinstance(e, Step)]
+    events, packets, _ = decode(data, img)
+    ours = [e.addr for e in events if isinstance(e, Step)]
+    # l'arrêt peut couper la trace au milieu d'un paquet : OpenCSD répète alors une instruction
+    # déjà émise ; il ne reçoit que les paquets entiers
+    assert len(packets.buf) < 16, packets.buf.hex()
+    data = data[:len(data) - len(packets.buf)]
     if opencsd.lister() is None:
         pytest.skip("OpenCSD absent (tools/build_opencsd.sh)")
     snap = tmp_path / "ocsd"
