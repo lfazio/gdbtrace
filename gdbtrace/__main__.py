@@ -421,7 +421,7 @@ class BatchSession:
             if self.live:
                 self.live.close()
             if self.cores is not None:
-                self.cores.close()
+                self.cores.close(halt=not leave_running)
         finally:
             self.s.disconnect(halt=not leave_running)
 
@@ -846,8 +846,11 @@ def main(argv: list[str] | None = None) -> int:
                 b.api.cov.export(path)
             if args.coverage:
                 b.api.cov.summary()
-            if args.go and b.s.state == "stopped":
-                b.s.go()                        # le programme continue après gdbtrace
+            if args.go:                         # le programme continue après gdbtrace
+                if b.cores is not None:
+                    b.cores.go_all()            # tous les cœurs (CTI : demandes acquittées)
+                elif b.s.state == "stopped":
+                    b.s.go()
         except (RuntimeError, ValueError, OSError) as exc:
             print(f"erreur : {exc}", file=sys.stderr)
             rc = 1

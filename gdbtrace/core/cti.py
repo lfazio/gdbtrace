@@ -65,6 +65,7 @@ UNLOCK = 0xC5ACCE55
 CHANNEL = 1 << 0                     # canal 0 de la matrice
 CHANNELS = 4                         # canaux de la matrice (CTM)
 SETTLE = 0.3                         # s : un autre cœur arrêté pour de bon ? (sondes à 100 ms)
+HALT_WAIT = 1.0                      # s : Break de tous, l'arrêt des autres par leur CTI vu
 
 
 @dataclass
@@ -177,6 +178,8 @@ def _judge(session) -> None:
     others = [o for o in getattr(session, "_cti_group", ()) if o is not session]
     end = time.monotonic() + SETTLE
     while not any(o.state == "stopped" for o in others):
+        if any(getattr(o, "_leaving", False) for o in others):
+            break                           # arrêté pour sa déconnexion : pas un arrêt
         if time.monotonic() >= end:
             try:
                 for b in session._cti_hooks:
@@ -189,6 +192,14 @@ def _judge(session) -> None:
                 session.deliver_stop()
             return
         time.sleep(0.01)
+    if any(getattr(o, "_leaving", False) for o in others):
+        try:                                # un cœur qui part ne doit arrêter personne
+            for b in session._cti_hooks:
+                acknowledge(session.write_u32, b)
+            session.resume_internal()
+        except Exception:  # noqa: BLE001 - relance impossible : l'arrêt est montré
+            session.deliver_stop()
+        return
     session.deliver_stop()
 
 
@@ -236,6 +247,29 @@ def step_off_breakpoints(sessions) -> None:
                 s.cli("flushregs")
         except Exception:  # noqa: BLE001 - gdb l'enjambera lui-même
             pass
+
+
+def release(core_set, resume: bool) -> None:
+    """Fin d'une session à plusieurs cœurs (`CoreSet.close`), avant la déconnexion de chacun :
+    tous les cœurs arrêtés (`halt_all` : le premier interrompu, les autres par leur CTI), leurs
+    CTI désarmés, puis relancés si `resume` (`--go`) ceux qui tournaient, sans les resume hooks
+    (la trace est déjà close). Sans cela, la déconnexion d'un cœur, qui l'arrête pour désarmer
+    son CTI, arrête les autres ; la déconnexion de l'un d'eux l'interrompt alors qu'il est déjà
+    arrêté, et le serveur applique cette interruption à sa reprise : il reste arrêté (OpenOCD de
+    Raspberry Pi, mesuré sur la RP2350 avec `--go`)."""
+    sessions = [s for s in core_set.sessions if getattr(s, "_cti_hooks", None)]
+    if len(sessions) < 2:
+        return
+    running = [s for s in sessions if s.state == "running"]
+    core_set.halt_all()
+    for s in sessions:
+        if s.state == "stopped":
+            _disarm(s)
+    if resume:
+        for s in running:
+            if s.state == "stopped":
+                s.gdb.command("-exec-continue", timeout=10)
+                s.state = "running"
 
 
 def _disarm(session) -> None:

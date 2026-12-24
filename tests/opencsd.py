@@ -33,6 +33,20 @@ def lister() -> tuple[str, str] | None:
 ETMIDR_M4 = 0x4114F250
 
 
+def _listing(directory: str) -> str:
+    """Sortie de `trc_pkt_lister -decode_only` sur le snapshot. Lancé dans le répertoire du
+    snapshot : le lister y écrit toujours son journal `trc_pkt_lister.ppl` (même avec
+    `-logstdout`), qui grossissait à chaque comparaison dans le répertoire courant."""
+    exe, libdir = lister()
+    env = dict(os.environ)
+    if libdir:
+        env["LD_LIBRARY_PATH"] = libdir + ":" + env.get("LD_LIBRARY_PATH", "")
+    directory = os.path.abspath(directory)
+    return subprocess.run([exe, "-ss_dir", directory, "-decode_only", "-tpiu", "-logstdout"],
+                          capture_output=True, text=True, env=env, timeout=600,
+                          cwd=directory).stdout
+
+
 def make_snapshot(directory: str, image, framed_trace: bytes, trace_id: int = 2,
                   cycle_accurate: bool = False) -> None:
     os.makedirs(directory, exist_ok=True)
@@ -133,12 +147,7 @@ def decode(directory: str, image, with_cycles: bool = False,
     `etm4` : OpenCSD donne le champ TYPE brut des exceptions ETMv4, converti en numéro.
     `trace_id` : seules les lignes de ce flux (« ID:n; », plusieurs sources sur un tampon)."""
     from gdbtrace.trace.etm.etm4 import exception_number
-    exe, libdir = lister()
-    env = dict(os.environ)
-    if libdir:
-        env["LD_LIBRARY_PATH"] = libdir + ":" + env.get("LD_LIBRARY_PATH", "")
-    out = subprocess.run([exe, "-ss_dir", directory, "-decode_only", "-tpiu", "-logstdout"],
-                         capture_output=True, text=True, env=env, timeout=600).stdout
+    out = _listing(directory)
     events, errors = [], []
     pending = 0
 
@@ -179,12 +188,7 @@ def decode(directory: str, image, with_cycles: bool = False,
 def cycle_segments(directory: str) -> tuple[list[tuple[int, int]], list[str]]:
     """ETMv4 cycle-accurate décodé par OpenCSD : [(instructions depuis le comptage précédent,
     cycles comptés)] dans l'ordre des éléments CYCLE_COUNT, et les lignes d'erreur."""
-    exe, libdir = lister()
-    env = dict(os.environ)
-    if libdir:
-        env["LD_LIBRARY_PATH"] = libdir + ":" + env.get("LD_LIBRARY_PATH", "")
-    out = subprocess.run([exe, "-ss_dir", directory, "-decode_only", "-tpiu", "-logstdout"],
-                         capture_output=True, text=True, env=env, timeout=600).stdout
+    out = _listing(directory)
     segs, errors, n = [], [], 0
     for line in out.splitlines():
         m = _RANGE.search(line)

@@ -134,6 +134,9 @@ class EtmConfig:
     stm32: bool = False          # activer les broches de trace via DBGMCU_CR
     port: str = "parallel"       # "parallel" : port de trace ; "swo" : broche SWO, formatée ;
                                  # "tmc" : TMC de la puce (ETR en RAM, STM32N6), sans TPIU
+    #: port "tmc" : où va la trace, pour le journal (libellé de la capture : l'ETR, la FIFO de
+    #: capture de la RP2350, le port de trace capturé par une sonde)
+    sink: str = "l'ETR"
     cpu_hz: int = 0              # SWO : horloge du cœur (TRACECLKIN)
     swo_hz: int = 2_000_000      # SWO : débit visé
     manchester: bool = False     # SWO : codage Manchester au lieu de NRZ (UART)
@@ -172,7 +175,7 @@ class EtmConfig:
             raise ValueError("port de trace : parallel, swo ou tmc")
         if self.port == "tmc":          # vers un TMC de la puce (ETR) : ni TPIU ni broches
             if self.version != 4:
-                raise ValueError("trace vers l'ETR : ETMv4 seulement (Cortex-M55, M85…)")
+                raise ValueError(f"trace vers {self.sink} : ETMv4 seulement (Cortex-M55, M85…)")
             return [RegWrite("DEMCR.TRCENA", DEMCR, 1 << 24, mask=1 << 24)] + self._etm4_writes()
         swo = self.port == "swo"
         if swo and self.cpu_hz <= 0:
@@ -492,7 +495,7 @@ class EtmConfig:
     def _summary(self) -> str:
         arch = f"ETMv{self.version}"
         if self.port == "tmc":
-            return (f"ETM ({arch}) vers l'ETR : ID {self.trace_id}" + (", stall" if self.stall else "")
+            return (f"ETM ({arch}) vers {self.sink} : ID {self.trace_id}" + (", stall" if self.stall else "")
                     + (f", cycle-accurate (seuil {self.cc_threshold})" if self.cycle_accurate else "")
                     + (", horodatage" if self.timestamps else ""))
         if self.port == "swo":

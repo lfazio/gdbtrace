@@ -287,9 +287,14 @@ mais avec son firmware de test.
   saute une fois après. Aucun serveur ne doit acquitter à la reprise (`resume-start` d'OpenOCD
   effaçait l'arrêt demandé par un cœur reparti juste avant). Arrêt non demandé (Go d'un cœur,
   breakpoint à condition) : l'intercepteur juge — dû au CTI et aucun autre cœur arrêté en
-  `SETTLE` (0,3 s) → acquitté, `resume_internal`, sinon `deliver_stop`. Survit au reset système ;
-  désarmé à la déconnexion (`add_disconnect_hook`), ceux d'une session précédente à la
-  connexion (`disarm_stale`).
+  `SETTLE` (0,3 s) → acquitté, `resume_internal`, sinon `deliver_stop`. Break de tous
+  (`halt_all`) : le premier cœur seulement, les autres attendus (`HALT_WAIT`) — interrompre un
+  cœur que son CTI vient d'arrêter, OpenOCD l'applique à la reprise suivante (deux arrêts jugés
+  internes, chaque session attendant l'autre). Survit au reset système ; désarmé à la déconnexion
+  (`add_disconnect_hook`) et d'abord pour tous les cœurs ensemble (`cti.release`, par
+  `CoreSet.close` : la déconnexion d'un cœur l'arrête, son CTI arrêtait l'autre ; un cœur qui
+  part, `Session._leaving`, n'est pas un arrêt), ceux d'une session précédente à la connexion
+  (`disarm_stale`).
 - Retour arrière (`trace/replay.py`, jalon 25) : `ReplayManager` prend un instantané
   (registres, sections inscriptibles de l'ELF, pile jusqu'au sommet de la table des vecteurs)
   à chaque reprise une fois activé (`--replay`, `gdbtrace.replay.enable()`), après la fin du
@@ -805,7 +810,8 @@ GUI (aussi utilisé en batch ; `post` rappelle dans le bon thread).
   `_internal_stop` ; en simulation, QMP `stop` périodique et tronçons de journal convertis à
   l'arrêt visible (convertir pendant la course figerait la GUI : GIL).
 - Validation sans matériel : chemin réel QEMU → encodeur → notre décodeur **et** OpenCSD
-  (`tests/opencsd.py`) doivent retrouver exactement le même chemin. Toute modification de
+  (`tests/opencsd.py`, lister lancé dans le répertoire du snapshot : il y écrit son journal
+  `.ppl`, même avec `-logstdout`) doivent retrouver exactement le même chemin. Toute modification de
   l'encodeur ou du décodeur doit garder ces tests verts (`bare` et `rtos`).
 
 ### Ajouter une fonctionnalité

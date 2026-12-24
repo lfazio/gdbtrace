@@ -5,12 +5,14 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
 from conftest import ROOT, needs_qemu
 
 from gdbtrace.__main__ import build_parser, validate
+from gdbtrace.core import cti
 from gdbtrace.core.config import SessionConfig
 from gdbtrace.core.cores import CoreError, CoreSet, check_cores, parse_core
 from gdbtrace.core.scripting import ScriptAPI
@@ -102,6 +104,127 @@ def test_cti_programming_on_fake_memory():
     f = Fake()
     res = cti.setup([("a", f), ("b", f)])
     assert res.ctis == {"a": []} and "pas de table ROM" in res.summary() and len(f.hooks) == 2
+
+
+
+class CtiCore:
+    """Session d'un cœur dont le CTI est armé (adresse 0xe0042000) : état, demande d'arrêt
+    levée (CTITRIGOUTSTATUS), acquittements, interruptions envoyées, reprises internes."""
+
+    def __init__(self, name, stops_by_cti=True):
+        self.name, self.stops_by_cti = name, stops_by_cti
+        self.state = "running"
+        self._cti_hooks = [0xE0042000]
+        self.request = 1
+        self.halts, self.acks, self.said, self.writes, self.commands = [], [], [], [], []
+        self.peers = []
+        self.resumed = self.delivered = False
+
+    def halt(self):
+        self.halts.append(self.name)
+        self.state = "stopped"
+        for o in self.peers:                    # le CTI arrête les autres, vu plus tard
+            if o.stops_by_cti:
+                threading.Timer(0.05, setattr, (o, "state", "stopped")).start()
+
+    def read_u32(self, addr):
+        assert addr == 0xE0042000 + cti.CTITRIGOUTSTATUS
+        return self.request
+
+    def write_u32(self, addr, value):
+        self.writes.append((addr - 0xE0042000, value))
+        if addr == 0xE0042000 + cti.CTIINTACK and value == 1:
+            self.acks.append(addr)
+            self.request = 0
+
+    @property
+    def gdb(self):
+        core = self
+
+        class Gdb:
+            def command(self, cmd, timeout=None):
+                core.commands.append(cmd)
+        return Gdb()
+
+    def say(self, text):
+        self.said.append(text)
+
+    def resume_internal(self):
+        self.resumed = True
+        self.state = "running"
+
+    def deliver_stop(self):
+        self.delivered = True
+        self.state = "stopped"
+
+
+def _cti_group(*cores):
+    from gdbtrace.core.cores import Core, CoreSet
+    for c in cores:
+        c.peers = [o for o in cores if o is not c]
+        c._cti_group = list(cores)
+    return CoreSet(cores=[Core(c.name, c) for c in cores])
+
+
+def test_break_all_interrupts_only_the_first_core_under_cti():
+    """Break de tous, CTI armés : seul le premier cœur est interrompu, l'arrêt des autres par
+    leur CTI attendu. Interrompre un cœur déjà arrêté par son CTI, avant que le serveur l'ait
+    vu, l'arrêtait de nouveau à sa reprise suivante (RP2350 : deux Go sur douze)."""
+    a, b = CtiCore("a"), CtiCore("b")
+    _cti_group(a, b).halt_all()
+    assert a.halts == ["a"] and b.halts == [] and b.state == "stopped"
+
+
+def test_break_all_interrupts_a_core_its_cti_did_not_stop(monkeypatch):
+    monkeypatch.setattr(cti, "HALT_WAIT", 0.1)
+    a, b = CtiCore("a"), CtiCore("b", stops_by_cti=False)
+    _cti_group(a, b).halt_all()
+    assert a.halts == ["a"] and b.halts == ["b"]
+
+
+def test_break_all_without_cti_interrupts_every_core():
+    a, b = CtiCore("a"), CtiCore("b")
+    a._cti_hooks = b._cti_hooks = []
+    _cti_group(a, b).halt_all()
+    assert a.halts == ["a"] and b.halts == ["b"]
+
+
+def test_a_core_leaving_its_session_stops_nobody():
+    """Déconnexion d'un cœur : sa session l'arrête (désarmer son CTI) ; le CTI arrête les
+    autres. Cet arrêt n'en est pas un : acquitté, cœur relancé, sans attendre ni rien dire
+    (il attendait un cœur « arrêté pour de bon » et relançait au bout de `SETTLE`, avec un
+    message, ou montrait l'arrêt d'un cœur que `--go` devait laisser tourner)."""
+    for leaving_state in ("stopped", "disconnected"):
+        a, b = CtiCore("a"), CtiCore("b")
+        _cti_group(a, b)
+        b.state, b._leaving = leaving_state, True
+        t = time.monotonic()
+        cti._judge(a)
+        assert a.resumed and not a.delivered and a.acks and not a.said
+        assert time.monotonic() - t < cti.SETTLE / 2
+
+
+def test_closing_several_cores_disarms_their_ctis_first():
+    """Fin de session (`CoreSet.close`) : tous les cœurs arrêtés ensemble (le premier
+    interrompu), leurs CTI désarmés, puis relancés avec `--go` ; la déconnexion de chacun ne
+    peut plus arrêter les autres (mesuré : avec `--go`, un cœur restait arrêté)."""
+    for halt in (False, True):
+        a, b = CtiCore("a"), CtiCore("b")
+        _cti_group(a, b).close(halt=halt)
+        for c in (a, b):
+            assert (cti.CTICONTROL, 0) in c.writes and (cti.CTIOUTEN0, 0) in c.writes
+            assert c._cti_hooks == []
+            assert c.commands == ([] if halt else ["-exec-continue"])
+            assert c.state == ("stopped" if halt else "running")
+        assert a.halts == ["a"] and b.halts == []
+
+
+def test_a_real_stop_of_another_core_is_delivered():
+    a, b = CtiCore("a"), CtiCore("b")
+    _cti_group(a, b)
+    b.state = "stopped"
+    cti._judge(a)
+    assert a.delivered and not a.resumed and not a.acks
 
 
 @pytest.fixture(scope="module")

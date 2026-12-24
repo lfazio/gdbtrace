@@ -1370,7 +1370,7 @@ class TraceManager:
                 log.append(note)
             if live is not None:
                 log.append(f"ETR lu en continu, cible en marche ({getattr(live, 'name', 'canal live')})")
-            log += self.configure_etm(EtmConfig(port="tmc", version=4, stall=stall,
+            log += self.configure_etm(EtmConfig(port="tmc", sink=tmc.label, version=4, stall=stall,
                                                 cycle_accurate=cycle_accurate,
                                                 timestamps=timestamps), session)
         except Exception as exc:

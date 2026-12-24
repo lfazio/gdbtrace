@@ -235,6 +235,8 @@ class Session:
         #: interruption envoyée par halt() mais doublée par un autre arrêt (breakpoint) : le
         #: serveur peut l'appliquer après la reprise suivante (instant du constat, ou None)
         self._stale_interrupt: float | None = None
+        #: déconnexion en cours : l'arrêt que le CTI fait chez les autres cœurs n'en est pas un
+        self._leaving = False
         self.action_log: deque[str] = deque(maxlen=1000)
         # boucle de pas (Step.Till, Step.Change) : une seule reprise vue de l'extérieur
         self._looping = False
@@ -599,6 +601,7 @@ class Session:
 
     # ------------------------------------------------------------------ connexion
     def connect(self, elf: str, target: TargetServer, load: bool | None = None) -> None:
+        self._leaving = False
         self.elf = elf
         self.target = target
         target.start()
@@ -628,6 +631,7 @@ class Session:
     def disconnect(self, halt: bool = True) -> None:
         """Ferme gdb et le serveur. `halt=False` : la cible continue de tourner (une sonde
         n'arrête pas le cœur quand on la quitte)."""
+        self._leaving = True
         try:
             self._run_disconnect_hooks(halt)
             if self.state == "running" and halt:

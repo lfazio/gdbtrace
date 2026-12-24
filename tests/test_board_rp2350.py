@@ -198,6 +198,7 @@ def test_two_sessions_and_cti(two_cores):
     assert two_cores["cores"][1] == "cpu1" and len(two_cores["cores"]) == 2
     assert two_cores["chip"] == "RP2350"
     assert "un canal par cœur" in two_cores["cti"] and two_cores["cti"].count("0xe0042000") == 2
+    assert "ETM (ETMv4) vers la FIFO de capture : ID 2" in two_cores["log"]
 
 
 def test_breakpoint_stops_both_cores(two_cores):
@@ -308,6 +309,7 @@ def test_probe_trace_decodes_cleanly(pin_capture):
     runs, bp = pin_capture["runs"], pin_capture["bp"]
     assert runs[0]["lost"] == 1 and "sans trace" in pin_capture["describe"], pin_capture["log"][-3000:]
     assert pin_capture["calibration"], pin_capture["describe"]
+    assert "ETM (ETMv4) vers le port de trace (sonde debugprobe) : ID 2" in pin_capture["log"]
     for prev, run in zip(runs, runs[1:]):
         assert run["pc"] == bp and run["lost"] == 1 and run["unaligned"] == 0, run
         assert run["overflows"] == 0 and set(run["streams"]) == {"2"}, run

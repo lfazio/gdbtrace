@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from dataclasses import dataclass, field
 
 _SPEC = re.compile(r"^(?P<name>[^=,]+?)(?:=(?P<source>[^,]+))?(?:,(?P<elf>.+))?$")
@@ -236,17 +237,37 @@ class CoreSet:
                 s.go()
 
     def halt_all(self) -> None:
-        for s in self.sessions:
+        """Arrête tous les cœurs en marche. Arrêt synchrone par les CTI (`cti_sync`) : le
+        premier cœur seulement, puis les autres sessions disent l'arrêt que leur CTI a fait ;
+        ne sont interrompus que les cœurs encore en marche après `cti.HALT_WAIT`. Interrompre
+        un cœur que son CTI a déjà arrêté, avant que le serveur l'ait vu, l'arrête parfois de
+        nouveau à sa reprise suivante (OpenOCD de Raspberry Pi, mesuré sur la RP2350 : deux Go
+        sur douze, juste après un Break de tous) ; son arrêt lève alors chez les autres une
+        demande d'arrêt, et chaque session le prend pour un arrêt croisé."""
+        from .cti import HALT_WAIT
+        running = [s for s in self.sessions if s.state == "running"]
+        if len(running) > 1 and all(getattr(s, "_cti_hooks", None) for s in running):
+            running[0].halt()
+            end = time.monotonic() + HALT_WAIT
+            while any(s.state == "running" for s in running[1:]) and time.monotonic() < end:
+                time.sleep(0.005)
+        for s in running:
             if s.state == "running":
                 s.halt()
 
-    def close(self) -> None:
+    def close(self, halt: bool = True) -> None:
         """Ferme les sessions propres aux cœurs (la session principale reste à son
-        propriétaire)."""
+        propriétaire) ; `halt=False` : les cœurs continuent de tourner (`--go`). CTI armés :
+        désarmés d'abord, cœurs arrêtés ensemble (`cti.release`)."""
+        from .cti import release
+        try:
+            release(self, resume=not halt)
+        except Exception:  # noqa: BLE001 - cible déjà inaccessible : on ferme quand même
+            pass
         for c in self.cores:
             if c.own_session:
                 try:
-                    c.session.disconnect()
+                    c.session.disconnect(halt=halt)
                 except Exception:  # noqa: BLE001 - serveur déjà parti
                     pass
 
