@@ -855,7 +855,8 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   `serveur.openocd-bin`) : l'exécutable, `.cache/openocd-rp` dans la configuration. ETM-M33 :
   ETMv4.2, MAXSPEC 0, COMMOPT 1 (`opencsd.ETM_M33_IDR`). Port de trace par la sonde : alignement de
   la sonde jusqu'à TRACECLK ~21 MHz (calcul) ; fils volants : SWD perturbé dès 36 MHz, démo à 30 MHz
-  (1 et 2 bits validés = OpenCSD ; 4 bits pas encore passé).
+  (1, 2 et 4 bits = OpenCSD ; 4 bits : ~1 session sur 2 en échec, écritures SWD perdues quand
+  TRACEDATA2-3 battent, ni SWD à 2 MHz ni cible à 24 MHz n'y font rien : câblage, `--etm-width 2`).
 - QEMU et TrustZone (`mps2-an505`) : DSCSR lu à 0 ; accès du débogueur dans le monde courant
   (depuis le non sécurisé : mémoire sécurisée refusée, SAU et SHCSR lus à 0) ; il faut
   NSCCFG.CODENSC (0x50080014) en plus du SAU pour une zone NSC. Plusieurs CPU : un processus

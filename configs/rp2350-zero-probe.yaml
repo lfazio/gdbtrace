@@ -2,6 +2,8 @@
 # (une autre RP2350-Zero, firmware de la branche feature/tpiu-capture du fork). Fils : GPIO 1 à 5
 # de la cible (TRACECLK, TRACEDATA 0-3) vers GPIO 7 à 11 de la sonde, en plus de SWD. La sonde
 # échantillonne TRACECLK jusqu'à ~21 MHz : démo à 30 MHz (`make -C examples/rp2350 probe`).
+# Avec des fils volants, les quatre fils de données perturbent le SWD (une session sur deux) :
+# --etm-width 2 sur la ligne de commande, ou un câblage soigné (masse entre trace et SWD).
 # ETM du cœur 0 seul. C'est la session du test sur carte (tests/test_board_rp2350.py, -k probe).
 # OpenOCD de Raspberry Pi, construit dans .cache/openocd-rp ; plusieurs sondes CMSIS-DAP :
 # CMSIS_DAP_SERIAL=<numéro de série USB>, et trace-probe pour celle du port de trace.
