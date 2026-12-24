@@ -752,7 +752,8 @@ class TraceManager:
             return f"MTB (AUTOHALT, {self.mtb.autohalts} arrêts)" if self.mtb.autohalt else "MTB"
         if self.tmc is not None:
             full = ", tampon plein : début de l'exécution perdu" if self.tmc.last_wrapped else ""
-            return f"ETM par {self.tmc.label} ({self.tmc.size >> 10} Ko en RAM{full})"
+            where = getattr(self.tmc, "where", "en RAM")
+            return f"ETM par {self.tmc.label} ({self.tmc.size >> 10} Ko {where}{full})"
         if self.etm_sim is not None:
             return "trace simulée (QEMU, RISC-V)" if self.riscv else "ETM simulé (QEMU)"
         return "capture ETM" if self.active else "trace ETM"
@@ -917,7 +918,8 @@ class TraceManager:
             try:
                 self.tmc.restart()
             except Exception as exc:  # noqa: BLE001
-                self.on_error(f"ETR : relance impossible : {exc}")
+                self.on_error(f"relance de la capture par {getattr(self.tmc, 'label', 'l\'ETR')} "
+                              f"impossible : {exc}")
             else:
                 self._start_etr_stream()
         for sim in self._sims():
@@ -1301,14 +1303,16 @@ class TraceManager:
 
     def start_etm_tmc(self, session, buffer: tuple[int, int] | None = None, stall: bool = False,
                       chip=None, cycle_accurate: bool = False, timestamps: bool = False,
-                      live=None) -> list[str]:
+                      live=None, probe: str | None = None, width: int = 4) -> list[str]:
         """ETM écrit en RAM par la puce (cible arrêtée) : l'ETR d'un STM32N6 (funnel, ETF,
         ETR), la FIFO de capture et le DMA d'une RP2350 (funnel, TPIU, `rpfifo.py`) ; ETM
         programmé, tampon lu à chaque arrêt. `buffer` : (adresse, taille), sinon le tampon
         réservé par le firmware (`__etr_buffer__`, `__trace_buffer__`). Retourne le journal ;
         en cas d'échec, la cause reste dans `setup_error`. `live` : canal mémoire en marche
         (relais de ST-LINK_gdbserver) ; le tampon de l'ETR est alors lu en continu, pas
-        seulement à l'arrêt."""
+        seulement à l'arrêt. `probe` (RP2350) : le port de trace de 4 bits capturé par une sonde
+        debugprobe (`rpprobe.py`), de ce numéro de série (vide : la seule branchée), au lieu de
+        la FIFO de capture ; `width` : largeur du port (1, 2 ou 4 bits)."""
         from . import rpfifo
         from .chips import detect_chip
         from .etm.config import EtmConfig
@@ -1324,8 +1328,11 @@ class TraceManager:
                 raise RuntimeError("pas de trace en RAM connue sur cette puce (ETR du STM32N6, FIFO "
                                    "de capture de la RP2350) : --etm-port swo ou parallel")
             fifo = chip.capture == "rp2350-fifo"
-            what = "la FIFO de capture" if fifo else "l'ETR"
-            if buffer is None:
+            pins = probe is not None
+            if pins and not fifo:
+                raise RuntimeError("port de trace capturé par une sonde debugprobe : RP2350 seulement")
+            what = "le port de trace" if pins else "la FIFO de capture" if fifo else "l'ETR"
+            if buffer is None and not pins:
                 buffer = (rpfifo.buffer_from_symbols if fifo else buffer_from_symbols)(self.etm.symbols)
                 if buffer is None and fifo:
                     raise RuntimeError("tampon de la capture : réserver un tableau `__trace_buffer__` "
@@ -1346,7 +1353,14 @@ class TraceManager:
                 # l'écriture entre deux lectures passeraient inaperçus
                 live, note = None, ("ETR lu à l'arrêt : en cycle-accurate, la trace dépasse ce que "
                                     "la sonde lit en marche (fin de l'exécution, exacte)")
-            if fifo:                          # remplace celle de l'ITM seul (start_itm_fifo)
+            if pins:                          # ITM seul par la FIFO : passe aussi par le port
+                from . import rpprobe
+                tmc = rpprobe.PinCapture(session, chip, rpprobe.UsbProbe.find(probe or None),
+                                         timestamps=timestamps, width=width)
+                tmc.itm = bool(getattr(self.tmc, "itm", False))
+                if isinstance(self.source, rpfifo.FifoItmSource):
+                    self.source.description = "port de trace de la RP2350, sonde debugprobe (ITM)"
+            elif fifo:                        # remplace celle de l'ITM seul (start_itm_fifo)
                 tmc = rpfifo.FifoCapture(session, chip, *buffer, timestamps=timestamps)
                 tmc.itm = bool(getattr(self.tmc, "itm", False))
             else:

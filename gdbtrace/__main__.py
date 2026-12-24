@@ -216,6 +216,12 @@ def setup_trace(args, trace, session, target, log=print) -> None:
                                             cycle_accurate=args.etm_cycle_accurate,
                                             timestamps=args.etm_timestamps, live=live):
                 log(line)
+        elif args.etm_config and args.etm_port == "probe":  # port de la RP2350, sonde debugprobe
+            for line in trace.start_etm_tmc(session, stall=args.etm_stall,
+                                            cycle_accurate=args.etm_cycle_accurate,
+                                            timestamps=args.etm_timestamps,
+                                            probe=args.trace_probe or "", width=args.etm_width):
+                log(line)
         elif args.etm_config:
             from .trace.etm.config import EtmConfig
             cfg = EtmConfig(port_width=args.etm_width, stm32=args.stm32, stall=args.etm_stall,
@@ -497,11 +503,16 @@ def build_parser() -> argparse.ArgumentParser:
                    help="horodatage de la trace ETM (compteur de temps global de la puce, aux "
                         "synchronisations) : marques « horodatage » dans Trace.List")
     e.add_argument("--etm-width", type=int, default=4, choices=(1, 2, 4), help="largeur du port de trace")
-    e.add_argument("--etm-port", choices=("parallel", "swo", "etr"), default="parallel",
+    e.add_argument("--etm-port", choices=("parallel", "swo", "etr", "probe"), default="parallel",
                    help="sortie de l'ETM : port de trace parallèle (sonde de trace), broche SWO "
                         "(formateur TPIU, capturée par la sonde de débogage via OpenOCD ; "
-                        "faible débit, voir --cpu-hz / --swo-hz) ou ETR (tampon en RAM écrit par "
-                        "la puce, lu à chaque arrêt ; STM32N6)")
+                        "faible débit, voir --cpu-hz / --swo-hz), ETR (tampon en RAM écrit par "
+                        "la puce, lu à chaque arrêt ; STM32N6 ; FIFO de capture sur une RP2350) ou "
+                        "probe (port de 4 bits d'une RP2350 capturé par une sonde debugprobe, lu à "
+                        "chaque arrêt)")
+    e.add_argument("--trace-probe", metavar="SÉRIE",
+                   help="avec --etm-port probe : numéro de série de la sonde debugprobe qui capture "
+                        "le port de trace (par défaut, la seule branchée)")
     e.add_argument("--etr-at-stop", action="store_true",
                    help="avec --etm-port etr : lire le tampon seulement à l'arrêt (par défaut, il est "
                         "lu en continu cible en marche par le canal mémoire, s'il y en a un)")
@@ -619,10 +630,10 @@ def validate(args) -> list[str]:
     errors = []
     if getattr(args, "trace_record", None):
         capture = (args.swo or args.swo_file or args.swo_config or args.trace or args.trace_file
-                   or (args.etm_config and args.etm_port in ("swo", "etr")))
+                   or (args.etm_config and args.etm_port in ("swo", "etr", "probe")))
         if not capture:
             errors.append("--trace-record : avec une capture (--swo, --swo-config, --swo-file, "
-                          "--trace, --trace-file, --etm-config --etm-port swo ou etr)")
+                          "--trace, --trace-file, --etm-config --etm-port swo, etr ou probe)")
         elif args.trace_file and os.path.abspath(args.trace_file) == os.path.abspath(args.trace_record):
             errors.append("--trace-record : un autre fichier que --trace-file")
     if getattr(args, "junit", None) and not args.script:
@@ -631,6 +642,7 @@ def validate(args) -> list[str]:
         errors.append("--openocd-bin : avec --openocd")
     if not args.etm_config:              # options de programmation de l'ETM : sinon ignorées
         stray = [opt for opt, on in ((f"--etm-port {args.etm_port}", args.etm_port != "parallel"),
+                                     ("--trace-probe", getattr(args, "trace_probe", None)),
                                      ("--etm-stall", args.etm_stall), ("--stm32", args.stm32),
                                      ("--etm-timestamps", args.etm_timestamps),
                                      ("--etm-width", args.etm_width != 4)) if on]
@@ -671,14 +683,17 @@ def validate(args) -> list[str]:
             parse_ram(args.flash_ram)
         except ValueError as exc:
             errors.append(f"--flash-ram : {exc}")
-    etm_swo = args.etm_config and args.etm_port in ("swo", "etr")
+    etm_swo = args.etm_config and args.etm_port in ("swo", "etr", "probe")
     swo_etm = (args.swo or args.swo_file) and args.swo_formatter     # flux formaté : ETM ID 2
     if args.coverage and not (args.etm_sim or args.trace or args.trace_file or args.coverage_merge
                               or etm_swo or swo_etm or args.mtb is not None or args.mtb_sim is not None):
         errors.append("--coverage : pas de trace d'instructions (--etm-sim / --mtb-sim sous QEMU ; "
-                      "--etm-config --etm-port swo ou etr, --trace / --trace-file ou --mtb sur matériel)")
+                      "--etm-config --etm-port swo, etr ou probe, --trace / --trace-file ou --mtb sur "
+                      "matériel)")
     if (args.etr_buffer or args.etr_at_stop) and not (args.etm_config and args.etm_port == "etr"):
         errors.append("--etr-buffer / --etr-at-stop : avec --etm-config --etm-port etr")
+    if getattr(args, "trace_probe", None) and args.etm_port != "probe":
+        errors.append("--trace-probe : avec --etm-config --etm-port probe")
     if (args.stlink_ap or args.ram_boot) and args.stlink is None:
         errors.append("--stlink-ap / --ram-boot : avec --stlink")
     if args.mtb_autohalt and args.mtb is None and args.mtb_sim is None:

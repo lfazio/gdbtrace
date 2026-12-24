@@ -28,4 +28,5 @@ examples/riot/bin/
 examples/zephyr/build/
 examples/zephyr/build-an386/
 examples/zephyr/build-nucleo-f446re/
-examples/rp2350/rp2350.uf2
+examples/rp2350/*.uf2
+examples/rp2350/build-*/

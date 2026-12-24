@@ -30,6 +30,7 @@ make -C examples/tz-n6           # TrustZone sur la N6 : tz-n6.elf (sécurisé, 
 make -C examples/multicore-an521 # deux Cortex-M33 (QEMU mps2-an521, --core cpu1=2)
 tools/fetch_pico_sdk.sh          # Pico SDK et picotool dans .cache (chaîne Debian : picolibc, libstdc++-arm-none-eabi)
 make -C examples/rp2350          # RP2350 (deux M33, RP2350-Zero) : FreeRTOS sur le cœur 0, boucle sur le cœur 1, tampon de trace ; CLK_KHZ=…
+make -C examples/rp2350 probe    # rp2350-30mhz.elf (build-30mhz) : port de trace capturé par la sonde (configs/rp2350-zero-probe.yaml)
 make -C examples/riscv           # RISC-V rv32imac (QEMU virt) : demo.elf (fautes, CLINT), freertos.elf
 make -C examples/faults cartes   # démo des fautes pour F746, F446, F072 (flash) et N6 (RAM) ; examples/terminal cartes : F746, F446, F072
 tools/fetch_riot.sh              # sources de RIOT 2026.10 dans .cache/riot (sinon test_riot ignoré)
@@ -101,7 +102,9 @@ pile des deux mondes, SAU, registres bancaires, SecureFault, pas à pas sur CLRM
 session habituelle ; `tests/test_board_rp2350.py`, RP2350-Zero derrière une sonde debugprobe
 (CMSIS-DAP 2e8a:000c, `BoardSpec.probe`, CHIP_ID lu par l'OpenOCD de Raspberry Pi, `openocd_bin`),
 en `--batch` par `configs/rp2350-zero.yaml` : CTI à chaque breakpoint, trace des deux cœurs par
-la FIFO (cœur 0 = OpenCSD), reset, ITM d'un cœur).
+la FIFO (cœur 0 = OpenCSD), reset, ITM d'un cœur ; `-k probe` : port de trace parallèle capturé par la
+sonde, firmware `feature/tpiu-capture` du fork, `configs/rp2350-zero-probe.yaml`, `GDBTRACE_PROBE_WIDTH`,
+firmware à 150 MHz remis).
 Chaque test sur carte lance la session de sa
 configuration (`--config configs/<carte>.yaml`) ; `tests/test_config.py` vérifie qu'elle
 redonne exactement les arguments de la session de test. Options : `--boards=auto|require|skip` (`tests/boards.py` trouve la sonde par
@@ -738,7 +741,17 @@ GUI (aussi utilisé en batch ; `post` rappelle dans le bon thread).
   TPIU (port de 32 bits) alimente une FIFO de capture que le canal DMA 15 vide en anneau dans
   `__trace_buffer__` du firmware ; à l'arrêt ETM coupés, TPIU vidé, anneau lu, flux séparés par
   ID (`last_streams`, `_feed_core_streams` : chaque cœur à son décodeur, `_ETM_GAP` si l'anneau
-  a tourné ou si le cœur tournait). Entrées du funnel (mesurées) : 0/1 ITM/ETM du cœur 0, 2/3
+  a tourné ou si le cœur tournait). Port de trace parallèle (`trace/rpprobe.py`, `PinCapture`,
+  `--etm-port probe`, `start_etm_tmc(probe=…, width=…)`) : capturé par une sonde debugprobe (RP2350,
+  PIO + DMA, interface USB à part, `UsbProbe`) ; formateur en mode continu (pas de TRACECTL :
+  `RpCapture._formatter`, formateur arrêté avant de changer EnFCont ; un reset ne remet pas le TPIU,
+  la FIFO de capture retire un mode continu laissé) ; la sonde jette les mots de repos, l'hôte les
+  demi-synchros du milieu des trames (`strip_half_syncs`, grille de 16 bits ; 0xFFFF → synchro
+  complète) ; calibrage du délai d'échantillonnage, différé tant que le pc est dans la ROM de démarrage
+  (après `--program`), refait à la reprise si TPIU **ou** pads remis (le Pico SDK remet les pads, pas
+  le TPIU) ; exécution partie de la ROM = perdue (`_started`) ; broches menées seulement pendant la
+  capture (`_pins`, crochet de déconnexion), 2 mA : le port qui bat perturbe le SWD des fils volants.
+  Entrées du funnel (mesurées) : 0/1 ITM/ETM du cœur 0, 2/3
   ceux du cœur 1, cœur lu dans SIO.CPUID ; **deux au plus** (trois débordent toujours) : l'ITM
   cède la place, dit. ITM sans SYNCENA sur une telle puce (`SwoConfig`) : les paquets de synchro
   font déborder la FIFO. `FifoItmSource` (source `partial` : le journal des tâches reste versé)
@@ -840,7 +853,9 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   d'OpenOCD relâche les cœurs l'un après l'autre : le cœur 1, lancé par le cœur 0, est renvoyé
   dans la ROM de démarrage ; toujours « reset halt » puis reprise. `--openocd-bin` (clé
   `serveur.openocd-bin`) : l'exécutable, `.cache/openocd-rp` dans la configuration. ETM-M33 :
-  ETMv4.2, MAXSPEC 0, COMMOPT 1 (`opencsd.ETM_M33_IDR`).
+  ETMv4.2, MAXSPEC 0, COMMOPT 1 (`opencsd.ETM_M33_IDR`). Port de trace par la sonde : alignement de
+  la sonde jusqu'à TRACECLK ~21 MHz (calcul) ; fils volants : SWD perturbé dès 36 MHz, démo à 30 MHz
+  (1 et 2 bits validés = OpenCSD ; 4 bits pas encore passé).
 - QEMU et TrustZone (`mps2-an505`) : DSCSR lu à 0 ; accès du débogueur dans le monde courant
   (depuis le non sécurisé : mémoire sécurisée refusée, SAU et SHCSR lus à 0) ; il faut
   NSCCFG.CODENSC (0x50080014) en plus du SAU pour une zone NSC. Plusieurs CPU : un processus

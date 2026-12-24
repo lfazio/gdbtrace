@@ -10,7 +10,14 @@ le cœur 0, boucle `core1_step` sur le cœur 1 (examples/rp2350), programmée da
   sans erreur, celui du cœur 0 finit juste avant le breakpoint, celui du cœur 1 dans sa boucle ;
   le flux du cœur 0 décodé par OpenCSD donne le même chemin (si `.cache/opencsd`) ;
 - reset : les deux cœurs repartent (le cœur 1 relancé par le cœur 0, voir le `.cfg`) ;
-- un cœur seul : ITM et ETM par la FIFO, sans débordement.
+- un cœur seul : ITM et ETM par la FIFO, sans débordement ;
+- `-k probe` : port de trace parallèle capturé par la sonde elle-même (firmware de la branche
+  feature/tpiu-capture du fork, fils GPIO 1-5 de la cible → GPIO 7-11 de la sonde), session de
+  `configs/rp2350-zero-probe.yaml` (démo à 30 MHz, `make -C examples/rp2350 probe`) : la
+  première exécution part de la ROM de démarrage (perdue, dite), les suivantes décodées sans
+  erreur jusqu'au breakpoint, le flux redonné par OpenCSD, les broches rendues à l'arrêt ; le
+  firmware habituel est remis ensuite. Ignoré sans pyusb ni interface de capture sur la sonde ;
+  `GDBTRACE_PROBE_WIDTH` : largeur du port câblé (4 par défaut).
 
 Rien n'est écrit dans l'OTP. Reproductible : `make -C examples/rp2350` (Pico SDK :
 `tools/fetch_pico_sdk.sh`). Relevé : tests/artifacts/board-rp2350.json.
@@ -26,6 +33,7 @@ from conftest import ROOT, board_serial
 import boards
 
 ELF = os.path.join(ROOT, "examples", "rp2350", "rp2350.elf")
+ELF_PROBE = os.path.join(ROOT, "examples", "rp2350", "rp2350-30mhz.elf")
 ARTIFACT = os.path.join(ROOT, "tests", "artifacts", "board-rp2350.json")
 
 SCRIPT = r'''
@@ -122,6 +130,32 @@ out = {"runs": runs, "itm": tm.session.stats if tm.session else None, "ports": t
        "overflows": tm.tmc.overflows, "errors": tm.etm.stats["erreurs"],
        "instructions": tm.etm.stats["instructions"], "task_port": len(g.itm(31)),
        "task_log": tm.task_log_active}
+with open(os.environ["RP_OUT"], "w") as fh:
+    json.dump(out, fh)
+g.go()
+'''
+
+SCRIPT_PROBE = r'''
+import json, os
+from gdbtrace.trace.etm.qemu_log import Step
+g = gdbtrace
+tm = g.trace
+bp = g.break_("vTaskDelay")
+runs = []
+for k in range(4):                          # le premier part de la ROM de démarrage
+    g.go(); g.s.wait_stopped(10); tm.wait_etm(30)
+    c = tm.tmc
+    last = next((e.addr for e in reversed(tm.etm.history) if isinstance(e, Step)), None)
+    runs.append({"pc": g.s.register("pc"), "lost": c.lost, "unaligned": c.unaligned,
+                 "overflows": c.overflows, "wrapped": c.last_wrapped,
+                 "streams": {str(i): len(v) for i, v in c.last_streams.items()},
+                 "errors": tm.etm.stats["erreurs"], "instructions": tm.etm.stats["instructions"],
+                 "last": last, "pins": g.s.read_u32(0x4002800c) & 0x1F})
+    if k == 3:
+        with open(os.environ["RP_ETM"], "wb") as fh:
+            fh.write(c.last_streams.get(2, b""))
+out = {"bp": int(bp.addr, 16), "runs": runs, "describe": tm.tmc.describe(), "width": tm.tmc.width,
+       "calibration": tm.tmc.calibration.describe() if tm.tmc.calibration else None}
 with open(os.environ["RP_OUT"], "w") as fh:
     json.dump(out, fh)
 g.go()
@@ -240,3 +274,65 @@ def test_single_core_itm_and_etm(probe, tmp_path):
         errors = run["itm_errors"]
     assert res["errors"] == 0 and res["instructions"] > 10_000
     assert res["task_port"] > 0 and res["task_log"]
+
+
+@pytest.fixture(scope="module")
+def pin_capture(probe, tmp_path_factory):
+    """Session du port de trace capturé par la sonde, puis firmware habituel remis."""
+    pytest.importorskip("usb", reason="pyusb absent (pip install -e '.[probe]')")
+    from gdbtrace.trace import rpprobe
+    try:
+        rpprobe.UsbProbe.find(probe).close()
+    except rpprobe.ProbeError as exc:
+        pytest.skip(f"sonde sans capture du port de trace : {exc}")
+    subprocess.run(["make", "-s", "-C", os.path.join(ROOT, "examples", "rp2350"), "probe"], check=True)
+    width = os.environ.get("GDBTRACE_PROBE_WIDTH")
+    args = ["--config", "configs/rp2350-zero-probe.yaml"] + (["--etm-width", width] if width else [])
+    tmp = tmp_path_factory.mktemp("rp2350-probe")
+    try:
+        res, log = _run(probe, args, SCRIPT_PROBE, tmp)
+    finally:                                # le firmware habituel (150 MHz), laissé en marche
+        subprocess.run([sys.executable, "-m", "gdbtrace", ELF, "--openocd", "configs/rp2350-zero.cfg",
+                        "--openocd-bin", ".cache/openocd-rp/bin/openocd", "--program", "--go",
+                        "--batch"], cwd=ROOT, env=dict(os.environ, CMSIS_DAP_SERIAL=probe),
+                       capture_output=True, text=True, timeout=300, check=True)
+    res["etm"], res["log"] = str(tmp / "etm.bin"), log
+    return res
+
+
+def test_probe_trace_decodes_cleanly(pin_capture):
+    """La première exécution suit la programmation : partie de la ROM de démarrage, sans
+    capture (dit), le calibrage est fait à la reprise suivante. Les autres : flux de l'ETM du
+    cœur 0 seul sur le port, décodé sans erreur jusqu'au breakpoint ; sonde jamais débordée,
+    toujours alignée ; broches rendues cible arrêtée."""
+    runs, bp = pin_capture["runs"], pin_capture["bp"]
+    assert runs[0]["lost"] == 1 and "sans trace" in pin_capture["describe"], pin_capture["log"][-3000:]
+    assert pin_capture["calibration"], pin_capture["describe"]
+    for prev, run in zip(runs, runs[1:]):
+        assert run["pc"] == bp and run["lost"] == 1 and run["unaligned"] == 0, run
+        assert run["overflows"] == 0 and set(run["streams"]) == {"2"}, run
+        assert run["errors"] == 0 and run["instructions"] > prev["instructions"], run
+        assert 0 < bp - run["last"] <= 8, run
+    assert all(run["pins"] == 0x1F for run in runs), runs
+    assert runs[-1]["instructions"] > 10_000
+
+
+def test_probe_stream_matches_opencsd(pin_capture, tmp_path):
+    import opencsd
+    if opencsd.lister() is None:
+        pytest.skip("OpenCSD absent (tools/build_opencsd.sh)")
+    from gdbtrace.trace.etm import flow4
+    from gdbtrace.trace.etm.image import CodeImage
+    from gdbtrace.trace.etm.qemu_log import Step
+    from gdbtrace.trace.tpiu import frame_bytes
+    data = open(pin_capture["etm"], "rb").read()
+    assert data
+    img = CodeImage(ELF_PROBE)
+    events, _packets, flow = flow4.decode(data, img, max_spec=0, commit_opt1=True)
+    ours = [e.addr for e in events if isinstance(e, Step)]
+    snap = tmp_path / "ocsd"
+    opencsd.make_snapshot_etm4(str(snap), img, frame_bytes(2, data), idr=opencsd.ETM_M33_IDR)
+    theirs_ev, errors = opencsd.decode(str(snap), img, etm4=True)
+    theirs = [e[1] for e in theirs_ev if e[0] == "step"]
+    assert not errors and flow.stats.errors == 0
+    assert ours == theirs and len(ours) > 1000

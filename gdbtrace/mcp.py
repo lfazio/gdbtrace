@@ -394,6 +394,7 @@ _MODULES = (
     ("elftools", "pyelftools : symboles, profil, trace"),
     ("yaml", "configurations --config"),
     ("unicorn", "retour arrière : registres et mémoire rejoués (sans lui : la position seulement)"),
+    ("usb", "pyusb : port de trace d'une RP2350 capturé par une sonde debugprobe (--etm-port probe)"),
 )
 _DEMOS = (
     ("examples/firmware/demo.elf", "make -C examples/firmware"),

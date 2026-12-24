@@ -12,7 +12,8 @@ dependencies = ["pygdbmi>=0.11", "pyelftools>=0.30", "pyyaml>=6", "ttkbootstrap>
 [project.optional-dependencies]
 etm = ["capstone>=5.0"]          # trace d'instructions ETM (désassemblage Thumb-2)
 replay = ["capstone>=5.0", "unicorn>=2.0"]   # retour arrière : registres et mémoire rejoués
-dev = ["pytest>=7", "capstone>=5.0", "unicorn>=2.0"]
+probe = ["pyusb>=1.2"]           # port de trace d'une RP2350 capturé par une sonde debugprobe
+dev = ["pytest>=7", "capstone>=5.0", "unicorn>=2.0", "pyusb>=1.2"]
 
 [project.scripts]
 gdbtrace = "gdbtrace.__main__:main"

@@ -75,16 +75,17 @@ CTRL_ERRORS = 0x7 << 29              # AHB_ERROR, READ_ERROR, WRITE_ERROR
 COUNT0 = 0x0FFFFFFF                  # mode normal, 2^28 - 1 mots
 # TPIU et funnel (CoreSight SoC-600)
 CSPSR, SPPR, FFSR, FFCR, FSCR, LAR = 0x004, 0x0F0, 0x300, 0x304, 0x308, 0xFB0
-FFCR_ENFTC, FFCR_FONFLIN, FFCR_FONMAN = 1 << 0, 1 << 4, 1 << 6
-FFSR_FLINPROG = 1 << 0
+FFCR_ENFTC, FFCR_ENFCONT, FFCR_FONFLIN, FFCR_FONMAN = 1 << 0, 1 << 1, 1 << 4, 1 << 6
+FFCR_STOPFL = 1 << 12
+FFSR_FLINPROG, FFSR_FTSTOPPED = 1 << 0, 1 << 1
 UNLOCK = 0xC5ACCE55
 MAX_RING = 1 << 15                   # RING_SIZE de 4 bits : 2^15 octets
 SIO_CPUID = 0xD0000000               # numéro du cœur qui lit (0 ou 1)
 MAX_SOURCES = 2                      # entrées ouvertes du funnel (voir l'en-tête)
 GDB_CHUNK = 16 * 1024
 PAUSE_MAX = 2.0
-CTI_WAIT = 1.0
-PRIME_TIME = 0.01           # cycle à vide de `setup` : la trame restée en route sort                       # arrêt croisé : attente de l'arrêt vu par l'autre session
+CTI_WAIT = 1.0                       # arrêt croisé : attente de l'arrêt vu par l'autre session
+PRIME_TIME = 0.01                    # cycle à vide de `setup` : la trame restée en route sort
 # ETMv4 du cœur de la session
 ETM_BASE = 0xE0041000
 TRCPRGCTLR, TRCSTATR = ETM_BASE + 0x004, ETM_BASE + 0x00C
@@ -100,26 +101,22 @@ def ring_size(size: int) -> int:
     return size.bit_length() - 1
 
 
-class FifoCapture:
-    """Capture de la trace d'une RP2350 en anneau de `size` octets à `buffer`. L'interface est
-    celle d'`EtrCapture` (`setup`, `restart`, `collect`, `poll`, `describe`)."""
+class RpCapture:
+    """Ce que les captures de la trace d'une RP2350 partagent : entrées du funnel, ETM des autres
+    cœurs, flux séparés par ID de trace. La FIFO de capture (`FifoCapture`) et le port de trace
+    capturé par une sonde (`rpprobe.PinCapture`) en héritent ; l'interface est celle
+    d'`EtrCapture` (`setup`, `restart`, `collect`, `poll`, `describe`)."""
 
-    label = "la FIFO de capture"
+    label = ""
+    #: où est le tampon (`TraceManager._source_label`)
+    where = "en RAM"
 
-    def __init__(self, session, chip: TraceChip, buffer: int, size: int, trace_id: int = 2,
-                 timestamps: bool = False, stream: bool = False, channel: int = DMA_CHANNELS - 1,
+    def __init__(self, session, chip: TraceChip, trace_id: int = 2, timestamps: bool = False,
                  etm: bool = True):
-        if chip.capture != "rp2350-fifo" or chip.tpiu is None:
-            raise ValueError(f"{chip.name} : pas de FIFO de capture de la trace")
-        ring = ring_size(size)
-        if buffer % size:
-            raise ValueError(f"tampon de la capture à {buffer:#x} : aligné sur sa taille "
-                             f"({size >> 10} Ko, anneau du DMA)")
-        if not 0 <= channel < DMA_CHANNELS:
-            raise ValueError(f"canal DMA {channel} : 0 à {DMA_CHANNELS - 1}")
+        if chip.tpiu is None or chip.funnel is None:
+            raise ValueError(f"{chip.name} : pas de TPIU ni de funnel connus")
         self.s = session
         self.chip = chip
-        self.buffer, self.size = buffer, size
         self.trace_id = trace_id
         self.etm = etm                      # False : ITM seul (l'ETM du cœur n'est pas touché)
         self.itm = False                    # ITM du cœur de la session capturé (start_itm_fifo)
@@ -128,22 +125,17 @@ class FifoCapture:
         self.timestamps = timestamps
         self.stream = False                 # jamais lu en marche (voir l'en-tête)
         self.stream_ptr = None
-        self.channel = channel
-        self.ch = DMA_BASE + 0x40 * channel
-        self.ctrl = (CTRL_EN | CTRL_HIGH_PRIORITY | 2 << 2 | CTRL_INCR_WRITE | ring << 8
-                     | CTRL_RING_WRITE | channel << 13 | DREQ_CORESIGHT << 17 | 1 << 23)
+        self.size = 0
         self.runs = 0
         self.wraps = 0
         self.bytes = 0
-        self.overflows = 0                  # mots perdus par la FIFO pleine (FIFO_OVERFLOW)
-        self.dma_errors = 0
-        self.lost = 0                       # exécutions sans capture (DMA remis à zéro en route)
+        self.overflows = 0                  # trace perdue par un tampon plein en route
+        self.lost = 0                       # exécutions sans capture
         self.overruns = 0
         self.streamed = 0
         self.lagging = False
         self.last_raw = b""
         self.last_wrapped = False
-        self.last_words = 0                 # mots écrits par le DMA pendant la dernière exécution
         self.last_streams: dict[int, bytes] = {}    # octets par ID de flux (autres cœurs, ITM)
         self.cores: dict[str, object] = {}  # autres cœurs : leur session (ETM coupé, rallumé)
         self.core_cut: dict[str, bool] = {}  # flux du cœur coupé à la dernière lecture
@@ -162,83 +154,30 @@ class FifoCapture:
                 return True
         return False
 
-    # ------------------------------------------------------------------ programmation
-    def _program(self) -> list[str]:
-        """Accès du DMA, TPIU et funnel : perdus à chaque reset système."""
-        c, log = self.chip, []
-        if not self._r(RESETS_DONE) & RESETS_DMA:
-            self._w(RESETS_CLR, RESETS_DMA)                 # DMA sorti du reset
-            self._wait(RESETS_DONE, RESETS_DMA, True)
-            log.append("DMA sorti du reset")
-        acc = self._r(ACCESSCTRL_TRACE) & 0xFF
-        self._w(ACCESSCTRL_TRACE, ACCESSCTRL_PASSWORD | acc | ACCESSCTRL_DMA)
-        if not self._r(ACCESSCTRL_TRACE) & ACCESSCTRL_DMA:
-            raise RuntimeError("ACCESSCTRL.CORESIGHT_TRACE verrouillé : le DMA ne peut pas lire "
-                               "la FIFO de capture (ACCESSCTRL.LOCK posé par le firmware)")
-        self._w(c.tpiu + LAR, UNLOCK)
-        self._w(c.tpiu + CSPSR, 1 << 31)                    # port de 32 bits : tout le bus
-        self._w(c.tpiu + SPPR, 0)                           # port parallèle synchrone
-        self._w(c.tpiu + FFCR, FFCR_ENFTC | FFCR_FONFLIN)   # formateur, TRACECTL (mode normal)
-        log.append(f"TPIU ({c.tpiu:#010x}) : port de 32 bits, formateur")
-        if not self.etm and self._r(TRCPRGCTLR) & 1:
-            self._w(TRCPRGCTLR, 0)                          # resté allumé par une autre session
-        log += self._funnel()
-        if self.timestamps:
-            line = c.start_timestamps(self._r, self._w)
-            if line:
-                log.append(line)
-        return log
-
-    def _arm(self) -> None:
-        """Canal arrêté puis réarmé au début du tampon ; la FIFO reste tenue vide."""
-        self._w(FIFO_CTRL, FIFO_FLUSH | FIFO_OVERFLOW)
-        self._w(DMA_ABORT, 1 << self.channel)
-        self._wait(DMA_ABORT, 1 << self.channel, False)
-        self._w(self.ch + CTRL_TRIG, 0)
-        self._w(self.ch + READ_ADDR, FIFO_DATA)
-        self._w(self.ch + WRITE_ADDR, self.buffer)
-        self._w(self.ch + TRANS_COUNT, COUNT0)
-        self._w(self.ch + CTRL_TRIG, self.ctrl)             # déclenche le canal
-
-    def setup(self) -> list[str]:
-        """Programme la chaîne et arme le canal (cible arrêtée) ; l'ETM est programmé à part
-        (EtmConfig, port « tmc »), la capture commence à la reprise. Retourne le journal."""
-        ctrl = self._r(self.ch + CTRL_TRIG)
-        if ctrl & (CTRL_EN | CTRL_BUSY) and ctrl & CTRL_CONFIG != self.ctrl:   # pas le nôtre
-            raise RuntimeError(f"canal DMA {self.channel} occupé par le firmware "
-                               f"(CTRL_TRIG = {ctrl:#010x})")
-        log = self._program()
-        self._prime()
-        log.append(f"FIFO de capture → DMA canal {self.channel} → anneau de {self.size >> 10} Ko "
-                   f"à {self.buffer:#010x}")
-        return log
-
-    def restart(self) -> None:
-        """Avant une reprise : canal réarmé, FIFO relâchée, ETM rallumé. Programmation refaite
-        après un reset système (ACCESSCTRL sans le bit DMA)."""
-        if not self._r(ACCESSCTRL_TRACE) & ACCESSCTRL_DMA or not self._r(RESETS_DONE) & RESETS_DMA:
-            self._program()
-        self._arm()
-        self._flush_tpiu()                                  # FIFO tenue vide : trame entamée jetée
-        self._w(FIFO_CTRL, 0)
-        if self.etm:
-            self._w(TRCPRGCTLR, 1)
-        self._cores_etm(True)
-
-    def _prime(self) -> None:
-        """Cycle à vide, cœur arrêté : FIFO relâchée et ETM allumé le temps que sorte ce qui
-        restait dans la chaîne, puis vidage ; rien n'est lu. La FIFO reste tenue vide."""
-        self._arm()
-        self._flush_tpiu()
-        self._w(FIFO_CTRL, 0)
-        if self.etm:
-            self._w(TRCPRGCTLR, 1)
-        time.sleep(PRIME_TIME)
+    def _etm_off(self) -> None:
+        """ETM du cœur de la session coupé, sa FIFO vidée (IDLE)."""
         if self.etm:
             self._w(TRCPRGCTLR, 0)
             self._wait(TRCSTATR, 1, True)
-        self._flush_tpiu()
-        self._arm()
+
+    def _lose_run(self) -> bytes:
+        """Exécution sans trace : rien n'est rendu."""
+        self.lost += 1
+        self.last_raw, self.last_wrapped = b"", False
+        self.last_streams = {}
+        return b""
+
+    def _split(self, raw: bytes, synced: bool) -> bytes:
+        """Octets TPIU d'une exécution → flux par ID (`last_streams`) ; rend celui de l'ETM du
+        cœur de la session. `synced` : trames alignées dès le premier octet, sinon alignement
+        par la première synchro complète. Les synchros entre les trames sont retirées."""
+        streams: dict[int, bytearray] = {}
+        for sid, chunk in TpiuDeformatter(synced=synced).feed(raw):
+            streams.setdefault(sid, bytearray()).extend(chunk)
+        self.last_streams = {sid: bytes(b) for sid, b in streams.items()}
+        data = self.last_streams.get(self.trace_id, b"")
+        self.bytes += len(data)
+        return data
 
     def _flush_tpiu(self) -> None:
         """Vidage du TPIU (FFCR.FOnMan, propagé aux sources par l'ATB) : la trame entamée
@@ -246,6 +185,30 @@ class FifoCapture:
         tpiu = self.chip.tpiu
         self._w(tpiu + FFCR, self._r(tpiu + FFCR) | FFCR_FONMAN)
         self._wait(tpiu + FFSR, FFSR_FLINPROG, False)
+
+    def _formatter(self, continuous: bool) -> None:
+        """Formateur du TPIU en mode continu (port sans TRACECTL : la sonde de rpprobe) ou
+        normal. Le TPIU de la RP2350 ignore EnFCont formateur en marche (mesuré, dans les deux
+        sens) : arrêté d'abord (StopFl, vidage manuel, FtStopped). Un reset système ne remet pas
+        le TPIU : le mode laissé par une autre session reste."""
+        tpiu = self.chip.tpiu
+        mode = (FFCR_ENFCONT if continuous else FFCR_ENFTC) | FFCR_FONFLIN
+        if bool(self._r(tpiu + FFCR) & FFCR_ENFCONT) == continuous:
+            self._w(tpiu + FFCR, mode)
+            return
+        stop = FFCR_ENFTC | FFCR_FONFLIN | FFCR_STOPFL
+        self._w(tpiu + FFCR, stop)
+        self._w(tpiu + FFCR, stop | FFCR_FONMAN)
+        self._wait(tpiu + FFSR, FFSR_FTSTOPPED, True)
+        self._w(tpiu + FFCR, mode)
+        if bool(self._r(tpiu + FFCR) & FFCR_ENFCONT) != continuous:
+            if continuous:
+                raise RuntimeError("TPIU : mode continu refusé (FFCR.EnFCont relu à 0) ; sans "
+                                   "lui, le port n'a pas de repos reconnaissable (pas de broche "
+                                   "TRACECTL)")
+            raise RuntimeError("TPIU : mode continu laissé par une autre session, impossible à "
+                               "retirer (FFCR.EnFCont relu à 1) : la FIFO de capture ne recevrait "
+                               "que des synchros")
 
     def poll(self, read) -> tuple[bytes, bool]:
         return b"", False
@@ -311,6 +274,110 @@ class FifoCapture:
             except Exception:  # noqa: BLE001 - session du cœur fermée : son flux est coupé
                 self.core_cut[name] = True
 
+class FifoCapture(RpCapture):
+    """Capture de la trace d'une RP2350 en anneau de `size` octets à `buffer`, par la FIFO de
+    capture et le DMA."""
+
+    label = "la FIFO de capture"
+
+    def __init__(self, session, chip: TraceChip, buffer: int, size: int, trace_id: int = 2,
+                 timestamps: bool = False, stream: bool = False, channel: int = DMA_CHANNELS - 1,
+                 etm: bool = True):
+        if chip.capture != "rp2350-fifo" or chip.tpiu is None:
+            raise ValueError(f"{chip.name} : pas de FIFO de capture de la trace")
+        ring = ring_size(size)
+        if buffer % size:
+            raise ValueError(f"tampon de la capture à {buffer:#x} : aligné sur sa taille "
+                             f"({size >> 10} Ko, anneau du DMA)")
+        if not 0 <= channel < DMA_CHANNELS:
+            raise ValueError(f"canal DMA {channel} : 0 à {DMA_CHANNELS - 1}")
+        super().__init__(session, chip, trace_id, timestamps, etm)
+        self.buffer, self.size = buffer, size
+        self.channel = channel
+        self.ch = DMA_BASE + 0x40 * channel
+        self.ctrl = (CTRL_EN | CTRL_HIGH_PRIORITY | 2 << 2 | CTRL_INCR_WRITE | ring << 8
+                     | CTRL_RING_WRITE | channel << 13 | DREQ_CORESIGHT << 17 | 1 << 23)
+        self.dma_errors = 0
+        self.last_words = 0                 # mots écrits par le DMA pendant la dernière exécution
+
+    # ------------------------------------------------------------------ programmation
+    def _program(self) -> list[str]:
+        """Accès du DMA, TPIU et funnel : perdus à chaque reset système."""
+        c, log = self.chip, []
+        if not self._r(RESETS_DONE) & RESETS_DMA:
+            self._w(RESETS_CLR, RESETS_DMA)                 # DMA sorti du reset
+            self._wait(RESETS_DONE, RESETS_DMA, True)
+            log.append("DMA sorti du reset")
+        acc = self._r(ACCESSCTRL_TRACE) & 0xFF
+        self._w(ACCESSCTRL_TRACE, ACCESSCTRL_PASSWORD | acc | ACCESSCTRL_DMA)
+        if not self._r(ACCESSCTRL_TRACE) & ACCESSCTRL_DMA:
+            raise RuntimeError("ACCESSCTRL.CORESIGHT_TRACE verrouillé : le DMA ne peut pas lire "
+                               "la FIFO de capture (ACCESSCTRL.LOCK posé par le firmware)")
+        self._w(c.tpiu + LAR, UNLOCK)
+        self._w(c.tpiu + CSPSR, 1 << 31)                    # port de 32 bits : tout le bus
+        self._w(c.tpiu + SPPR, 0)                           # port parallèle synchrone
+        self._formatter(continuous=False)                   # formateur, TRACECTL (mode normal)
+        log.append(f"TPIU ({c.tpiu:#010x}) : port de 32 bits, formateur")
+        if not self.etm and self._r(TRCPRGCTLR) & 1:
+            self._w(TRCPRGCTLR, 0)                          # resté allumé par une autre session
+        log += self._funnel()
+        if self.timestamps:
+            line = c.start_timestamps(self._r, self._w)
+            if line:
+                log.append(line)
+        return log
+
+    def _arm(self) -> None:
+        """Canal arrêté puis réarmé au début du tampon ; la FIFO reste tenue vide."""
+        self._w(FIFO_CTRL, FIFO_FLUSH | FIFO_OVERFLOW)
+        self._w(DMA_ABORT, 1 << self.channel)
+        self._wait(DMA_ABORT, 1 << self.channel, False)
+        self._w(self.ch + CTRL_TRIG, 0)
+        self._w(self.ch + READ_ADDR, FIFO_DATA)
+        self._w(self.ch + WRITE_ADDR, self.buffer)
+        self._w(self.ch + TRANS_COUNT, COUNT0)
+        self._w(self.ch + CTRL_TRIG, self.ctrl)             # déclenche le canal
+
+    def setup(self) -> list[str]:
+        """Programme la chaîne et arme le canal (cible arrêtée) ; l'ETM est programmé à part
+        (EtmConfig, port « tmc »), la capture commence à la reprise. Retourne le journal."""
+        ctrl = self._r(self.ch + CTRL_TRIG)
+        if ctrl & (CTRL_EN | CTRL_BUSY) and ctrl & CTRL_CONFIG != self.ctrl:   # pas le nôtre
+            raise RuntimeError(f"canal DMA {self.channel} occupé par le firmware "
+                               f"(CTRL_TRIG = {ctrl:#010x})")
+        log = self._program()
+        self._prime()
+        log.append(f"FIFO de capture → DMA canal {self.channel} → anneau de {self.size >> 10} Ko "
+                   f"à {self.buffer:#010x}")
+        return log
+
+    def restart(self) -> None:
+        """Avant une reprise : canal réarmé, FIFO relâchée, ETM rallumé. Programmation refaite
+        après un reset système (ACCESSCTRL sans le bit DMA)."""
+        if not self._r(ACCESSCTRL_TRACE) & ACCESSCTRL_DMA or not self._r(RESETS_DONE) & RESETS_DMA:
+            self._program()
+        self._arm()
+        self._flush_tpiu()                                  # FIFO tenue vide : trame entamée jetée
+        self._w(FIFO_CTRL, 0)
+        if self.etm:
+            self._w(TRCPRGCTLR, 1)
+        self._cores_etm(True)
+
+    def _prime(self) -> None:
+        """Cycle à vide, cœur arrêté : FIFO relâchée et ETM allumé le temps que sorte ce qui
+        restait dans la chaîne, puis vidage ; rien n'est lu. La FIFO reste tenue vide."""
+        self._arm()
+        self._flush_tpiu()
+        self._w(FIFO_CTRL, 0)
+        if self.etm:
+            self._w(TRCPRGCTLR, 1)
+        time.sleep(PRIME_TIME)
+        if self.etm:
+            self._w(TRCPRGCTLR, 0)
+            self._wait(TRCSTATR, 1, True)
+        self._flush_tpiu()
+        self._arm()
+
     # ------------------------------------------------------------------ lecture
     def _read_stopped(self, addr: int, n: int) -> bytes:
         """Lecture par gdb en blocs ; entre deux, `pause` laisse les vues se rafraîchir."""
@@ -335,9 +402,7 @@ class FifoCapture:
         """Cible arrêtée : ETM coupé, TPIU vidé, anneau lu ; octets ETM (ID de flux
         `trace_id`) de la dernière exécution, les autres flux dans `last_streams`.
         `last_wrapped` : l'anneau a tourné (début de l'exécution perdu)."""
-        if self.etm:
-            self._w(TRCPRGCTLR, 0)
-            self._wait(TRCSTATR, 1, True)                   # IDLE : FIFO de l'ETM vidée
+        self._etm_off()
         self._cores_etm(False)
         self._flush_tpiu()
         left = self._drained_count()
@@ -349,10 +414,8 @@ class FifoCapture:
         if ctrl & CTRL_CONFIG != self.ctrl or not self._r(ACCESSCTRL_TRACE) & ACCESSCTRL_DMA:
             # canal ou accès remis à zéro pendant l'exécution (reset, runtime du Pico SDK) :
             # l'anneau est celui d'avant, rien de cette exécution
-            self.lost += 1
-            self.last_raw, self.last_wrapped, self.last_words = b"", False, 0
-            self.last_streams = {}
-            return b""
+            self.last_words = 0
+            return self._lose_run()
         if status & FIFO_OVERFLOW:
             self.overflows += 1
         if ctrl & CTRL_ERRORS:
@@ -372,13 +435,7 @@ class FifoCapture:
         # début d'une exécution : trames alignées dès le premier mot (le TPIU était au repos) ;
         # anneau qui a tourné : alignement par la première synchro. Les synchros de trame
         # (FSCR : toutes les 64 trames) sont dans le flux, entre deux trames : retirées.
-        streams: dict[int, bytearray] = {}
-        for sid, chunk in TpiuDeformatter(synced=not wrapped).feed(raw):
-            streams.setdefault(sid, bytearray()).extend(chunk)
-        self.last_streams = {sid: bytes(b) for sid, b in streams.items()}
-        data = self.last_streams.get(self.trace_id, b"")
-        self.bytes += len(data)
-        return data
+        return self._split(raw, synced=not wrapped)
 
     def describe(self) -> str:
         plural = "s" if self.wraps > 1 else ""

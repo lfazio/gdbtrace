@@ -63,7 +63,7 @@ SCRIPT_KEYS = ["fichier", "junit"]
 #: options de trace de la ligne de commande, dans l'ordre de --help
 TRACE_KEYS = ["swo", "swo-file", "swo-formatter", "swo-config", "swo-hz", "swo-port", "var-trace",
               "etm-sim", "trace", "trace-file", "trace-record", "etm-config", "etm-cycle-accurate", "etm-timestamps",
-              "etm-width", "etm-port", "etr-buffer", "etr-at-stop", "etm-stall", "stm32", "etm-filter",
+              "etm-width", "etm-port", "trace-probe", "etr-buffer", "etr-at-stop", "etm-stall", "stm32", "etm-filter",
               "etm-start", "etm-stop",
               "mtb", "mtb-buffer", "mtb-sim", "mtb-autohalt", "replay", "mtb-probe", "semihosting", "rtt",
               "snoop", "task-hook"]
