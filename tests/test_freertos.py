@@ -202,6 +202,44 @@ def test_cm0_v11_3_saved_context():
     assert regs["sp"] == top + 68
 
 
+def test_armv8m_ntz_saved_context():
+    """Ports ARMv8-M sans TrustZone (ARM_CM33_NTZ, ARM_CM55_NTZ : portasm.c) : PSPLIM,
+    EXC_RETURN, r4-r11, puis s16-s31 si le contexte a la FPU, sous le cadre matériel (lus
+    comme ceux d'ARM_CM3, la pile d'une tâche suivie partait de PSPLIM)."""
+    L = tiny_layout()
+    L.port = "V8M"
+    top = 0x2800
+    for fp in (False, True):
+        mem = Mem()
+        mem.w(top, 0x2000)                       # PSPLIM
+        mem.w(top + 4, 0xFFFFFFED if fp else 0xFFFFFFFD)
+        for i in range(8):                       # r4..r11
+            mem.w(top + 8 + 4 * i, 4 + i)
+        frame = top + 40
+        if fp:
+            for i in range(16):                  # s16..s31
+                mem.w(frame + 4 * i, 0x1600 + i)
+            frame += 64
+        hw = [0, 1, 2, 3, 12, 0x111, 0x1234, 0x01000000]
+        for i, v in enumerate(hw):
+            mem.w(frame + 4 * i, v)
+        if fp:
+            for i in range(16):                  # s0..s15 et FPSCR du cadre étendu
+                mem.w(frame + 32 + 4 * i, 0x100 + i)
+            mem.w(frame + 96, 0x03000000)
+        task = fr.Task(0, "t", "Ready", 1, 1, 1, 0, None, top, None, None, None, None)
+        regs = fr.task_registers(L, task, mem.read)
+        assert [regs[f"r{i}"] for i in range(4)] == [0, 1, 2, 3] and regs["r12"] == 12
+        assert regs["r4"] == 4 and regs["r11"] == 11 and regs["pc"] == 0x1234 and regs["lr"] == 0x111
+        assert "psplim" not in regs              # jamais écrit dans le cœur
+        assert regs["sp"] == frame + 32 + (72 if fp else 0)
+        if fp:
+            assert regs["s16"] == 0x1600 and regs["s31"] == 0x160F and regs["s0"] == 0x100
+            assert regs["fpscr"] == 0x03000000
+    mem.w(frame + 24, 0x10000EB5)                # tâche jamais lancée : pxCode, bit Thumb compris
+    assert fr.task_registers(L, task, mem.read)["pc"] == 0x10000EB4
+
+
 # ====================================================================== firmware réel (QEMU)
 EXPECTED = {  # nom : priorité
     "producer": 2, "consumer": 3, "worker": 2, "sleeper": 1, "hog": 1, "IDLE": 0, "Tmr Svc": 4}

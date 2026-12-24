@@ -672,10 +672,12 @@ def reflash(spec: BoardSpec, firmware: str, serial: str) -> None:
     vérification seules, le programme laissé en marche."""
     folder = os.path.join(ROOT, "examples", firmware)
     subprocess.run(["make", "-s", "-C", folder], check=True)
+    exe = ["--openocd-bin", os.path.join(ROOT, spec.openocd_bin)] if spec.openocd_bin else []
     r = subprocess.run([sys.executable, "-m", "gdbtrace", os.path.join(folder, f"{firmware}.elf"),
-                        "--openocd", os.path.join(ROOT, spec.openocd_cfg), "--program", "--go",
+                        "--openocd", os.path.join(ROOT, spec.openocd_cfg), *exe, "--program", "--go",
                         "--batch"], capture_output=True, text=True, timeout=300, cwd=ROOT,
-                       env={**os.environ, "STLINK_SERIAL": serial, "PYTHONPATH": ROOT})
+                       env={**os.environ, "STLINK_SERIAL": serial, "CMSIS_DAP_SERIAL": serial,
+                            "PYTHONPATH": ROOT})
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
 
 

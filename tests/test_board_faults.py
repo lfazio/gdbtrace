@@ -1,8 +1,11 @@
 """Fautes réelles et semihosting sur carte (jalon 19) : Nucleo-F746ZG (Cortex-M7), F446RE
-(Cortex-M4) et F072RB (Cortex-M0) par OpenOCD, Nucleo-N657X0-Q (Cortex-M55, image en RAM) par ST-LINK_gdbserver.
+(Cortex-M4) et F072RB (Cortex-M0) par OpenOCD, Nucleo-N657X0-Q (Cortex-M55, image en RAM) par
+ST-LINK_gdbserver, RP2350-Zero (Cortex-M33, jalon 23) par l'OpenOCD de Raspberry Pi et une sonde
+debugprobe.
 
 Les démos `examples/faults` et `examples/terminal` sont construites pour chaque carte
-(`make cartes`) ; la carte retrouve à la fin son firmware de test.
+(`make cartes` ; RP2350 : par le Pico SDK, `make -C examples/rp2350`, gestionnaires aux noms
+du SDK) ; la carte retrouve à la fin son firmware de test.
 
 - vue Faute dans le GUI, sur une faute atteinte par Break puis par l'arrêt sur faute ;
 - arrêt sur faute, chaque faute de la démo, après un reset : vector catch (accès direct au DAP,
@@ -36,6 +39,8 @@ V7M = {
 #: 0x100 est sans mémoire exécutable sur la N6 : le saut échoue à la lecture de l'instruction
 N6 = {**V7M, 1: ("BusFault", {"PRECISERR", "BFARVALID"}, "read_at", 0x34800000),
       6: ("BusFault", {"IBUSERR"}, None, None)}
+#: Cortex-M33 du RP2350 : l'écriture sans mémoire n'y est pas tamponnée (mesuré : PRECISERR, BFAR)
+M33 = {**V7M, 8: ("BusFault", {"PRECISERR", "BFARVALID"}, "write_at", 0x30000000)}
 V6M = {
     1: ("HardFault", {"ACCÈS"}, "read_at", 0x30000000),
     3: ("HardFault", {"NON ALIGNÉ"}, "trigger", None),
@@ -49,7 +54,10 @@ CARDS = {
     "f446": (boards.NUCLEO_F446, "f446", "nucleo-f446", V7M, 0x30000000),
     "f072": (boards.NUCLEO_F072, "f072", "nucleo-f072", V6M, 0x30000000),
     "n6": (boards.NUCLEO_N6, "n6", "nucleo-n6", N6, 0x34800000),
+    "rp2350": (boards.RP2350_ZERO, "rp2350", "rp2350", M33, 0x30000000),
 }
+#: démos construites avec le firmware de test (Pico SDK) plutôt que dans examples/<démo>
+SDK_DEMOS = {"rp2350"}
 
 FAULTS = """
 import json, time
@@ -116,9 +124,16 @@ class Card:
         self.key, self.serial = key, serial
         self.spec, self.suffix, self.firmware, self.faults, self.bad = CARDS[key]
         self.openocd = self.spec.openocd_cfg is not None
+        #: OpenOCD par le pilote HLA de la ST-LINK : DEMCR réécrit à chaque reprise
+        self.hla = self.openocd and self.spec.probe == "stlink"
 
     def elf(self, demo):
-        return os.path.join(ROOT, "examples", demo, f"{demo}-{self.suffix}.elf")
+        folder = self.firmware if self.key in SDK_DEMOS else demo
+        return os.path.join(ROOT, "examples", folder, f"{demo}-{self.suffix}.elf")
+
+    def handler(self, exc):
+        """Nom du gestionnaire de l'exception (`HardFault` …) dans la démo des fautes."""
+        return f"isr_{exc.lower()}" if self.key in SDK_DEMOS else f"{exc}_Handler"
 
     @property
     def usual(self):
@@ -126,7 +141,8 @@ class Card:
 
     def argv(self, elf):
         if self.openocd:
-            return [elf, "--openocd", os.path.join(ROOT, self.spec.openocd_cfg), "--program"]
+            exe = ["--openocd-bin", os.path.join(ROOT, self.spec.openocd_bin)] if self.spec.openocd_bin else []
+            return [elf, "--openocd", os.path.join(ROOT, self.spec.openocd_cfg), *exe, "--program"]
         return [elf, "--stlink", self.serial, "--stlink-ap", str(self.spec.apid), "--ram-boot", "--program"]
 
     def batch(self, elf, code, tmp_path, *opts, dap=False):
@@ -135,19 +151,26 @@ class Card:
         script.write_text(code, encoding="utf-8")
         r = subprocess.run([sys.executable, "-m", "gdbtrace", *self.argv(elf), "--batch", *opts,
                             "--script", str(script)], capture_output=True, text=True, cwd=ROOT,
-                           timeout=120, env={**os.environ, "STLINK_SERIAL": self.serial,
-                                             "STLINK_DAP": "1" if dap else "0"})
+                           timeout=120, env={**os.environ, **self.env, "STLINK_DAP": "1" if dap else "0"})
         line = next((ln for ln in r.stdout.splitlines() if ln.startswith("RESULT ")), None)
         assert line, r.stdout[-2000:] + r.stderr[-2000:]
         return json.loads(line[7:]), r.stdout
+
+    @property
+    def env(self):
+        """Choix de la sonde : ST-LINK par STLINK_SERIAL, debugprobe par CMSIS_DAP_SERIAL."""
+        return {"CMSIS_DAP_SERIAL" if self.spec.probe == "cmsis-dap" else "STLINK_SERIAL": self.serial}
 
 
 @pytest.fixture(scope="module", params=list(CARDS))
 def card(request):
     serial = board_serial(request, CARDS[request.param][0])
     c = Card(request.param, serial)
-    for folder in ("faults", "terminal"):
-        subprocess.run(["make", "-s", "-C", os.path.join(ROOT, "examples", folder), "cartes"], check=True)
+    if c.key in SDK_DEMOS and not os.path.exists(os.path.join(ROOT, ".cache", "pico-sdk")):
+        pytest.skip("Pico SDK absent (tools/fetch_pico_sdk.sh)")
+    if c.key not in SDK_DEMOS:
+        for folder in ("faults", "terminal"):
+            subprocess.run(["make", "-s", "-C", os.path.join(ROOT, "examples", folder), "cartes"], check=True)
     subprocess.run(["make", "-s", "-C", os.path.join(ROOT, "examples", c.firmware)], check=True)
     yield c
     if c.openocd:
@@ -159,16 +182,16 @@ def card(request):
 def test_break_on_real_faults(card, dap, tmp_path):
     """Chaque faute de la démo arrête la cible à l'entrée de son gestionnaire, après un reset ;
     cause, fonction, ligne et adresse justes."""
-    if dap and not card.openocd:
-        pytest.skip("ST-LINK_gdbserver : un seul mode")
+    if dap and not card.hla:
+        pytest.skip("un seul mode (ST-LINK_gdbserver, sonde CMSIS-DAP)")
     out, _ = card.batch(card.elf("faults"), f"KINDS = {list(card.faults)}\n" + FAULTS, tmp_path, dap=dap)
     # OpenOCD par hla_swd réécrit DEMCR à chaque reprise : breakpoints, et c'est dit
-    hla = card.openocd and not dap
+    hla = card.hla and not dap
     assert out["methode"] == ("breakpoints" if hla else "vector catch"), out["message"]
     assert ("hla_swd" in out["message"]) == hla, out["message"]
     for kind, (exc, bits, func, addr) in card.faults.items():
         f = out["fautes"][str(kind)]
-        assert f["arret"] and f["exception"] == exc and f["frame"] == f"{exc}_Handler", (kind, f)
+        assert f["arret"] and f["exception"] == exc and f["frame"] == card.handler(exc), (kind, f)
         assert bits <= set(f["bits"]) and f["exact"] and f["pile"].startswith("MSP"), (kind, f)
         if "IMPRECISERR" in bits:
             # l'écriture échoue après coup : le PC empilé est plus loin, parfois déjà dans une
@@ -268,7 +291,8 @@ def gui_scenario(out):
 
 def test_fault_view(card, tmp_path, monkeypatch):
     """Vue Faute sur une vraie faute : barre d'état, vue au premier plan, causes et cadre."""
-    monkeypatch.setenv("STLINK_SERIAL", card.serial)
+    for name, value in card.env.items():
+        monkeypatch.setenv(name, value)
     out = {}
     boards.run_main([*card.argv(card.elf("faults")), "--layout", str(tmp_path / "layout.json")],
                     gui_scenario(out))
@@ -281,7 +305,7 @@ def test_fault_view(card, tmp_path, monkeypatch):
             assert f"{addr:#x}" in v["statut"], v
         assert v["devant"] and v["fonction"] == func and v["source"] == "normal", v
         assert bits | {"pc", "lr", "r0", "xpsr"} <= set(v["lignes"]), v
-    assert out["methode"] == ("breakpoints" if card.openocd else "vector catch") and out["coche"], out
+    assert out["methode"] == ("breakpoints" if card.hla else "vector catch") and out["coche"], out
     assert out["retire"], out
 
 
@@ -292,6 +316,8 @@ def test_semihosting_served_by_openocd(card, dap, tmp_path):
     sans arrêt visible, aussi après une reprise."""
     if not card.openocd:
         pytest.skip("ST-LINK_gdbserver ne sert pas le semihosting sur une socket")
+    if dap and not card.hla:
+        pytest.skip("sonde CMSIS-DAP : un seul mode")
     out, stdout = card.batch(card.elf("terminal"), SEMIHOSTING, tmp_path, "--semihosting", dap=dap)
     assert "semihosting : servi par OpenOCD" in stdout, stdout
     for state, stops, _ in out["marche"]:

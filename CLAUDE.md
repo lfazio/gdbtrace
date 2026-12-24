@@ -29,7 +29,7 @@ make -C examples/tz-an505        # TrustZone (QEMU mps2-an505) : secure.elf + no
 make -C examples/tz-n6           # TrustZone sur la N6 : tz-n6.elf (sécurisé, porte nonsecure.elf), deux éditions de liens
 make -C examples/multicore-an521 # deux Cortex-M33 (QEMU mps2-an521, --core cpu1=2)
 tools/fetch_pico_sdk.sh          # Pico SDK et picotool dans .cache (chaîne Debian : picolibc, libstdc++-arm-none-eabi)
-make -C examples/rp2350          # RP2350 (deux M33, RP2350-Zero) : FreeRTOS sur le cœur 0, boucle sur le cœur 1, tampon de trace ; CLK_KHZ=…
+make -C examples/rp2350          # RP2350 (deux M33, RP2350-Zero) : FreeRTOS sur le cœur 0, boucle sur le cœur 1, tampon de trace ; CLK_KHZ=… ; + faults-rp2350.elf, terminal-rp2350.elf
 make -C examples/rp2350 probe    # rp2350-30mhz.elf (build-30mhz) : port de trace capturé par la sonde (configs/rp2350-zero-probe.yaml)
 make -C examples/riscv           # RISC-V rv32imac (QEMU virt) : demo.elf (fautes, CLINT), freertos.elf
 make -C examples/faults cartes   # démo des fautes pour F746, F446, F072 (flash) et N6 (RAM) ; examples/terminal cartes : F746, F446, F072
@@ -94,15 +94,19 @@ ThreadX et Zephyr (F446) par `configs/<carte>-<rtos>.yaml` avec `rtos: auto`, pa
 démo (`-k riot-f446`…) : vues RTOS et Temps des tâches (journal en RAM), suivi, `go_task`,
 breakpoint par tâche, contexte FPU, threads d'OpenOCD comparés aux nôtres (`OPENOCD_EXACT` : ce
 qu'OpenOCD 0.12 lit juste), firmware de test habituel reflashé à la fin, `boards.reflash` ;
-`tests/test_board_faults.py`, vraies fautes et semihosting d'OpenOCD (`-k f746`, `f446`, `f072`, `n6`),
-démos `make cartes`, par OpenOCD dans les deux modes de la ST-LINK, firmware habituel remis ;
+`tests/test_board_faults.py`, vraies fautes et semihosting d'OpenOCD (`-k f746`, `f446`, `f072`, `n6`,
+`rp2350`), démos `make cartes` (RP2350 : par le Pico SDK, `examples/rp2350`, gestionnaires `isr_*`
+du SDK ; faute 8 = BusFault précise sur le M33), par OpenOCD dans les deux modes de la ST-LINK
+(CMSIS-DAP : un seul, vector catch), firmware habituel remis ;
 `tests/test_board_trustzone.py`, N6, démo `examples/tz-n6` par `configs/nucleo-n657x0-q-tz.yaml` :
 pile des deux mondes, SAU, registres bancaires, SecureFault, pas à pas sur CLRM/BLXNS, Step / Step.Over
 / Finish aux changements de monde, vues, puis
 session habituelle ; `tests/test_board_rp2350.py`, RP2350-Zero derrière une sonde debugprobe
 (CMSIS-DAP 2e8a:000c, `BoardSpec.probe`, CHIP_ID lu par l'OpenOCD de Raspberry Pi, `openocd_bin`),
 en `--batch` par `configs/rp2350-zero.yaml` : CTI à chaque breakpoint, trace des deux cœurs par
-la FIFO (cœur 0 = OpenCSD), reset, ITM d'un cœur ; `-k probe` : port de trace parallèle capturé par la
+la FIFO (cœur 0 = OpenCSD), reset, ITM d'un cœur (Var.TRACE de `produced` : arrêts par tâche, l'anneau
+ne garde que la fin) ; `-k gui` : session GUI (`rp2350_passes` : sécurité, SAU, suivi, trace du cœur 0) ;
+`-k probe` : port de trace parallèle capturé par la
 sonde, firmware `feature/tpiu-capture` du fork, `configs/rp2350-zero-probe.yaml`, `GDBTRACE_PROBE_WIDTH`,
 firmware à 150 MHz remis).
 Chaque test sur carte lance la session de sa
@@ -295,6 +299,11 @@ mais avec son firmware de test.
   `CoreSet.close` : la déconnexion d'un cœur l'arrête, son CTI arrêtait l'autre ; un cœur qui
   part, `Session._leaving`, n'est pas un arrêt), ceux d'une session précédente à la connexion
   (`disarm_stale`).
+  Cœur relancé derrière sa session (RP2350 : `multicore_launch_core1` remet le cœur 1 à zéro par
+  le PSM, demande d'arrêt du débogueur comprise ; OpenOCD ne le dit pas à son gdb) : `CoreSet.resync`,
+  resume hook (en tête) et arrêt visible de la session principale, lit DHCSR des sessions « stopped »
+  (C_DEBUGEN et pas S_HALT : en marche ; QEMU lit 0), relance la session (OpenOCD accepte la reprise
+  d'un cœur en marche) et le dit.
 - Retour arrière (`trace/replay.py`, jalon 25) : `ReplayManager` prend un instantané
   (registres, sections inscriptibles de l'ELF, pile jusqu'au sommet de la table des vecteurs)
   à chaque reprise une fois activé (`--replay`, `gdbtrace.replay.enable()`), après la fin du
@@ -614,7 +623,12 @@ GUI (aussi utilisé en batch ; `post` rappelle dans le bon thread).
   l'anneau `gdbtrace_task_log` (horodatage SysTick + ticks, `main.c`) : `TaskLogReader` lit les
   seules entrées nouvelles (LivePoller en marche, gdb à l'arrêt), compte les pertes, déroule
   les horodatages 32 bits ; `TraceManager.task_log_active` : jamais avec l'ITM (mesure remise à
-  zéro quand l'ITM prend le relais).
+  zéro quand l'ITM prend le relais). Après un reset ou une programmation (`STALE_STOPS` : arrêt
+  « programmed »/« reset », ou dernier arrêt de la session à l'attache), l'anneau en RAM est celui
+  de l'exécution précédente et ses TCB n'en sont plus (RP2350 : image passée par la RAM, octets du
+  code lus comme noms) : `TaskLogReader.forget` à la lecture suivante, au plus tard dans le resume
+  hook ; redémarrage vu par un compte qui recule ou une dernière entrée changée (`_mark`) ; pertes et
+  noms (`TaskTraceSink.reset`) remis à zéro avec la mesure.
 - Trace par tâche (`trace/tasksegments.py`, jalon 31) : un seul écrivain du journal dans toutes
   les démos, `gdbtrace_task_log_write(tcb, ts)` (`examples/common/gdbtrace_task_log.{c,h}`,
   `noinline, used`, ITM 31 là où il existe ; un autre : `--task-hook`) ; inactif journalisé avec
@@ -728,7 +742,10 @@ GUI (aussi utilisé en batch ; `post` rappelle dans le bon thread).
   disant (`setup_error`), `no_trace_reason()` s'affiche dans les vues ITM, Trace, Couverture,
   Variables tracées, Temps des tâches ; `DWT_PCSR` (profil Live) existe sur le M0+ du G0.
   FreeRTOS ARM_CM0 depuis V11.3 : EXC_RETURN puis r4-r11 sur la pile (`port == "CM0"`,
-  `vRestoreContextOfFirstTask` + CPUID). La frame factice de fin de tâche se retire par
+  `vRestoreContextOfFirstTask` + CPUID) ; même symbole hors ARMv6-M : ports ARMv8-M sans TrustZone
+  (ARM_CM33_NTZ, ARM_CM55_NTZ ; `port == "V8M"`) : PSPLIM, EXC_RETURN, r4-r11, s16-s31 si
+  EXC_RETURN.FType = 0, cadre matériel (PSPLIM jamais écrit dans le cœur). Avant : lu comme CM3 (N6,
+  RP2350 faux). La frame factice de fin de tâche se retire par
   l'adresse de `prvTaskExitError` (gdb la nomme d'après la fonction qui la précède).
   Modèle de cycles par cœur (`etm/cycles.py`, `CycleModel`, `model_for`) : M3/M4 pour les
   décodeurs ETM (inchangé), M0 / M0+ (tables des TRM ARM) pour la MTB réelle (M0+) ou simulée
@@ -759,7 +776,11 @@ GUI (aussi utilisé en batch ; `post` rappelle dans le bon thread).
   Entrées du funnel (mesurées) : 0/1 ITM/ETM du cœur 0, 2/3
   ceux du cœur 1, cœur lu dans SIO.CPUID ; **deux au plus** (trois débordent toujours) : l'ITM
   cède la place, dit. ITM sans SYNCENA sur une telle puce (`SwoConfig`) : les paquets de synchro
-  font déborder la FIFO. `FifoItmSource` (source `partial` : le journal des tâches reste versé)
+  font déborder la FIFO. Autre cœur qui tourne sans CTI armé (Go du cœur affiché seul) :
+  `_route_cores` (à chaque reprise) le laisse hors du funnel pour l'exécution (`left_out`, dit par
+  `describe`), funnel réécrit seulement s'il change, et avant que le port de la sonde ne batte (chaque
+  accès SWD en plus fait échouer des sessions) ; `_program` garde ce choix (`_funnel(self.left_out)`).
+  `FifoItmSource` (source `partial` : le journal des tâches reste versé)
   reçoit l'ITM à chaque arrêt, paquet entamé oublié à chaque exécution. `setup` fait un cycle à
   vide (`_prime`) : une trame laissée par une session finie cible en marche ne sort qu'au premier
   relâchement de la FIFO ; `restart` vide le TPIU avant de la relâcher. Le Pico SDK remet le DMA
@@ -862,7 +883,8 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   ETMv4.2, MAXSPEC 0, COMMOPT 1 (`opencsd.ETM_M33_IDR`). Port de trace par la sonde : alignement de
   la sonde jusqu'à TRACECLK ~21 MHz (calcul) ; fils volants : SWD perturbé dès 36 MHz, démo à 30 MHz
   (1, 2 et 4 bits = OpenCSD ; 4 bits : ~1 session sur 2 en échec, écritures SWD perdues quand
-  TRACEDATA2-3 battent, ni SWD à 2 MHz ni cible à 24 MHz n'y font rien : câblage, `--etm-width 2`).
+  TRACEDATA2-3 battent, ni SWD à 2 MHz ni cible à 24 MHz n'y font rien : câblage, `--etm-width 2` ;
+  mesuré de nouveau plus tard, mêmes fils : 1 bit aussi ~1 sur 2, même taux au code d'avant).
 - QEMU et TrustZone (`mps2-an505`) : DSCSR lu à 0 ; accès du débogueur dans le monde courant
   (depuis le non sécurisé : mémoire sécurisée refusée, SAU et SHCSR lus à 0) ; il faut
   NSCCFG.CODENSC (0x50080014) en plus du SAU pour une zone NSC. Plusieurs CPU : un processus
@@ -884,7 +906,8 @@ blocs `<!-- test -->` sont exécutés en `--batch` par `tests/test_docs.py` et d
   passé : Nucleo-G070RB (`-k g070`, DEV_ID 0x460, `STM32G070.svd` à confirmer). Jalon 23 :
   TrustZone validée sous QEMU (an505) et sur la N6 (`examples/tz-n6`, `test_board_trustzone.py`),
   plusieurs cœurs sous QEMU (an521) et sur la RP2350-Zero (`tests/test_board_rp2350.py` : CTI,
-  trace des deux cœurs par la FIFO de capture, cœur 0 = OpenCSD). Validé sur Nucleo-F446RE (`tests/test_board_f446.py`) :
+  trace des deux cœurs par la FIFO de capture, cœur 0 = OpenCSD ; vues du GUI, fautes et semihosting
+  d'OpenOCD). Validé sur Nucleo-F446RE (`tests/test_board_f446.py`) :
   ETMv3 par SWO (décodage = OpenCSD sur une vraie capture), filtres plage et start/stop,
   ETMFFLR. Un ETMv3 par SWO sans filtre prend toute la broche : l'ITM n'y passe plus et un
   firmware qui attend sa FIFO se fige (dit par `EtmConfig.summary()`). Validés sur carte

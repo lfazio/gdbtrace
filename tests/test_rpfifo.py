@@ -148,6 +148,35 @@ def test_collect_splits_streams_and_drops_frame_syncs():
     assert "FIFO débordée 1 fois" in cap.describe()
 
 
+def test_a_core_running_freely_stays_out_of_the_funnel_for_the_run():
+    """Le cœur de la session repart seul, l'autre tourne sans arrêt croisé : il ne s'arrêtera
+    pas avec lui, sa trace recouvrirait la sienne dans l'anneau (GUI, Break d'un seul cœur :
+    0 instruction du cœur 0) ; son entrée reste fermée cette exécution, c'est dit, et rouverte
+    quand il est arrêté ou que les CTI les arrêtent ensemble."""
+    s0, s1 = FakeCore(0), FakeCore(1)
+    cap = rpfifo.FifoCapture(s0, RP2350, BUF, 4096)
+    cap.setup()
+    cap.add_core("cpu1", s1)
+    funnel = lambda: s0.regs[RP2350.funnel] & 0xFF          # noqa: E731
+    assert funnel() == 0xA
+    s1.state = "running"
+    cap.restart()
+    assert funnel() == 0x2 and cap.left_out == ["cpu1"] and cap.ports == 0xA
+    assert "cpu1 en marche sans arrêt croisé : hors du funnel" in cap.describe()
+    s0.ran(words(tpiu.frame_streams([(2, b"core0")])))
+    assert cap.collect() == b"core0" and cap.core_cut == {"cpu1": True}
+    s0.regs[rpfifo.ACCESSCTRL_TRACE] = 0                    # reset : `_program` rouvre tout
+    cap.restart()
+    assert funnel() == 0x2 and cap.left_out == ["cpu1"]
+    s1._cti_hooks = [0xE0042000]                            # arrêt croisé : il s'arrêtera aussi
+    cap.restart()
+    assert funnel() == 0xA and cap.left_out == [] and "hors du funnel" not in cap.describe()
+    s1._cti_hooks = []
+    s1.state = "stopped"                                    # arrêté : rien ne vient de lui
+    cap.restart()
+    assert funnel() == 0xA and cap.left_out == []
+
+
 def test_collect_after_the_ring_wrapped():
     """L'anneau a tourné : lu depuis la donnée la plus ancienne, aligné sur la première synchro."""
     s = FakeCore(size=1024)

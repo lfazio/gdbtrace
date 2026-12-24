@@ -28,6 +28,10 @@ import re
 import time
 from dataclasses import dataclass, field
 
+DHCSR = 0xE000EDF0
+DHCSR_C_DEBUGEN = 1 << 0
+DHCSR_S_HALT = 1 << 17
+
 _SPEC = re.compile(r"^(?P<name>[^=,]+?)(?:=(?P<source>[^,]+))?(?:,(?P<elf>.+))?$")
 
 
@@ -159,7 +163,52 @@ class CoreSet:
         if any(c.thread is not None for c in out.cores):
             first.thread = session.inferior_thread("i1")
         out.current = first
+        if any(c.own_session for c in out.cores):
+            session.add_resume_hook(out.resync, first=True)
+            session.on_event(out._after_stop)
         return out
+
+    def resync(self) -> list[str]:
+        """Cœurs relancés hors de leur session : arrêtés pour leur gdb, mais DHCSR (lu par leur
+        sonde, débogage actif) dit le cœur en marche. Le firmware d'un cœur peut remettre un
+        autre cœur à zéro (RP2350 : `multicore_launch_core1` le fait par le PSM, la demande
+        d'arrêt du débogueur avec), et le serveur ne le dit pas à son gdb : le cœur tourne, sa
+        session le montre arrêté, ses registres sont périmés, et la trace le croit arrêté. Sa
+        session est relancée (le serveur accepte la reprise d'un cœur en marche), et c'est dit.
+        Avant chaque reprise de la session principale, et après chacun de ses arrêts."""
+        out = []
+        for c in self.cores[1:]:
+            s = c.session
+            if not c.own_session or s.state != "stopped":
+                continue
+            try:
+                d = s.read_u32(DHCSR)
+            except Exception:  # noqa: BLE001 - illisible (QEMU, sonde occupée) : rien à faire
+                continue
+            if d & DHCSR_C_DEBUGEN and not d & DHCSR_S_HALT:
+                msg = (f"cœur {c.name} relancé hors de sa session (remis à zéro par le firmware) : "
+                       "montré en marche")
+                try:
+                    s.go()
+                except Exception:  # noqa: BLE001 - reprise refusée : la session reste arrêtée
+                    continue
+                say = getattr(self.cores[0].session, "say", None)
+                if say is not None:
+                    say(msg)
+                out.append(msg)
+        return out
+
+    def _after_stop(self, kind: str, data: dict) -> None:
+        """Thread lecteur de la session principale : un arrêt visible → `resync` dans un fil."""
+        if kind == "stopped":
+            import threading
+            threading.Thread(target=self._resync_quiet, name="gdbtrace-cores", daemon=True).start()
+
+    def _resync_quiet(self) -> None:
+        try:
+            self.resync()
+        except Exception:  # noqa: BLE001 - session fermée entre-temps
+            pass
 
     def _add(self, session, sp: CoreSpec, gdb: str) -> Core:
         elf = os.path.abspath(sp.elf) if sp.elf else session.elf

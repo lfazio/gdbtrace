@@ -389,7 +389,7 @@ class PinCapture(RpCapture):
                    f"sur GPIO 1-{1 + self.width}, formateur en mode continu")
         if not self.etm and self._r(TRCPRGCTLR) & 1:
             self._w(TRCPRGCTLR, 0)                          # resté allumé par une autre session
-        log += self._funnel()
+        log += self._funnel(self.left_out)                  # sans rouvrir un cœur laissé dehors
         if self.timestamps:
             line = c.start_timestamps(self._r, self._w)
             if line:
@@ -484,6 +484,7 @@ class PinCapture(RpCapture):
             self.notes = [n for n in self.notes if not n.startswith("calibré")]
             self.notes.append(f"calibré à nouveau après un reset : {self.calibration.describe()}")
         cal = self.calibration
+        self._route_cores()                 # avant que le port ne batte (accès SWD)
         self._pins(True)                    # le repos sur le port avant que la sonde s'aligne
         self.probe.start(MODE_SQUASH, cal.delay, cal.first_edge, cal.idle_word, self.width)
         self._started = True
@@ -544,7 +545,7 @@ class PinCapture(RpCapture):
         if self.unaligned:
             err += (f", {self.unaligned} exécution{'s' if self.unaligned > 1 else ''} sans repos "
                     "du port vu par la sonde (TRACECLK ?)")
-        notes = "".join(f" ; {n}" for n in self.notes)
+        notes = "".join(f" ; {n}" for n in self.notes + self._left_out_note())
         return (f"port de trace ({self.chip.name}, sonde {self.probe.serial}, "
                 f"{self.size >> 10} Ko) : {self.runs} exécution{'s' if self.runs > 1 else ''}, "
                 f"{self.bytes} octets ETM{wraps}{err}{notes}")

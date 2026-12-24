@@ -39,8 +39,12 @@ Les paquets de synchronisation de l'ITM (TCR.SYNCENA) la font déborder aussi : 
 rendu à part (`last_streams`). Son ETM n'est coupé et rallumé que par sa session, cœur arrêté
 (gdb ne lit rien cible en marche) ; s'il tournait pendant l'arrêt du cœur de la session (pas
 d'arrêt croisé par les CTI), son flux est coupé là où la FIFO a été tenue vide : `core_cut` le
-dit, un trou dans sa trace. L'ITM du cœur de la session (ID 1, `--swo-config`) est rendu de même
-et décodé comme un SWO (`FifoItmSource`) ; `etm=False` : capture de l'ITM seul.
+dit, un trou dans sa trace. Un cœur qui tourne sans arrêt croisé quand le cœur de la session
+repart (Go du cœur affiché seul, CTI non armés) ne s'arrêtera pas avec lui : son entrée du funnel
+reste fermée le temps de cette exécution (`left_out`, dit). Sinon sa trace remplit l'anneau et
+recouvre celle du cœur de la session (mesuré dans le GUI : 0 instruction du cœur 0, 480 000 du
+cœur 1). L'ITM du cœur de la session (ID 1, `--swo-config`) est rendu de même et décodé comme un
+SWO (`FifoItmSource`) ; `etm=False` : capture de l'ITM seul.
 
 Mesuré sur une RP2350 à 150 MHz (démo FreeRTOS, -O0) : 1 à 3 Mo/s de trames pour le cœur 0,
 ~12 Mo/s pour la boucle serrée du cœur 1 (un appel et un retour par tour) ; 32 Ko gardent donc
@@ -139,6 +143,9 @@ class RpCapture:
         self.last_streams: dict[int, bytes] = {}    # octets par ID de flux (autres cœurs, ITM)
         self.cores: dict[str, object] = {}  # autres cœurs : leur session (ETM coupé, rallumé)
         self.core_cut: dict[str, bool] = {}  # flux du cœur coupé à la dernière lecture
+        self.left_out: list[str] = []       # cœurs hors du funnel pour l'exécution en cours
+        self._etm_port: dict[str, int] = {}  # entrée du funnel de l'ETM de chaque autre cœur
+        self._me: int | None = None         # cœur de la session (SIO.CPUID, lu une fois)
         self.pause: Callable[[], None] = lambda: None
 
     # ------------------------------------------------------------------ accès
@@ -220,11 +227,16 @@ class RpCapture:
         except Exception:  # noqa: BLE001 - illisible : cœur 0
             return 0
 
-    def _funnel(self) -> list[str]:
-        """Entrées du funnel : celles qui sont tracées, deux au plus (l'ITM cède la place)."""
-        me = self._core_index(self.s)
-        etms = ([2 * me + 1] if self.etm else []) + [
-            2 * self._core_index(s) + 1 for s in self.cores.values()]
+    def _funnel(self, skip: tuple | list = ()) -> list[str]:
+        """Entrées du funnel : celles qui sont tracées, deux au plus (l'ITM cède la place) ;
+        `skip` : autres cœurs laissés dehors pour une exécution (`ports` reste l'ensemble)."""
+        if self._me is None:
+            self._me = self._core_index(self.s)
+        me = self._me
+        for name, s in self.cores.items():  # lu cœur arrêté, gardé : un cœur en marche ne se lit pas
+            if name not in self._etm_port:
+                self._etm_port[name] = 2 * self._core_index(s) + 1
+        etms = ([2 * me + 1] if self.etm else []) + [self._etm_port[n] for n in self.cores]
         itm = [2 * me] if self.itm else []
         self.notes = []
         if itm and len(etms) + 1 > MAX_SOURCES:
@@ -237,9 +249,28 @@ class RpCapture:
         if self.chip.funnel_ports is not None:
             ports &= self.chip.funnel_ports
         self.ports = ports
+        for name in skip:
+            ports &= ~(1 << self._etm_port[name])
         self._w(self.chip.funnel + LAR, UNLOCK)
         self._w(self.chip.funnel, 3 << 8 | ports)
         return [f"funnel ({self.chip.funnel:#010x}) : entrées {ports:#x}"] + self.notes
+
+    def _route_cores(self) -> None:
+        """Avant une reprise du cœur de la session : les autres cœurs qui tournent sans arrêt
+        croisé (pas de CTI armé) ne s'arrêteront pas avec lui, leur trace recouvrirait la sienne
+        dans l'anneau ; leur entrée du funnel reste fermée pour cette exécution."""
+        skip = [n for n, s in self.cores.items()
+                if getattr(s, "state", "") == "running" and not getattr(s, "_cti_hooks", None)]
+        if skip != self.left_out:           # seulement s'il change : chaque accès SWD compte
+            notes = self.notes              # (port de trace qui bat) ; `_program` le garde
+            try:
+                self._funnel(skip)
+            finally:
+                self.notes = notes
+            self.left_out = skip            # écrit : sinon réessayé à la reprise suivante
+
+    def _left_out_note(self) -> list[str]:
+        return [_left_out_text(self.left_out)] if self.left_out else []
 
     def set_itm(self, on: bool = True) -> list[str]:
         """ITM du cœur de la session capturé ou non (cible arrêtée) ; journal."""
@@ -320,7 +351,7 @@ class FifoCapture(RpCapture):
         log.append(f"TPIU ({c.tpiu:#010x}) : port de 32 bits, formateur")
         if not self.etm and self._r(TRCPRGCTLR) & 1:
             self._w(TRCPRGCTLR, 0)                          # resté allumé par une autre session
-        log += self._funnel()
+        log += self._funnel(self.left_out)                  # sans rouvrir un cœur laissé dehors
         if self.timestamps:
             line = c.start_timestamps(self._r, self._w)
             if line:
@@ -357,6 +388,7 @@ class FifoCapture(RpCapture):
         if not self._r(ACCESSCTRL_TRACE) & ACCESSCTRL_DMA or not self._r(RESETS_DONE) & RESETS_DMA:
             self._program()
         self._arm()
+        self._route_cores()
         self._flush_tpiu()                                  # FIFO tenue vide : trame entamée jetée
         self._w(FIFO_CTRL, 0)
         if self.etm:
@@ -446,10 +478,16 @@ class FifoCapture(RpCapture):
         if self.lost:
             err += (f", {self.lost} exécution{'s' if self.lost > 1 else ''} sans trace (DMA remis à "
                     "zéro par un reset ou le démarrage du firmware)")
-        notes = "".join(f" ; {n}" for n in self.notes)
+        notes = "".join(f" ; {n}" for n in self.notes + self._left_out_note())
         return (f"FIFO de capture ({self.chip.name}, DMA canal {self.channel}, {self.size >> 10} Ko "
                 f"à {self.buffer:#010x}) : {self.runs} exécution{'s' if self.runs > 1 else ''}, "
                 f"{self.bytes} octets ETM{wraps}{err}{notes}")
+
+
+def _left_out_text(names: list[str]) -> str:
+    return (f"{', '.join(names)} en marche sans arrêt croisé : hors du funnel pendant cette exécution "
+            "(sa trace aurait recouvert celle de ce cœur ; Break de tous les cœurs, ou "
+            "gdbtrace.cti_sync(), pour tracer les deux)")
 
 
 class FifoItmSource(SwoSource):

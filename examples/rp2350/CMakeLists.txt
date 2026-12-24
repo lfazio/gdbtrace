@@ -29,3 +29,20 @@ target_link_options(rp2350 PRIVATE -Wl,-u,__trace_buffer__)   # section du SDK s
 pico_enable_stdio_uart(rp2350 0)                # GPIO 0 et 1 : 1 est TRACECLK
 pico_enable_stdio_usb(rp2350 0)
 pico_add_extra_outputs(rp2350)                  # rp2350.uf2
+
+# démos des fautes et du terminal (../faults, ../terminal), comme sur les cartes Nucleo
+# (tests/test_board_faults.py) : adresse sans mémoire, début de la flash (XIP) et de la SRAM
+set(FAULT_SRCS ../faults/main.c faults_board.c)
+set(TERMINAL_SRCS ../terminal/main.c ../common/gdbtrace_rtt.c)
+set_source_files_properties(${FAULT_SRCS} ${TERMINAL_SRCS} PROPERTIES COMPILE_OPTIONS "-O0;-g3")
+add_executable(faults ${FAULT_SRCS})
+target_compile_definitions(faults PRIVATE
+    BAD_ADDRESS=0x30000000u CODE_BASE=0x10000000u RAM_BASE=0x20000000u
+    PICO_TIME_DEFAULT_ALARM_POOL_DISABLED=1)
+add_executable(terminal ${TERMINAL_SRCS})
+target_compile_definitions(terminal PRIVATE PICO_TIME_DEFAULT_ALARM_POOL_DISABLED=1)
+foreach(demo faults terminal)
+    target_link_libraries(${demo} pico_stdlib)
+    pico_enable_stdio_uart(${demo} 0)
+    pico_enable_stdio_usb(${demo} 0)
+endforeach()

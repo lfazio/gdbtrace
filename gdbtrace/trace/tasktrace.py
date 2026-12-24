@@ -102,7 +102,10 @@ class TaskTraceSink:
         self._last = 0
 
     def reset(self) -> None:
+        """Mesure remise à zéro ; les noms aussi : ceux d'une exécution précédente (cible
+        redémarrée) ont pu être lus dans une mémoire qui n'était pas encore un TCB."""
         with self._lock:
+            self.names.clear()
             self.slices.clear()
             self._acc.clear()
             self._cur, self._exc, self._exc_total = None, [], 0
@@ -235,7 +238,8 @@ class TaskLogReader:
     d'entrées écrites), puis entrées {horodatage 32 bits, TCB}. `poll(read)` rend les seules
     entrées nouvelles, horodatages déroulés (un tour de 2³² cycles entre deux lectures au
     plus). Un anneau dépassé entre deux lectures perd ses plus vieilles entrées (`lost`) ; un
-    nombre d'entrées qui recule signale une cible redémarrée (`restarted`)."""
+    nombre d'entrées qui recule signale une cible redémarrée (`restarted`), comme, après
+    `forget`, une dernière entrée qui a changé."""
 
     def __init__(self, addr: int, hz_addr: int | None = None):
         self.addr = addr
@@ -250,6 +254,25 @@ class TaskLogReader:
         self.first_seq = 0
         self._last: int | None = None
         self._epoch = 0
+        #: après `forget` : (entrées écrites, dernière entrée) de l'exécution précédente
+        self._mark: tuple[int, bytes] | None = None
+
+    def forget(self, read: Callable[[int, int], bytes]) -> None:
+        """Cible remise à zéro ou programmée, pas encore repartie : les entrées en RAM (elle
+        survit au reset) sont celles de l'exécution précédente, jamais rendues. Ses TCB n'en
+        sont plus : la programmation passe l'image par un tampon en RAM (RP2350 : des octets du
+        code à la place des noms). Le démarrage remet l'anneau à zéro (`.bss`) ; s'il a déjà
+        dépassé l'ancien compte à la lecture suivante, la dernière entrée gardée a changé."""
+        self._last, self._epoch, self._mark = None, 0, None
+        self.lost = self.read_entries = 0
+        hdr = read(self.addr, _HEADER)
+        magic, size, head = (int.from_bytes(hdr[i:i + 4], "little") for i in (0, 4, 8))
+        if magic != TASK_LOG_MAGIC or not size:
+            self.head = 0
+            return
+        self.head = head
+        if head:
+            self._mark = (head, self._entries(read, size, head - 1, head))
 
     def poll(self, read: Callable[[int, int], bytes]) -> list[tuple[int, int]]:
         self.restarted = False
@@ -259,8 +282,14 @@ class TaskLogReader:
             return []                # ordonnanceur pas encore démarré
         if self.hz_addr is not None and self.hz is None:
             self.hz = int.from_bytes(read(self.hz_addr, 4), "little") or None
-        if head < self.head:         # cible redémarrée : la mesure repart
+        mark, self._mark = self._mark, None
+        if mark is not None and head >= mark[0] \
+                and self._entries(read, size, mark[0] - 1, mark[0]) == mark[1]:
+            if head == mark[0]:
+                self._mark = mark    # rien de neuf depuis `forget` (sinon : la suite de la même)
+        elif head < self.head or mark is not None:   # cible redémarrée : la mesure repart
             self.head, self._last, self._epoch = 0, None, 0
+            self.lost = self.read_entries = 0
             self.restarted = True
         start = max(self.head, head - size)
         self.lost += start - self.head

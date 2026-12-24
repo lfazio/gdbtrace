@@ -102,6 +102,81 @@ def test_timestamps_unwrapped_and_restart_detected():
     assert r.poll(ring.read) == []
 
 
+def test_journal_left_by_the_previous_run_is_forgotten_after_a_reset():
+    """Reset ou programmation : l'anneau en RAM est celui de l'exécution précédente, et ses
+    TCB n'en sont plus (RP2350 : la programmation passe l'image par la RAM, des octets du code
+    lus comme noms). Rien n'en est rendu ; la nouvelle exécution est vue qu'elle reparte de
+    zéro, ou ait déjà dépassé l'ancien compte."""
+    ring, r = Ring(), TaskLogReader(BASE)
+    for i in range(5):
+        ring.write(i, 0x100 + i)
+    r.forget(ring.read)
+    assert r.poll(ring.read) == [] and not r.restarted          # cible pas encore repartie
+    ring.magic = 0                                              # `.bss` remise à zéro
+    assert r.poll(ring.read) == []
+    ring.magic, ring.head = TASK_LOG_MAGIC, 0
+    ring.write(7, 0x200)
+    assert r.poll(ring.read) == [(7, 0x200)] and r.restarted and r.lost == 0
+    for many in (False, True):                                  # repartie, compte déjà dépassé
+        ring, r = Ring(), TaskLogReader(BASE)
+        for i in range(5):
+            ring.write(i, 0x100 + i)
+        r.forget(ring.read)
+        ring.head = 0
+        n = 6 if not many else SIZE + 3
+        for i in range(n):
+            ring.write(1000 + i, 0x300 + i)
+        got = r.poll(ring.read)
+        assert r.restarted and got == [(1000 + i, 0x300 + i) for i in range(max(0, n - SIZE), n)]
+        assert r.lost == max(0, n - SIZE)                       # pertes de cette exécution
+    ring, r = Ring(), TaskLogReader(BASE)                       # même exécution : la suite
+    for i in range(3):
+        ring.write(i, 0x100 + i)
+    r.forget(ring.read)
+    for i in range(3, 3 + SIZE + 1):
+        ring.write(i, 0x100 + i)
+        assert r.poll(ring.read) == [(i, 0x100 + i)] and not r.restarted, i
+
+
+def test_reset_or_programming_forgets_the_journal_and_the_names():
+    """Le gestionnaire de trace : un arrêt « programmed » ou « reset » rend le journal périmé,
+    oublié à la lecture suivante (à l'arrêt, ou à la reprise : resume hook) ; les noms gardés
+    par le temps des tâches sont relus après un redémarrage du journal."""
+    from gdbtrace.trace.manager import TraceManager
+    ring, tm = Ring(), TraceManager()
+    tm.task_log = TaskLogReader(BASE)
+    for i in range(3):
+        ring.write(10 * i, 0x100 + i)
+    names = {0x100: "a", 0x101: "b", 0x102: "c"}
+    tm.tasktrace.namer = names.get
+    assert tm.poll_task_log(ring.read) == 3 and tm.tasktrace.name(0x100) == "a"
+    tm.on_target_stopped = lambda: None
+    tm._session_event("stopped", {"reason": "programmed"})
+    names[0x100] = "\x08K\x1bh"                                # mémoire qui n'est plus un TCB
+    assert tm.poll_task_log(ring.read) == 0
+    assert list(tm.task_switches) == [] and tm.tasktrace.switches == 0 and not tm.tasktrace.names
+    names[0x100] = "a"
+    ring.head = 0                                               # le firmware repart
+    ring.write(5, 0x100)
+    assert tm.poll_task_log(ring.read) == 1 and tm.tasktrace.name(0x100) == "a"
+
+    class Sess:
+        read_memory = staticmethod(ring.read)
+        add_resume_hook = on_event = staticmethod(lambda fn, first=False: None)
+        state, stop_reason = "stopped", {"reason": "programmed"}
+    tm.attach_session(Sess())                   # programmée à la connexion : journal périmé
+    assert tm._task_log_stale
+    tm._task_log_stale = False
+    tm._session_event("stopped", {"reason": "reset"})
+    tm.on_target_running()                                      # oublié avant la reprise
+    assert not tm._task_log_stale and list(tm.task_switches) == []
+    ring.head = 0                                               # repart, et dépasse l'ancien
+    ring.write(7, 0x101)                                        # compte (1) avant la lecture :
+    ring.write(8, 0x102)                                        # la dernière entrée a changé
+    assert tm.poll_task_log(ring.read) == 2
+    assert list(tm.task_switches) == [(0, 0x101), (1, 0x102)]
+
+
 def test_sink_from_the_log():
     sink = TaskTraceSink()
     sink.feed([(0, 0xA), (300, 0xB), (400, 0xA), (1000, 0xB)])

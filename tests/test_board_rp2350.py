@@ -126,10 +126,21 @@ for k in range(4):
     g.go(); g.s.wait_stopped(10); tm.wait_etm(); time.sleep(0.3)
     runs.append({"wrapped": tm.tmc.last_wrapped, "itm_errors": tm.session.stats["erreurs"],
                  "itm_bytes": len(tm.tmc.last_streams.get(1, b""))})
+g.delete(bp.number)
+# trace de données du DWT (ARMv8-M) par l'ITM : arrêt juste après chaque `produced++` (l'anneau
+# de 32 Ko garde la fin de l'exécution : l'écriture y est)
+g.var_trace("produced")
+bp = g.break_("vTaskDelay", task="producer")
+for k in range(6):
+    g.go(); g.s.wait_stopped(10); tm.wait_etm()
+g.delete(bp.number)
+values = [smp.raw for smp in g.var_samples("produced", None)]
+real = int(g.s.evaluate("produced"))
+g.var_trace_stop()
 out = {"runs": runs, "itm": tm.session.stats if tm.session else None, "ports": tm.tmc.ports,
        "overflows": tm.tmc.overflows, "errors": tm.etm.stats["erreurs"],
        "instructions": tm.etm.stats["instructions"], "task_port": len(g.itm(31)),
-       "task_log": tm.task_log_active}
+       "task_log": tm.task_log_active, "produced": values, "produced_now": real}
 with open(os.environ["RP_OUT"], "w") as fh:
     json.dump(out, fh)
 g.go()
@@ -275,6 +286,10 @@ def test_single_core_itm_and_etm(probe, tmp_path):
         errors = run["itm_errors"]
     assert res["errors"] == 0 and res["instructions"] > 10_000
     assert res["task_port"] > 0 and res["task_log"]
+    # Var.TRACE de `produced` : chaque écriture de producer, la dernière = la RAM
+    vals = res["produced"]
+    assert len(vals) >= 5 and vals[-1] == res["produced_now"], vals[-20:]
+    assert all(b == a + 1 for a, b in zip(vals, vals[1:])), vals[-20:]
 
 
 @pytest.fixture(scope="module")
@@ -338,3 +353,260 @@ def test_probe_stream_matches_opencsd(pin_capture, tmp_path):
     theirs = [e[1] for e in theirs_ev if e[0] == "step"]
     assert not errors and flow.stats.errors == 0
     assert ours == theirs and len(ours) > 1000
+
+
+# ====================================================================== GUI : les vues sur le M33
+def rp2350_passes(app) -> dict:
+    """Relevés propres à la RP2350, cible arrêtée : chrono, compteurs du DWT, RTT en marche,
+    tables ROM et MPU, état de sécurité et SAU (le Pico SDK tourne en sécurisé), suivi d'une
+    tâche FreeRTOS suspendue, et les deux cœurs. Chaque relevé rend son résultat ou son erreur."""
+    from gdbtrace.core import rtos
+    s, api = app.session, app.api
+    out: dict = {}
+
+    def attempt(name, fn):
+        try:
+            out[name] = fn()
+        except Exception as exc:  # noqa: BLE001 - rendu au test
+            out[name] = {"erreur": f"{type(exc).__name__}: {exc}"}
+
+    def security():
+        st, sau = api.security(quiet=True), api.sau(quiet=True)
+        return {"etat": st.label if st else None, "texte": st.text() if st else None,
+                "sau": sau.summary(), "regions": [r.row() for r in sau.regions],
+                "flash": sau.attribution(0x10000000)}
+
+    def follow():
+        layout = api._rtos_layout()
+        _regs, frames = rtos.task_context(s, layout, api._find_task("consumer"))
+        real = s.read_registers_raw(["pc", "sp"])
+        api.follow_task("consumer")
+        try:
+            followed = [f.func for f in api.focus.frames()]
+            pc = s.read_registers_raw(["pc"])["pc"]
+        finally:
+            api.follow_task(None)
+        return {"pile": followed, "contexte": [f.func for f in frames], "pc_tache": pc,
+                "pc_reel": real["pc"], "rendus": s.read_registers_raw(["pc", "sp"]) == real}
+
+    def cores():
+        return [{"nom": c.name, "etat": c.session.state} for c in app.core_set.cores] \
+            if app.core_set is not None else []
+
+    def trace():
+        """Un passage par worker_step : le cœur 0 est occupé juste avant l'arrêt (son flux tient
+        dans l'anneau de 32 Ko, où la boucle du cœur 1 prend presque toute la place)."""
+        from gdbtrace.trace.etm.qemu_log import Step
+        tm = app.trace
+        bp = s.break_("worker_step")
+        try:
+            s.go()
+            s.wait_stopped(10)
+            tm.wait_etm(60)
+        finally:
+            s.delete_break(bp.number)
+        last = next((e.addr for e in reversed(tm.etm.history) if isinstance(e, Step)), None)
+        f = app.symbols.function_at(last) if last is not None else None
+        c1 = tm.core_traces.get("cpu1")
+        return {"cœur0": {k: tm.etm.stats[k] for k in ("instructions", "erreurs")},
+                "cpu1": {k: c1.stats[k] for k in ("instructions", "erreurs")} if c1 else None,
+                "dernière": f.name if f else None, "état": tm.trace_status()}
+    attempt("coeurs", cores)
+    attempt("trace", trace)
+    attempt("chrono", lambda: boards.chrono_passes(app))
+    attempt("compteurs", lambda: boards.counters_passes(app))
+    attempt("rtt", lambda: boards.rtt_live(app))
+    attempt("systeme", lambda: boards.system_passes(app))
+    attempt("securite", security)
+    attempt("suivi", follow)
+    return out
+
+
+@pytest.fixture(scope="module")
+def gui(probe, tmp_path_factory):
+    """La session GUI de configs/rp2350-zero.yaml (deux cœurs, ETM des deux par la FIFO de
+    capture, FreeRTOS sur le cœur 0), par le vrai point d'entrée ; relevé de toutes les vues
+    (tests/artifacts/board-rp2350-gui.json)."""
+    if not os.environ.get("DISPLAY"):
+        pytest.skip("pas de DISPLAY (xvfb-run)")
+    argv = ["--config", os.path.join(ROOT, "configs", "rp2350-zero.yaml"),
+            "--layout", str(tmp_path_factory.mktemp("layout") / "layout.json")]
+    old = os.environ.get("CMSIS_DAP_SERIAL")
+    os.environ["CMSIS_DAP_SERIAL"] = probe
+    try:
+        return boards.run_gui(argv, "rp2350-gui", ready=lambda app: app.trace.tmc is not None,
+                              extra=rp2350_passes)
+    finally:
+        if old is None:
+            os.environ.pop("CMSIS_DAP_SERIAL", None)
+        else:
+            os.environ["CMSIS_DAP_SERIAL"] = old
+
+
+def view(gui, phase, kind):
+    return gui["phases"][phase][kind]
+
+
+def test_gui_session_and_no_error(gui):
+    assert gui["events"] == {"connecté": True, "mise en route": True, "arrêt": True,
+                             "arrêt final": True, "trace décodée": True}
+    assert gui["errors"] == []
+
+
+#: tâches de la démo FreeRTOS des cartes (examples/freertos/main.c), sur le cœur 0
+TASKS = {"producer", "consumer", "worker", "sleeper", "hog", "IDLE", "Tmr Svc"}
+
+
+def test_gui_console_traces_the_setup(gui):
+    text = view(gui, "arret", "console")["out"]
+    assert "rp2350.elf programmé" in text and "vérifié" in text
+    assert "FIFO de capture → DMA canal 15" in text
+    assert "ETM (ETMv4) vers la FIFO de capture : ID 2" in text
+    assert "cœur cpu1 : trace d'instructions, ID 3" in text
+
+
+def test_gui_stays_responsive(gui):
+    slow = {p: t for p, t in gui["max_update_s"].items() if t > 1.0}
+    assert not slow and not gui["stalls"], (gui["max_update_s"], gui["stalls"][:4])
+
+
+def test_gui_core_restarted_by_the_firmware_is_shown_running(gui):
+    """`multicore_launch_core1` (cœur 0) remet le cœur 1 à zéro par le PSM, la demande d'arrêt
+    du débogueur avec ; OpenOCD ne le dit pas à son gdb. Sa session est relancée (DHCSR), dit :
+    le cœur 1 tourne, sa session le montre en marche."""
+    assert "cœur cpu1 relancé hors de sa session" in view(gui, "arret", "console")["out"]
+    assert gui["extra"]["coeurs"] == [{"nom": "cœur 0", "etat": "stopped"},
+                                      {"nom": "cpu1", "etat": "running"}]
+
+
+# ====================================================================== à l'arrêt
+def test_gui_source_and_disassembly(gui):
+    assert "worker_step" in view(gui, "arret", "source")["text"]
+    assert "worker_step" in view(gui, "arret", "disasm")["text"]
+
+
+def test_gui_registers_of_the_m33(gui):
+    """Registres d'un M33 avec FPU et TrustZone : bancs sécurisé et non sécurisé."""
+    rows = {r["text"].lower(): r["values"] for r in view(gui, "arret", "registers")["tree"]}
+    assert {"r0", "r12", "sp", "lr", "pc", "xpsr", "msp", "psp", "control", "fpscr",
+            "sécurisé", "non sécurisé"} <= set(rows), rows.keys()
+    assert rows["pc"][2].startswith("<worker_step")
+
+
+def test_gui_stack_shows_file_line_and_world(gui):
+    frames = view(gui, "arret", "stack")["frames"]
+    assert frames[0]["values"][2] == "worker_step" and frames[0]["values"][3].startswith("main.c:")
+    assert frames[0]["values"][4] == "S"                    # le Pico SDK tourne en sécurisé
+
+
+def test_gui_watch_values_and_live(gui):
+    before = {r["text"]: r["values"][0] for r in view(gui, "arret", "watch")["tree"]}
+    live = {r["text"]: r["values"][0] for r in view(gui, "marche", "watch")["tree"]}
+    assert all(before[n].isdigit() for n in ("produced", "consumed", "worked")), before
+    assert int(live["consumed"]) > int(before["consumed"]), (before, live)
+
+
+def test_gui_rtos_tasks_and_stacks(gui):
+    """Contexte des tâches suspendues par le port ARMv8-M (PSPLIM, EXC_RETURN, r4-r11)."""
+    tasks = {r["text"]: r["values"] for r in view(gui, "arret", "rtos")["tasks"]}
+    assert TASKS <= set(tasks), tasks.keys()
+    for name, v in tasks.items():
+        used, size = (int(x.lstrip("~")) for x in v[2].split("/"))
+        assert 0 < used <= size, (name, v)
+    assert tasks["worker"][0] == "Running"
+    tick = lambda p: int(view(gui, p, "rtos")["info"].split("tick ")[1].split()[0])  # noqa: E731
+    assert tick("marche") > tick("arret")
+
+
+def test_gui_peripherals_from_the_rp2350_svd(gui):
+    per = view(gui, "arret", "peripherals")
+    assert "RP2350" in per["dev_label"]
+    assert {"CLOCKS", "RESETS", "PSM", "IO_BANK0"} <= {r["text"] for r in per["tree"]}
+
+
+def test_gui_fault_view_without_fault(gui):
+    fault = view(gui, "arret", "fault")
+    assert fault["info"] == "pas de faute en cours", fault
+    core = next(r for r in fault["tree"] if r["text"] == "Cœur")
+    assert core["values"][1].startswith("sécurisé"), core
+
+
+# ====================================================================== en marche, après l'arrêt
+def test_gui_profile_live_by_pcsr(gui):
+    """Profil en marche par DWT_PCSR, que le M33 de la RP2350 a."""
+    prof = view(gui, "apres", "profile")
+    funcs = {r["text"] for r in prof["funcs"]}
+    assert "échantillons" in prof["info"] and {"worker_step", "prvIdleTask"} <= funcs, prof["info"]
+
+
+def test_gui_task_time_from_the_ram_journal(gui):
+    """Temps des tâches par le journal en RAM. Les noms sont ceux des tâches à chaque phase :
+    le journal laissé par l'exécution précédente (la RAM survit à la programmation, qui y passe
+    l'image) était lu, ses TCB n'en étaient plus, et leurs « noms » (des octets du code) restaient."""
+    for phase in ("arret", "marche", "apres"):
+        names = {r["text"] for r in view(gui, phase, "tasktime")["tree"]}
+        assert names and names <= TASKS, (phase, names)
+    assert {"worker", "consumer", "IDLE"} <= {r["text"] for r in view(gui, "apres", "tasktime")["tree"]}
+
+
+def test_gui_trace_of_core_0_by_the_capture_fifo(gui):
+    """Le cœur 1 tourne sans arrêt croisé (Go du cœur 0 seul) : hors du funnel pendant ces
+    exécutions, dit ; sinon sa boucle remplit l'anneau de 32 Ko et le cœur 0 n'a plus de trace."""
+    tr = gui["extra"]["trace"]
+    assert "erreur" not in tr, tr
+    assert tr["cœur0"]["instructions"] > 10_000 and tr["cœur0"]["erreurs"] == 0, tr
+    assert tr["dernière"] == "worker_step", tr
+    assert "cpu1 en marche sans arrêt croisé : hors du funnel" in tr["état"], tr["état"]
+    rows = view(gui, "apres", "trace")["listing"]
+    assert len(rows) > 100 and "FIFO de capture" in view(gui, "apres", "trace")["info"]
+
+
+def test_gui_timing_and_coverage(gui):
+    """Timing de ce que l'anneau garde (les ~2 ms d'avant l'arrêt : leur contenu dépend de
+    l'instant de l'arrêt final)."""
+    timing = view(gui, "apres", "timing")
+    assert "µs analysés" in timing["info"] and timing["table"], timing["info"]
+    cov = view(gui, "apres", "coverage")
+    rows = {r["text"]: r["values"] for r in cov["tree"]}
+    covered, total = (int(x) for x in rows["examples/freertos/main.c"][3].split("/"))
+    assert 0 < covered <= total and "FIFO de capture" in cov["info"]
+
+
+# ====================================================================== relevés du M33
+def test_gui_chrono_by_cyccnt(gui):
+    boards.chrono_checks(gui["extra"]["chrono"], "DWT_CYCCNT")
+
+
+def test_gui_counters_of_the_dwt(gui):
+    boards.counters_checks(gui["extra"]["compteurs"], "DWT")
+
+
+def test_gui_rtt_read_live(gui):
+    """RTT lu en marche par le port TCL d'OpenOCD (RdOff écrit), sonde CMSIS-DAP."""
+    boards.rtt_checks(gui["extra"]["rtt"])
+
+
+def test_gui_coresight_and_mpu(gui):
+    """Tables ROM du M33 (ETMv4, CTI ; pas de TPIU dans le cœur : celui de la puce, hors de sa
+    table) ; MPU ARMv8-M lue en entier."""
+    boards.system_checks(gui["extra"]["systeme"], {"ROM", "SCS", "DWT", "FPB", "ITM", "ETM", "CTI"},
+                         4, "ARMv8-M Mainline")
+
+
+def test_gui_secure_state_and_sau(gui):
+    """Le Pico SDK tourne en sécurisé ; SAU lu depuis le sécurisé (ses régions, la flash hors
+    régions : sécurisée)."""
+    sec = gui["extra"]["securite"]
+    assert "erreur" not in sec, sec
+    assert sec["etat"] == "S" and sec["texte"].startswith("sécurisé"), sec
+    assert sec["sau"].startswith("SAU 8 régions") and len(sec["regions"]) == 8, sec
+    assert sec["flash"] == "S", sec
+
+
+def test_gui_following_a_suspended_task(gui):
+    """Suivi de consumer (bloquée) : sa pile vue par gdb est celle de son contexte (port
+    ARMv8-M), et les registres réels du cœur sont remis au retour."""
+    f = gui["extra"]["suivi"]
+    assert "erreur" not in f, f
+    assert f["pile"] == f["contexte"] and "consumer_task" in f["pile"], f
+    assert f["pc_tache"] != f["pc_reel"] and f["rendus"], f

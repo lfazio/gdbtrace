@@ -32,6 +32,8 @@ ARMV6M = {0xC20, 0xC60}
 ETM_MAX_BACKLOG = 256 << 20
 ETM_CHUNK = 4096                        # décodage par morceaux : le retard baisse au fil de l'eau
 ETM_YIELD_MAX = 0.5                     # attente maximale du décodage derrière le GUI, par morceau
+#: arrêts après lesquels le journal des tâches en RAM est celui de l'exécution précédente
+STALE_STOPS = ("programmed", "reset")
 ETR_POLL = 0.05                         # lecture de l'ETR en continu : période (s)
 
 
@@ -216,6 +218,7 @@ class TraceManager:
         self.task_log = None
         self._task_log_lock = threading.Lock()
         self._task_from_log = False         # la mesure en cours vient du journal en RAM
+        self._task_log_stale = False        # reset ou programmation : journal en RAM périmé
         #: suite des changements de tâche lus dans le journal : (numéro d'entrée, bloc de
         #: contrôle), gardée même pendant une capture SWO (trace par tâche)
         self.task_switches: collections.deque[tuple[int, int]] = collections.deque(maxlen=65_536)
@@ -295,8 +298,16 @@ class TraceManager:
             log = self.task_log
             if log is None:
                 return 0
-            entries = log.poll(read)
             feed = self.source is None or getattr(self.source, "partial", False)
+            if self._task_log_stale:        # avant que la cible ne reparte : rien n'en est gardé
+                self._task_log_stale = False
+                log.forget(read)
+                self.task_switches.clear()
+                self._segments_cache = None
+                if feed:
+                    self.tasktrace.reset()
+                return 0
+            entries = log.poll(read)
             if log.restarted:
                 self.task_switches.clear()
                 if feed:
@@ -871,7 +882,19 @@ class TraceManager:
             return
         self._attached = session
         session.add_resume_hook(self.on_target_running)
-        session.on_event(lambda kind, data: self.on_target_stopped() if kind == "stopped" else None)
+        session.on_event(self._session_event)
+        if getattr(session, "state", None) == "stopped" \
+                and (getattr(session, "stop_reason", None) or {}).get("reason") in STALE_STOPS:
+            self._task_log_stale = True     # programmée à la connexion, pas encore repartie
+
+    def _session_event(self, kind: str, data: dict) -> None:
+        """Thread lecteur : rien de bloquant. Un reset ou une programmation rend le journal des
+        tâches en RAM périmé : oublié à sa lecture suivante, au plus tard à la reprise."""
+        if kind != "stopped":
+            return
+        if (data or {}).get("reason") in STALE_STOPS:
+            self._task_log_stale = True
+        self.on_target_stopped()
 
     def _yield_to_gui(self) -> None:
         """Un fil de travail laisse passer les rappels du GUI (GIL, commandes gdb), un moment au
@@ -900,6 +923,14 @@ class TraceManager:
         précédente est encore en conversion (ou la MTB en lecture), on l'attend : sinon cette
         exécution serait perdue (ou la MTB remise à zéro pendant qu'elle trace)."""
         self._drain_cut.set()
+        attached = getattr(self, "_attached", None)
+        if self._task_log_stale and (self.task_log is None or attached is None):
+            self._task_log_stale = False    # pas de journal : la cible repart, rien à oublier
+        elif self._task_log_stale:
+            try:
+                self.poll_task_log(attached.read_memory)    # oublié avant que le firmware n'écrive
+            except Exception:  # noqa: BLE001 - illisible : oublié à la lecture suivante
+                pass
         if self.etm_busy:
             self.wait_etm()
         if self.etm is not None:

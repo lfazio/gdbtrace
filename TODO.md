@@ -39,27 +39,30 @@
   `openocd -c "set RESCUE 1" -f configs/rp2350-zero.cfg -c shutdown` (parfois plusieurs essais),
   puis reprogrammer `examples/rp2350/rp2350.elf`.
 - Wiki à reprendre après l'essai : il dit « environ une session sur deux » en 4 bits.
+- Mesuré de nouveau le 2026-12-24 (mêmes fils) : 1 bit aussi, environ une session sur deux en
+  échec (écriture SWD refusée au calibrage, ou Go qui ne revient pas), même taux avec le code du
+  commit c380500 (worktree) : le câblage s'est dégradé. Chaque accès SWD pendant que le port bat
+  compte (le funnel réécrit à chaque reprise suffisait à faire échouer des sessions).
 
 ## Logiciel
 
-Faits le 2026-12-24 (à valider par le commit) :
+Faits le 2026-12-24, fonctions du Cortex-M33 sur la RP2350-Zero (à valider par le commit) :
 
-- « Arrêt croisé interne » intermittent de `test_breakpoint_stops_both_cores` : Break de tous
-  (`CoreSet.halt_all`) interrompait aussi le cœur que son CTI venait d'arrêter, avant que le serveur
-  l'ait vu ; OpenOCD de Raspberry Pi appliquait cette interruption à la reprise suivante (arrêt
-  SIGINT ~20 ms après le Go), et chaque session jugeait l'arrêt de l'autre interne (deux Go sur
-  douze juste après un Break de tous). Corrigé : CTI armés, seul le premier cœur est interrompu,
-  l'arrêt des autres attendu (`cti.HALT_WAIT`). 0 sur 24 à la même séquence, 14 passes des tests
-  de la RP2350 sur 14.
-- Fin de session à plusieurs cœurs : la déconnexion d'un cœur l'arrête (désarmer son CTI) et son
-  CTI arrêtait l'autre ; avec `--go`, un cœur restait arrêté (cœur 0 : 0 tick en 0,5 s). Corrigé :
-  `cti.release` (tous arrêtés ensemble, CTI désarmés, relancés avec `--go`) avant les
-  déconnexions ; un cœur qui part (`Session._leaving`) n'est plus attendu par le jugement ; `--go`
-  relance tous les cœurs (`go_all`).
-- Journal : « ETM (ETMv4) vers la FIFO de capture » ou « vers le port de trace (sonde
-  debugprobe) » au lieu de « vers l'ETR » (`EtmConfig.sink`).
-- `tests/opencsd.py` : `trc_pkt_lister` lancé dans le répertoire du snapshot (il y écrit son
-  journal `trc_pkt_lister.ppl`, même avec `-logstdout` ; 5,8 Go à la racine, supprimés).
+- Démos des fautes et du terminal par le Pico SDK (`faults-rp2350.elf`, `terminal-rp2350.elf`) ;
+  `tests/test_board_faults.py -k rp2350` : vraies fautes (vector catch), faute dans une tâche, vue
+  Faute, semihosting d'OpenOCD. Faute 8 (écriture à 0x30000000) : BusFault précise sur le M33.
+- Port FreeRTOS ARMv8-M (ARM_CM33_NTZ, ARM_CM55_NTZ) : contexte d'une tâche suspendue (PSPLIM,
+  EXC_RETURN, r4-r11, s16-s31) ; lu jusqu'ici comme ARM_CM3, donc faux sur la N6 aussi.
+- Cœur 1 remis à zéro par `multicore_launch_core1` derrière sa session : montré arrêté alors qu'il
+  tournait. `CoreSet.resync` (DHCSR) relance sa session, dit.
+- FIFO de capture : un cœur qui tourne sans arrêt croisé reste hors du funnel pour l'exécution (sa
+  boucle remplissait l'anneau : 0 instruction du cœur 0 dans le GUI), dit.
+- Journal des tâches : après reset ou programmation, l'anneau en RAM est celui de l'exécution
+  précédente (noms des tâches faits d'octets du code dans le GUI) : oublié, noms relus au
+  redémarrage.
+- 21 tests du GUI sur la RP2350 (`-k gui`), Var.TRACE par la FIFO dans la session d'un cœur.
+- À vérifier sur la N6 : les contextes des tâches suspendues par le port ARM_CM55_NTZ
+  (`tests/test_board_n6.py`, suivi d'une tâche).
 
 ## Cartes
 

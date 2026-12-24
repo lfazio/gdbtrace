@@ -145,7 +145,8 @@ class FreeRtosLayout:
     reg_name: int = 0
     reg_handle: int = 0
     #: port de pile : "CM3" (sans FPU), "CM4F" (EXC_RETURN + registres FP éventuels), "CM0"
-    #: (ARM_CM0 depuis V11.3 : EXC_RETURN en tête) ou "RISCV" (GCC/RISC-V, RV32 sans FPU)
+    #: (ARM_CM0 depuis V11.3 : EXC_RETURN en tête), "V8M" (ARMv8-M sans TrustZone : PSPLIM et
+    #: EXC_RETURN en tête, registres FP éventuels) ou "RISCV" (GCC/RISC-V, RV32 sans FPU)
     port: str = "CM3"
     #: cache des noms d'objets (chaînes en flash, constantes)
     names: dict[int, str] = field(default_factory=dict, repr=False)
@@ -236,9 +237,9 @@ class FreeRtosLayout:
             L.port = "RISCV"
         elif symbols is not None and symbols.function("vPortEnableVFP") is not None:
             L.port = "CM4F"
-        elif symbols is not None and symbols.function("vRestoreContextOfFirstTask") is not None \
-                and _armv6m(session):
-            L.port = "CM0"                   # ARM_CM0 V11.3+ (les ports ARMv8-M ont ce symbole aussi)
+        elif symbols is not None and symbols.function("vRestoreContextOfFirstTask") is not None:
+            # ARM_CM0 V11.3+ et les ports ARMv8-M (ARM_CM33_NTZ, ARM_CM55_NTZ…) ont ce symbole
+            L.port = "CM0" if _armv6m(session) else "V8M"
         return L
 
     def kernel_lists(self) -> list[tuple[str, int, str]]:
@@ -568,8 +569,9 @@ def _objects(L, read, raw, tasks: dict[int, Task]) -> list[KernelObject]:
 
 # ====================================================================== contexte des tâches
 def task_registers(L: FreeRtosLayout, task: Task, read: Reader) -> dict[str, int]:
-    """Registres sauvegardés sur la pile d'une tâche **non courante** (port ARM_CM3, CM4F, CM0
-    ou RISCV)."""
+    """Registres sauvegardés sur la pile d'une tâche **non courante** (port ARM_CM3, CM4F, CM0,
+    ARMv8-M sans TrustZone ni MPU (portasm.c d'ARM_CM33_NTZ, ARM_CM55_NTZ : PSPLIM et EXC_RETURN
+    sous r4-r11), ou RISCV)."""
     top = task.stack_top
     if L.port == "RISCV":                # mepc, mstatus, ra, t0…t6, xCriticalNesting
         data = read(top, len(RISCV_FRAME) * 4)
@@ -580,6 +582,20 @@ def task_registers(L: FreeRtosLayout, task: Task, read: Reader) -> dict[str, int
         soft = read(top, 9 * 4)
         regs = {n: _u(soft, 4 + i * 4) for i, n in enumerate(CM3_SOFT)}
         pos, fp_frame = top + 36, False
+    elif L.port == "V8M":                # PSPLIM, EXC_RETURN, r4-r11, puis s16-s31 (contexte FP)
+        soft = read(top, 10 * 4)        # PSPLIM non rendu : jamais écrit dans le cœur (suivi)
+        regs = {n: _u(soft, 8 + i * 4) for i, n in enumerate(CM3_SOFT)}
+        exc_return = _u(soft, 4)
+        fp_frame = not (exc_return & 0x10)
+        pos = top + 40 + (16 * 4 if fp_frame else 0)
+        hw = read(pos, 8 * 4)
+        regs.update({n: _u(hw, i * 4) for i, n in enumerate(HW_FRAME)})
+        regs["pc"] &= ~1                # tâche jamais lancée : pxCode avec son bit Thumb (le
+        if fp_frame:                    # port ARM_CM3, lui, le retire)
+            regs.update(fpu_registers(read, top + 40, pos))
+        sp = pos + 32 + (18 * 4 if fp_frame else 0)
+        regs["sp"] = sp + (4 if regs["xpsr"] & (1 << 9) else 0)
+        return regs
     elif L.port == "CM4F":
         soft = read(top, 9 * 4)
         regs = {n: _u(soft, i * 4) for i, n in enumerate(CM3_SOFT)}

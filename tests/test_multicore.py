@@ -219,6 +219,37 @@ def test_closing_several_cores_disarms_their_ctis_first():
         assert a.halts == ["a"] and b.halts == []
 
 
+def test_a_core_restarted_behind_its_session_is_shown_running():
+    """RP2350 : `multicore_launch_core1` remet le cœur 1 à zéro (PSM), la demande d'arrêt du
+    débogueur avec ; OpenOCD ne le dit pas à son gdb. DHCSR (débogage actif, S_HALT à 0) le dit
+    en marche : sa session est relancée, et c'est dit. QEMU lit DHCSR à 0 : rien."""
+    from gdbtrace.core.cores import DHCSR, Core, CoreSet
+
+    class Sess:
+        def __init__(self, dhcsr):
+            self.state, self.dhcsr, self.goes, self.said = "stopped", dhcsr, 0, []
+
+        def read_u32(self, addr):
+            assert addr == DHCSR
+            return self.dhcsr
+
+        def go(self):
+            self.goes += 1
+            self.state = "running"
+
+        def say(self, text):
+            self.said.append(text)
+    for dhcsr, resumed in ((0x01100001, True), (0x01130003, False), (0, False)):
+        main, other = Sess(0x01130003), Sess(dhcsr)
+        cs = CoreSet(cores=[Core("cœur 0", main), Core("cpu1", other, own_session=True)])
+        msgs = cs.resync()
+        assert other.goes == int(resumed) and main.goes == 0, dhcsr
+        assert bool(msgs) == resumed and bool(main.said) == resumed, dhcsr
+        if resumed:
+            assert "cpu1 relancé hors de sa session" in main.said[0]
+            assert cs.resync() == []                     # en marche : plus rien à faire
+
+
 def test_a_real_stop_of_another_core_is_delivered():
     a, b = CtiCore("a"), CtiCore("b")
     _cti_group(a, b)
