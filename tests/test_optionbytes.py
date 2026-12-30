@@ -151,6 +151,32 @@ def test_decode_each_family():
     assert lvl1.rdp_level == 1 and "refusée" in lvl1.summary()
 
 
+def test_decode_l4_read_only():
+    """STM32L47x à L4Ax (RM0351, §3.7.8 à 3.7.16) : lus, jamais écrits. FLASH_OPTR est celui d'une
+    Nucleo-L476RG ; les zones, des valeurs choisies pour séparer banques, bornes et zones."""
+    base = 0x40022000
+    mem = {O.CPUID: 0x410FC241, O.IDCODE_M3: 0x10076415, base + 0x20: 0xFFEFF8AA,
+           base + 0x24: 0xFFFFFFFF, base + 0x28: 0xFFFF0000, base + 0x2C: 0xFF05FF02, base + 0x30: 0xFF00FFFF,
+           base + 0x44: 0xFFFF0010, base + 0x48: 0xFFFF0020, base + 0x4C: 0xFF00FFFF, base + 0x50: 0xFFFFFFF0}
+    writes = []
+    ob = O.read_option_bytes(lambda a: mem.get(a, 0))
+    assert (ob.family, ob.dev_id, ob.rdp, ob.rdp_level) == ("STM32L4", 0x415, 0xAA, 0)
+    assert {n: ob.get(n) for n in ("BOR_LEV", "nRST_STOP", "nRST_STDBY", "nRST_SHDW", "BFB2", "DUALBANK",
+                                   "nBOOT1", "SRAM2_PE", "SRAM2_RST")} == {
+        "BOR_LEV": 0, "nRST_STOP": 1, "nRST_STDBY": 1, "nRST_SHDW": 1, "BFB2": 0, "DUALBANK": 1,
+        "nBOOT1": 1, "SRAM2_PE": 1, "SRAM2_RST": 1}
+    assert (ob.get("PCROP2_STRT"), ob.get("PCROP2_END")) == (0x10, 0x20)
+    assert ob.protected() == "banque 1 pages 2-5, banque 2 pages 240-255"
+    prot = {name for name, _, _ in ob.rows()[0][1]}
+    assert {"RDP", "PCROP1_STRT", "WRP1A_STRT", "WRP2B_END"} <= prot and "BFB2" not in prot
+    for changes in ({"nRST_STOP": 0}, {"RDP": 0xCC}, {}):
+        with pytest.raises(O.OptionBytesError):
+            O.write_option_bytes(lambda a: mem.get(a, 0), lambda a, v: writes.append((a, v)), changes)
+    assert writes == []
+    mem[base + 0x20] = 0xFFEFF8CC                                # niveau 2 : reconnu et dit
+    assert O.read_option_bytes(lambda a: mem.get(a, 0)).rdp_level == 2
+
+
 @pytest.mark.parametrize("family,dev,changes", [
     ("F0", 0x448, {"WDG_SW": 0, "DATA0": 0x5A, "WRP": 0xFFFFFFFE}),
     ("G0", 0x460, {"nRST_STOP": 0, "WRP1A_STRT": 0, "WRP1A_END": 3}),

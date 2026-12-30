@@ -8,7 +8,7 @@ SRC     = ../firmware/startup.c main.c ../common/gdbtrace_rtt.c
 terminal.elf: $(SRC) ../common/gdbtrace_rtt.h ../firmware/link.ld Makefile
 	$(CC) -mcpu=cortex-m3 $(CFLAGS) $(LDFLAGS) -T ../firmware/link.ld $(SRC) -o $@ -lgcc
 
-cartes: terminal-f746.elf terminal-f446.elf terminal-f072.elf
+cartes: terminal-f746.elf terminal-f446.elf terminal-l476.elf terminal-f072.elf
 
 terminal-f746.elf: $(SRC) ../common/gdbtrace_rtt.h ../nucleo-f746/link.ld Makefile
 	$(CC) -mcpu=cortex-m7 -mfloat-abi=soft $(CFLAGS) $(LDFLAGS) -T ../nucleo-f746/link.ld $(SRC) -o $@ -lgcc
@@ -16,9 +16,12 @@ terminal-f746.elf: $(SRC) ../common/gdbtrace_rtt.h ../nucleo-f746/link.ld Makefi
 terminal-f446.elf: $(SRC) ../common/gdbtrace_rtt.h ../nucleo-f446/link.ld Makefile
 	$(CC) -mcpu=cortex-m4 -mfloat-abi=soft $(CFLAGS) $(LDFLAGS) -T ../nucleo-f446/link.ld $(SRC) -o $@ -lgcc
 
+terminal-l476.elf: $(SRC) ../common/gdbtrace_rtt.h ../nucleo-l476/link.ld Makefile
+	$(CC) -mcpu=cortex-m4 -mfloat-abi=soft $(CFLAGS) $(LDFLAGS) -T ../nucleo-l476/link.ld $(SRC) -o $@ -lgcc
+
 terminal-f072.elf: $(SRC) ../common/gdbtrace_rtt.h ../nucleo-f072/link.ld Makefile
 	$(CC) -mcpu=cortex-m0 $(CFLAGS) $(LDFLAGS) -T ../nucleo-f072/link.ld $(SRC) -o $@ -lc -lgcc
 
 .PHONY: cartes clean
 clean:
-	rm -f terminal.elf terminal-f746.elf terminal-f446.elf terminal-f072.elf
+	rm -f terminal.elf terminal-f746.elf terminal-f446.elf terminal-l476.elf terminal-f072.elf

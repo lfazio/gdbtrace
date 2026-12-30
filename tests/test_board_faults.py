@@ -52,6 +52,7 @@ V6M = {
 CARDS = {
     "f746": (boards.NUCLEO_F746, "f746", "nucleo-f746", V7M, 0x30000000),
     "f446": (boards.NUCLEO_F446, "f446", "nucleo-f446", V7M, 0x30000000),
+    "l476": (boards.NUCLEO_L476, "l476", "nucleo-l476", V7M, 0x30000000),
     "f072": (boards.NUCLEO_F072, "f072", "nucleo-f072", V6M, 0x30000000),
     "n6": (boards.NUCLEO_N6, "n6", "nucleo-n6", N6, 0x34800000),
     "rp2350": (boards.RP2350_ZERO, "rp2350", "rp2350", M33, 0x30000000),
