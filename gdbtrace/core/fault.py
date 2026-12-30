@@ -32,6 +32,7 @@ ICSR = 0xE000ED04
 VTOR = 0xE000ED08
 CFSR = 0xE000ED28            # puis HFSR, DFSR, MMFAR, BFAR, AFSR (6 mots)
 SFSR = 0xE000EDE4            # puis SFAR
+FP_CTRL = 0xE0002000
 DEMCR = 0xE000EDFC
 
 #: numéro d'exception → nom (VECTACTIVE)
@@ -531,15 +532,25 @@ class FaultCatch:
         # pas de vector catch : breakpoints sur les gestionnaires de faute
         vtor = s.read_u32(VTOR) if has_cfsr(arch) else 0
         numbers = [3] if not has_cfsr(arch) else [3, 4, 5, 6] + ([7] if arch == "ARMv8-M Mainline" else [])
+        # Un FPB v1 (M3, M4) compare des mots : deux breakpoints dans un même mot, l'un sur chaque
+        # moitié, n'arrêtent pas sur la seconde (STM32F100, M3 r1p1). HardFault d'abord.
+        by_word = arch == "ARMv7-M" and s.read_u32(FP_CTRL) >> 28 == 0
         seen: set[int] = set()
+        skipped = 0
         for n in numbers:
             addr = s.read_u32(vtor + 4 * n) & ~1
-            if addr and addr not in seen:
-                seen.add(addr)
-                self.breakpoints.append(s.break_(f"*{addr:#x}").number)
+            if not addr or addr in seen:
+                continue
+            if by_word and addr ^ 2 in seen:
+                skipped += 1
+                continue
+            seen.add(addr)
+            self.breakpoints.append(s.break_(f"*{addr:#x}").number)
         self.method = "breakpoints"
         return (f"arrêt sur faute : {len(self.breakpoints)} breakpoint(s) sur les gestionnaires "
-                f"de faute ({why})")
+                f"de faute ({why})"
+                + (f" ; {skipped} gestionnaire(s) sans arrêt, dans le même mot qu'un autre (FPB v1)"
+                   if skipped else ""))
 
     def disable(self) -> None:
         s = self.s

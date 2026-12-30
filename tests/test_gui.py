@@ -77,6 +77,16 @@ def test_views_follow_breakpoint(app):
     assert 0xAC in dis.line_addr.values()
 
 
+def test_trace_follows_the_session_without_any_source(app):
+    """Ni ETM, ni MTB, ni SWO : la trace suit quand même la session, sans quoi une programmation
+    ne périmait pas le journal des tâches en RAM, et leurs noms étaient lus dans une RAM réécrite
+    (constaté sur la STM32F100)."""
+    assert app.trace._sims() == [] and app.trace._attached is app.session
+    app.trace._task_log_stale = False
+    app.session._emit("stopped", {"reason": "programmed"})
+    assert app.trace._task_log_stale
+
+
 def test_console_and_watch(app):
     from gdbtrace.views.console import ConsoleView
     from gdbtrace.views.data import WatchView

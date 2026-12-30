@@ -99,6 +99,18 @@ def test_catch_through_openocd(cpuid, handlers):
     assert not s.breaks and catch.method is None
 
 
+@pytest.mark.parametrize("rev, breaks, skipped", [(0x00000000, [0x100, 0x200], 1), (0x10000000, [0x100, 0x200, 0x102], 0)])
+def test_catch_with_two_handlers_in_one_word(rev, breaks, skipped):
+    """Un FPB v1 n'arrête que sur la première moitié d'un mot (constaté sur la STM32F100, M3 r1p1) :
+    un gestionnaire de l'autre moitié est laissé, et c'est dit. Un FPB v2 (M7) les a tous."""
+    s = FakeCore(0x411FC231, hla=True)
+    s.mem[fault.FP_CTRL] = rev
+    s.mem[0x08000000 + 4 * 6] = 0x08000103                     # UsageFault, à côté de HardFault
+    text = fault.FaultCatch(s).enable()
+    assert list(s.breaks.values()) == [f"*{0x08000000 + a:#x}" for a in breaks], s.breaks
+    assert ("1 gestionnaire(s) sans arrêt" in text) == bool(skipped), text
+
+
 # ====================================================================== QEMU
 def faulted(elf, machine, kind, catch=False):
     """Session arrêtée dans le gestionnaire de la faute `kind` de la démo."""

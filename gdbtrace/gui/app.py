@@ -1135,6 +1135,10 @@ class App:
             elif self.trace.etm is not None and target.etm_sim and self.trace.etm_sim is None:
                 self.trace.enable_qemu_sim(self.live)
                 self.trace.attach_session(self.session)
+        if self.session is not None and not self.native:
+            # Aussi sans aucune source de trace : le journal des tâches en RAM est périmé après
+            # une programmation, dont le tampon a pu passer sur les TCB.
+            self.trace.attach_session(self.session)
         if self.session and self.session.state == "running":
             self.views.running_all()  # abonne les vues
         self.update_status()
