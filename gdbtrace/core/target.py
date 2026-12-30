@@ -329,6 +329,9 @@ def explain_openocd_failure(log: list[str], configs: list[str],
                 f"Sondes ST-LINK branchées : {listing}.\n"
                 "Choisir celle de la carte : STLINK_SERIAL=<numéro> devant la commande.")
     opened = re.search(r"STLINK V\d|ST-LINK V\d", text)
+    if serial and not opened and serial not in [sn for sn, _ in probes]:
+        return (f"aucune sonde de numéro de série {serial} (STLINK_SERIAL).\n"
+                f"Sondes ST-LINK branchées : {listing}.")
     if (re.search(r"LIBUSB_ERROR_BUSY|LIBUSB_ERROR_ACCESS|device is busy|claim.*interface", text, re.I)
             or ("clock speed" in text and not opened)):    # bloqué avant d'ouvrir la sonde
         return (f"{which} est déjà prise par un autre programme (une autre session GdbTrace, "

@@ -23,6 +23,8 @@ def test_busy_probe_and_unknown_serial(monkeypatch):
     monkeypatch.setattr(target, "stlink_probes", lambda: [("AAA", "ST-LINK/V2-1")])
     # sonde tenue par un autre OpenOCD : bloqué avant d'ouvrir la sonde, sans message
     assert "déjà prise" in explain_openocd_failure(HEAD, ["f.cfg"], "AAA")
+    # débranchée depuis : elle n'est prise par personne
+    assert explain_openocd_failure(HEAD, ["f.cfg"], "ZZZ").startswith("aucune sonde de numéro de série ZZZ")
     assert "déjà prise" in explain_openocd_failure(HEAD + ["Error: libusb_claim_interface() "
                                                            "failed with LIBUSB_ERROR_BUSY"], ["f.cfg"])
     assert explain_openocd_failure(HEAD + ["Info : STLINK V2J28M17 (API v2)",
