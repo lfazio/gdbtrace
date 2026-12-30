@@ -56,6 +56,8 @@ def stop_summary(rec: dict) -> str:
     where = f.get("func") or f.get("addr") or "?"
     if f.get("file") and f.get("line"):
         where += f" ({f['file']}:{f['line']})"
+    if rec.get("reason") == "resume-refused":
+        return f"reprise refusée, la cible n'est pas repartie : {rec.get('msg') or 'gdb ne dit pas pourquoi'}"
     if "what" not in rec:
         return f"{rec.get('reason', '?')} — {where}"
     what = f"{rec['what']} {rec.get('expr', '')}, {rec.get('steps', 0)} pas"
@@ -866,7 +868,7 @@ class ScriptAPI:
         return lines
 
     def option_bytes(self, quiet: bool = False):
-        """Option bytes de la puce STM32 (F0, G0, F446, F74x/F75x ; cible arrêtée) : niveau de
+        """Option bytes de la puce STM32 (F0, G0, L47x à L4Ax en lecture, F446, F74x/F75x ; cible arrêtée) : niveau de
         protection en lecture (RDP), champs utilisateur (BOR, chiens de garde, nRST_*,
         démarrage), protection en écriture, décodés. Rend un `OptionBytes` (`summary()`,
         `rows()`, `as_dict()`, `get(nom)`)."""

@@ -469,6 +469,10 @@ class Session:
 
     def _on_mi(self, rec: dict) -> None:
         t, msg, payload = rec.get("type"), rec.get("message"), rec.get("payload")
+        if t == "notify" and msg == "resume-refused":   # reprise acceptée puis refusée : pas repartie
+            if self.non_stop or self.state != "running":
+                return
+            msg, payload = "stopped", {"reason": "resume-refused", **(payload or {})}
         if t == "notify" and msg == "memory-changed":   # écriture de gdb (set var, Watch…)
             try:
                 self.changed_ranges.append((int(payload["addr"], 0), int(payload.get("len", "0x1"), 0)))

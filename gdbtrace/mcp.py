@@ -218,7 +218,7 @@ TOOLS = [
           "les lignes de [`addr`, `addr`+`size`).",
           {"operation": _S, "addr": _S, "size": _I, "confirm": _B}, required=("operation",),
           destructive=True),
-    _tool("option_bytes", "Option bytes", "Option bytes de la puce STM32 (F0, G0, F446, F74x/F75x ; "
+    _tool("option_bytes", "Option bytes", "Option bytes de la puce STM32 (F0, G0, L47x à L4Ax en lecture, F446, F74x/F75x ; "
           "cible arrêtée) décodés : protection en lecture (RDP et son niveau), BOR, chiens de "
           "garde, nRST_*, démarrage, protection en écriture.", read_only=True),
     _tool("option_bytes_set", "Écrire des option bytes", "Écrit des option bytes sûrs (`fields` : "
@@ -648,12 +648,14 @@ class GdbTraceMcp:
     def tool_status(self) -> str:
         if self.batch is None:
             return "pas de session (`connect`)"
+        from .core.scripting import stop_summary
         b = self.batch
         lines = [f"session : {self.args_text}", f"cible : {b.target.remote}",
                  f"état : {self._where()}"]
         reason = (b.s.stop_reason or {}).get("reason")
         if reason and b.s.state == "stopped":
-            lines.append(f"raison du dernier arrêt : {reason}")
+            lines.append("raison du dernier arrêt : "
+                         + (stop_summary(b.s.stop_reason) if reason == "resume-refused" else reason))
         if b.trace.etm is not None:
             lines.append(f"trace d'instructions : {b.trace.trace_status()}")
         if b.trace.source is not None:

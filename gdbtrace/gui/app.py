@@ -1249,7 +1249,7 @@ class App:
             reason = data.get("reason", "")
             if reason == "signal-received":
                 reason = f"signal {data.get('signal-name', '')}"
-            self.status.set(f"Arrêt : {stop_summary(data) if 'what' in data else reason}")
+            self.status.set(f"Arrêt : {stop_summary(data) if 'what' in data or 'msg' in data else reason}")
             self.report_fault()
         elif kind == "running":
             self.current_frame = None

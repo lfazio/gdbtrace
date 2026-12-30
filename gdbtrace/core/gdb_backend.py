@@ -45,6 +45,8 @@ class GdbMI:
         self._reader: threading.Thread | None = None
         self._console_lock = threading.Lock()
         self._capture: list[str] | None = None  # sortie de console() en cours
+        self._ran: int | None = None            # jeton de la dernière reprise acceptée (^running)
+        self._said: list[str] = []              # ce que gdb a dit (flux « log ») depuis
 
     # ------------------------------------------------------------------ cycle de vie
     def start(self) -> None:
@@ -150,11 +152,25 @@ class GdbMI:
             except Exception:
                 rec = {"type": "output", "message": None, "payload": line, "token": None}
             if rec.get("type") == "result" and rec.get("token") is not None:
+                token = int(rec["token"])
                 with self._pending_lock:
-                    q = self._pending.get(int(rec["token"]))
+                    q = self._pending.pop(token, None)
+                if rec.get("message") == "running":
+                    self._ran, self._said = token, []
+                elif rec.get("message") == "error" and token == self._ran:
+                    # deuxième réponse à une reprise déjà acceptée : gdb pose les breakpoints
+                    # après ^running, et le serveur en a refusé un (plus de comparateurs) ; la
+                    # cible n'est pas repartie, et aucun *stopped ne le dira
+                    self._ran = None
+                    text = " ".join(" ".join(self._said).split()) or (rec.get("payload") or {}).get("msg", "")
+                    self._dispatch({"type": "notify", "message": "resume-refused",
+                                    "payload": {"msg": text}, "token": None})
+                    continue
                 if q is not None:
                     q.put(rec)
                     continue
+            elif rec.get("type") == "log" and self._ran is not None:
+                self._said = self._said[-7:] + [rec.get("payload") or ""]
             capture = self._capture
             if capture is not None and rec.get("type") in ("console", "target"):
                 capture.append(rec.get("payload") or "")
