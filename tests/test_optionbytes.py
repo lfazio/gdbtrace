@@ -177,6 +177,61 @@ def test_decode_l4_read_only():
     assert O.read_option_bytes(lambda a: mem.get(a, 0)).rdp_level == 2
 
 
+def chip_words(cpuid, idcode_at, idcode, flash):
+    """Une puce dont seuls ces mots se lisent ; le reste lève, comme une adresse sans registre."""
+    mem = {O.CPUID: cpuid, idcode_at: idcode, **flash}
+    return lambda a: mem[a]
+
+
+def test_decode_f1_read_only():
+    """STM32F1 (RM0008, PM0075) : la STM32VLDISCOVERY (F100) telle que lue, puis chaque champ à
+    part ; RDP sans niveau 2, 0xA5 pour aucune protection."""
+    def read(obr, wrpr=0xFFFFFFFF, dev=0x420, area=0x5AA5):
+        return O.read_option_bytes(chip_words(0x411FC231, O.IDCODE_M3, 0x10010000 | dev, {
+            0x4002201C: obr, 0x40022020: wrpr, 0x1FFFF800: area}))
+    ob = read(0x03FFFFFC)
+    assert (ob.family, ob.dev_id, ob.rdp, ob.rdp_level) == ("STM32F1", 0x420, 0xA5, 0)
+    assert "RDP 0xa5, niveau 0" in ob.summary() and "refusée" not in ob.summary() and ob.protected() == ""
+    assert {v.field.name for v in ob.values} == {"WDG_SW", "nRST_STOP", "nRST_STDBY", "DATA0", "DATA1", "WRP"}
+    ones = {"WDG_SW": 1, "nRST_STOP": 1, "nRST_STDBY": 1, "DATA0": 0xFF, "DATA1": 0xFF}
+    for name, bit in (("WDG_SW", 2), ("nRST_STOP", 3), ("nRST_STDBY", 4), ("DATA0", 10), ("DATA1", 18)):
+        got = read(0x03FFFFFC & ~(1 << bit))
+        assert {n: got.get(n) for n in ones} == {**ones, name: ones[name] - 1}, name
+    assert read(0x03FFFFFC, wrpr=0xFFFFFF7E).protected() == "0, 7"
+    locked = read(0x03FFFFFE, area=0x00FF)
+    assert locked.rdp_level == 1 and "refusée" in locked.summary()
+    assert "OPTERR" in read(0x03FFFFFD).note
+    assert "BFB2" in {v.field.name for v in read(0x03FFFFFC, dev=0x430).values}
+    writes = []
+    with pytest.raises(O.OptionBytesError):
+        O.write_option_bytes(chip_words(0x411FC231, O.IDCODE_M3, 0x10016420, {
+            0x4002201C: 0x03FFFFFC, 0x40022020: 0xFFFFFFFF, 0x1FFFF800: 0x5AA5}),
+            lambda a, v: writes.append((a, v)), {"nRST_STOP": 0})
+    assert writes == []
+
+
+def test_decode_l0_read_only():
+    """STM32L0x1 (RM0377, §3.7.8 à 3.7.10) : la Nucleo-L031K6 telle que lue ; les bits d'une autre
+    catégorie de puces ne sont pas montrés ; WRP à 1 protège, et l'inverse en PCROP."""
+    def read(optr, wrp1=0, wrp2=0, dev=0x425):
+        regs = {0x4002201C: optr, 0x40022020: wrp1}
+        if dev == 0x447:                                 # le seul qui ait WRPROT2
+            regs[0x40022080] = wrp2
+        return O.read_option_bytes(chip_words(0x410CC601, O.IDCODE_M0, 0x20080000 | dev, regs))
+    ob = read(0x807000AA)
+    assert (ob.family, ob.dev_id, ob.rdp, ob.rdp_level) == ("STM32L0", 0x425, 0xAA, 0)
+    assert {v.field.name: v.value for v in ob.values} == {
+        "WPRMOD": 0, "BOR_LEV": 0, "WDG_SW": 1, "nRST_STOP": 1, "nRST_STDBY": 1, "nBOOT1": 1, "WRP": 0}
+    assert ob.protected() == "" and "inactif" in dict((n, v) for n, v, _ in ob.rows()[1][1])["BOR_LEV"]
+    assert "2,7" in dict((n, v) for n, v, _ in read(0x807B00AA).rows()[1][1])["BOR_LEV"]
+    assert read(0x807000AA, wrp1=0x81).protected() == "0, 7"
+    assert read(0x807001AA, wrp1=0xFFFFFF7E).protected() == "0, 7"
+    assert read(0x807000CC).rdp_level == 2 and read(0x80700000).rdp_level == 1
+    assert {"nBOOT0", "nBOOT_SEL"} <= {v.field.name for v in read(0x807000AA, dev=0x457).values}
+    big = read(0x80F000AA, wrp2=0x8001, dev=0x447)
+    assert big.get("BFB2") == 1 and big.protected() == "32, 47"
+
+
 @pytest.mark.parametrize("family,dev,changes", [
     ("F0", 0x448, {"WDG_SW": 0, "DATA0": 0x5A, "WRP": 0xFFFFFFFE}),
     ("G0", 0x460, {"nRST_STOP": 0, "WRP1A_STRT": 0, "WRP1A_END": 3}),

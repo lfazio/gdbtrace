@@ -23,6 +23,14 @@
 #include "../common/gdbtrace_rtt.h"
 #include "../common/gdbtrace_task_log.h"
 
+/* Pile d'une tâche, en mots : un firmware à qui la RAM manque la divise. */
+#ifndef GDBTRACE_STACK
+#define GDBTRACE_STACK(words) (words)
+#endif
+#ifndef GDBTRACE_DEEP       /* appels emboîtés de « hog », de 100 octets de pile et plus */
+#define GDBTRACE_DEEP 6
+#endif
+
 enum { ID_PRODUCER, ID_CONSUMER, ID_WORKER, ID_SLEEPER, ID_HOG, ID_IDLE, N_IDS };
 
 struct command {
@@ -239,7 +247,7 @@ static void hog_task(void *arg)
 {
     (void)arg;
     for (;;) {
-        deep_work(6);
+        deep_work(GDBTRACE_DEEP);
         record_hwm(ID_HOG);
         xSemaphoreTake(done_sem, portMAX_DELAY);
     }
@@ -303,19 +311,19 @@ int main(void)
     vQueueAddToRegistry(data_mutex, "data_mutex");
     vQueueAddToRegistry(done_sem, "done_sem");
 
-    xTaskCreate(producer_task, "producer", 256, NULL, 2, &task_handles[ID_PRODUCER]);
-    xTaskCreate(consumer_task, "consumer", 256, NULL, 3, &task_handles[ID_CONSUMER]);
-    xTaskCreate(worker_task, "worker", 256, NULL, 2, &task_handles[ID_WORKER]);
-    xTaskCreate(sleeper_task, "sleeper", 160, NULL, 1, &task_handles[ID_SLEEPER]);
+    xTaskCreate(producer_task, "producer", GDBTRACE_STACK(256), NULL, 2, &task_handles[ID_PRODUCER]);
+    xTaskCreate(consumer_task, "consumer", GDBTRACE_STACK(256), NULL, 3, &task_handles[ID_CONSUMER]);
+    xTaskCreate(worker_task, "worker", GDBTRACE_STACK(256), NULL, 2, &task_handles[ID_WORKER]);
+    xTaskCreate(sleeper_task, "sleeper", GDBTRACE_STACK(160), NULL, 1, &task_handles[ID_SLEEPER]);
 #ifdef __riscv
     /* RISC-V : cadres de 128 octets de deep_work(6) et contexte de 31 mots sur la pile de la
      * tâche ; une interruption au plus profond dépasserait 256 mots (vApplicationStackOverflowHook) */
-    xTaskCreate(hog_task, "hog", 320, NULL, 1, &task_handles[ID_HOG]);
+    xTaskCreate(hog_task, "hog", GDBTRACE_STACK(320), NULL, 1, &task_handles[ID_HOG]);
 #else
-    xTaskCreate(hog_task, "hog", 256, NULL, 1, &task_handles[ID_HOG]);
+    xTaskCreate(hog_task, "hog", GDBTRACE_STACK(256), NULL, 1, &task_handles[ID_HOG]);
 #endif
 #ifdef GDBTRACE_FPU_TASK
-    xTaskCreate(fpu_task, "fpu", 256, NULL, 2, &fpu_handle);
+    xTaskCreate(fpu_task, "fpu", GDBTRACE_STACK(256), NULL, 2, &fpu_handle);
 #endif
 
     blink_timer = xTimerCreate("blink", pdMS_TO_TICKS(100), pdTRUE, NULL, blink_cb);

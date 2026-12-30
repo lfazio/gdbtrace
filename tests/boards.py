@@ -51,6 +51,10 @@ NUCLEO_G070 = BoardSpec("nucleo-g070rb", "GDBTRACE_G070_SERIAL", "configs/nucleo
                         0x40015800, 0x460, "STM32G070.svd")
 NUCLEO_F072 = BoardSpec("nucleo-f072rb", "GDBTRACE_F072_SERIAL", "configs/nucleo-f072rb.cfg",
                         0x40015800, 0x448, "STM32F0x2.svd")
+NUCLEO_L031 = BoardSpec("nucleo-l031k6", "GDBTRACE_L031_SERIAL", "configs/nucleo-l031k6.cfg",
+                        0x40015800, 0x425, "STM32L0x1.svd")
+VLDISCOVERY = BoardSpec("vldiscovery-f100rb", "GDBTRACE_F100_SERIAL", "configs/vldiscovery-f100rb.cfg",
+                        0xE0042000, 0x420, "STM32F100.svd")
 RP2350_ZERO = BoardSpec("rp2350-zero", "GDBTRACE_RP2350_SERIAL", "configs/rp2350-zero.cfg",
                         0x40000000, 0x0004927, "RP2350.svd", probe="cmsis-dap",
                         openocd_bin=".cache/openocd-rp/bin/openocd", id_mask=0x0FFFFFFF)

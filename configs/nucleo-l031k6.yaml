@@ -1,0 +1,13 @@
+# Configuration GdbTrace : Nucleo-L031K6 (STM32L031K6, Cortex-M0+), démo FreeRTOS à 16 MHz, par
+# OpenOCD. Ni ITM, ni SWO, ni ETM, ni MTB. Plusieurs sondes : STLINK_SERIAL=<numéro>.
+gdbtrace: 1
+nom: Nucleo-L031K6
+cible:
+  elf: ../examples/nucleo-l031/nucleo-l031.elf
+  svd: STM32L0x1.svd
+  cpu-hz: 16000000
+  programmer: true
+serveur:
+  type: openocd
+  openocd: [nucleo-l031k6.cfg]
+os: freertos

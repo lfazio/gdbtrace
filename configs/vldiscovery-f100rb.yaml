@@ -1,0 +1,13 @@
+# Configuration GdbTrace : STM32VLDISCOVERY (STM32F100RB, Cortex-M3), démo FreeRTOS à 8 MHz,
+# par OpenOCD. Ni ETM, ni SWO par l'ST-LINK/V1 de la carte.
+gdbtrace: 1
+nom: STM32VLDISCOVERY
+cible:
+  elf: ../examples/vldiscovery-f100/vldiscovery-f100.elf
+  svd: STM32F100.svd
+  cpu-hz: 8000000
+  programmer: true
+serveur:
+  type: openocd
+  openocd: [vldiscovery-f100rb.cfg]
+os: freertos

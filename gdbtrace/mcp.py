@@ -218,7 +218,7 @@ TOOLS = [
           "les lignes de [`addr`, `addr`+`size`).",
           {"operation": _S, "addr": _S, "size": _I, "confirm": _B}, required=("operation",),
           destructive=True),
-    _tool("option_bytes", "Option bytes", "Option bytes de la puce STM32 (F0, G0, L47x à L4Ax en lecture, F446, F74x/F75x ; "
+    _tool("option_bytes", "Option bytes", "Option bytes de la puce STM32 (F0, G0, F446, F74x/F75x ; F1, L0x1, L47x à L4Ax en lecture ; "
           "cible arrêtée) décodés : protection en lecture (RDP et son niveau), BOR, chiens de "
           "garde, nRST_*, démarrage, protection en écriture.", read_only=True),
     _tool("option_bytes_set", "Écrire des option bytes", "Écrit des option bytes sûrs (`fields` : "

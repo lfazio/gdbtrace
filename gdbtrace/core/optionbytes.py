@@ -1,10 +1,13 @@
-"""Option bytes des STM32 (F0, G0, L4, F4, F7) : lecture décodée et écriture sûre (L4 : lecture).
+"""Option bytes des STM32 (F0, F1, G0, L0, L4, F4, F7) : lecture décodée et écriture sûre (F1, L0 et
+L4 : lecture).
 
 Puce reconnue par DBGMCU_IDCODE (0x40015800 sur un Cortex-M0/M0+, 0xE0042000 au-delà). Champs
 et séquences d'après les manuels de référence de ST : RM0091 (F0 : FLASH_OBR, FLASH_WRPR, zone
 0x1FFFF800 effacée puis reprogrammée par demi-mots, complément écrit par le matériel), RM0454
 (G0x0 : FLASH_OPTR, WRP1AR/BR, OPTSTRT), RM0351 (L47x/L48x/L49x/L4Ax : FLASH_OPTR, PCROPxSR/ER,
-WRPxAR/BR des deux banques ; lus seulement, l'écriture n'a été essayée sur aucune carte), RM0390 (F446) et RM0385 (F74x/F75x) : FLASH_OPTCR
+WRPxAR/BR des deux banques), RM0377 (L0x1 : FLASH_OPTR, FLASH_WRPROT1/2), RM0008 et PM0075 (F1 :
+FLASH_OBR, FLASH_WRPR ; RDP sans niveaux) ; ces trois-là lus seulement, l'écriture n'a été essayée
+sur aucune carte), RM0390 (F446) et RM0385 (F74x/F75x) : FLASH_OPTCR
 (+ OPTCR1 du F7, adresses de démarrage), OPTSTRT.
 
 Écriture **sûre** : seulement les champs réversibles (BOR, chiens de garde, nRST_*,
@@ -100,6 +103,37 @@ G0 = Family("STM32G0", 0x40022000, {"OPTR": 0x40022020, "WRP1AR": 0x4002202C, "W
     Field("WRP1B_END", "WRP1BR", 16, 7, "zone B protégée : dernière page"),
 ], wrp_unit="page")
 
+F1 = Family("STM32F1", 0x40022000, {"OBR": 0x4002201C, "WRPR": 0x40022020}, [
+    Field("WDG_SW", "OBR", 2, 1, "chien de garde", _flag("logiciel", "matériel (actif au reset)"), safe=False),
+    Field("nRST_STOP", "OBR", 3, 1, "entrée en Stop", _flag("sans reset", "reset"), safe=False),
+    Field("nRST_STDBY", "OBR", 4, 1, "entrée en Standby", _flag("sans reset", "reset"), safe=False),
+    Field("DATA0", "OBR", 10, 8, "octet libre 0", safe=False),
+    Field("DATA1", "OBR", 18, 8, "octet libre 1", safe=False),
+    Field("WRP", "WRPR", 0, 32, "protection en écriture (bit à 0 : pages protégées)", safe=False),
+], wrp_unit="groupe de pages")
+#: XL (0x430) : deux banques, un bit de plus
+F1_XL = Family("STM32F1", F1.flash, F1.regs, F1.fields[:3] + [
+    Field("BFB2", "OBR", 5, 1, "démarrage sur la banque 2", _flag("inactif", "actif"), safe=False)] + F1.fields[3:],
+    wrp_unit=F1.wrp_unit)
+
+BOR_L0 = {8: "niveau 1 (~1,8 V)", 9: "niveau 2 (~2,0 V)", 10: "niveau 3 (~2,5 V)", 11: "niveau 4 (~2,7 V)",
+          12: "niveau 5 (~3,0 V)", **{n: "BOR inactif" for n in range(8)}}
+#: bits que RM0377 ne donne qu'à une catégorie de puces : DEV_ID → champs
+L0_ONLY = {0x457: ("nBOOT_SEL", "nBOOT0"), 0x447: ("BFB2", "WRP2")}
+L0 = Family("STM32L0", 0x40022000, {"OPTR": 0x4002201C, "WRPROT1": 0x40022020, "WRPROT2": 0x40022080}, [
+    Field("WPRMOD", "OPTR", 8, 1, "mode des bits WRP", _flag("PCROP", "protection en écriture"), safe=False),
+    Field("BOR_LEV", "OPTR", 16, 4, "seuil du BOR", BOR_L0, safe=False),
+    Field("WDG_SW", "OPTR", 20, 1, "chien de garde", _flag("logiciel", "matériel"), safe=False),
+    Field("nRST_STOP", "OPTR", 21, 1, "entrée en Stop", _flag("sans reset", "reset"), safe=False),
+    Field("nRST_STDBY", "OPTR", 22, 1, "entrée en Standby", _flag("sans reset", "reset"), safe=False),
+    Field("BFB2", "OPTR", 23, 1, "démarrage", _flag("mémoire système (banques)", "banque 1"), safe=False),
+    Field("nBOOT_SEL", "OPTR", 29, 1, "source de BOOT0", _flag("option nBOOT0", "broche BOOT0"), safe=False),
+    Field("nBOOT0", "OPTR", 30, 1, "nBOOT0 (si nBOOT_SEL = 1)", safe=False),
+    Field("nBOOT1", "OPTR", 31, 1, "nBOOT1 (démarrage avec BOOT0 = 1)", safe=False),
+    Field("WRP", "WRPROT1", 0, 32, "protection par secteur de 4 Ko (bit à 1 : protégé, inversé en PCROP)", safe=False),
+    Field("WRP2", "WRPROT2", 0, 16, "protection des secteurs 32 à 47", safe=False),
+], wrp_unit="secteur")
+
 BOR_L4 = {0: "niveau 0 (~1,7 V)", 1: "niveau 1 (~2,0 V)", 2: "niveau 2 (~2,2 V)", 3: "niveau 3 (~2,5 V)",
           4: "niveau 4 (~2,8 V)"}
 
@@ -164,9 +198,12 @@ F7 = Family("STM32F7", 0x40023C00, {"OPTCR": 0x40023C14, "OPTCR1": 0x40023C18}, 
 #: DEV_ID (DBGMCU_IDCODE[11:0]) → famille ; les autres puces : non prises en charge, dit
 DEV_IDS = {0x440: F0, 0x442: F0, 0x444: F0, 0x445: F0, 0x448: F0,
            0x460: G0, 0x456: G0, 0x466: G0,
+           0x410: F1, 0x412: F1, 0x414: F1, 0x418: F1, 0x420: F1, 0x428: F1, 0x430: F1_XL,
+           0x417: L0, 0x425: L0, 0x447: L0, 0x457: L0,
            0x415: L4, 0x461: L4,
            0x421: F4,
            0x449: F7, 0x452: F7}
+SUPPORTED = "F0, F1, G0, L0x1, L47x à L4Ax, F446, F74x/F75x"
 N6_DEV_ID = 0x486
 
 
@@ -235,8 +272,14 @@ class OptionBytes:
 
     def protected(self) -> str:
         """Unités protégées en écriture, en clair."""
-        if self.family in ("STM32F0", "STM32F4", "STM32F7"):
-            name = "WRP" if self.family == "STM32F0" else "nWRP"
+        if self.family == "STM32L0":
+            names = [n for n in ("WRP", "WRP2") if any(v.field.name == n for v in self.values)]
+            v = sum(self.get(n) << 32 * i for i, n in enumerate(names))
+            if self.get("WPRMOD"):
+                v = ~v                      # PCROP : un bit à 0 interdit la lecture et l'écriture
+            return ", ".join(str(i) for i in range(48 if "WRP2" in names else 32) if v >> i & 1)
+        if self.family in ("STM32F0", "STM32F1", "STM32F4", "STM32F7"):
+            name = "WRP" if self.family in ("STM32F0", "STM32F1") else "nWRP"
             v = self.get(name)
             width = 32 if name == "WRP" else 8
             prot = [str(i) for i in range(width) if not v >> i & 1]
@@ -277,7 +320,7 @@ def detect(read_u32: Read) -> tuple[Family | None, int | None, str]:
         return None, dev, "STM32N6 : pas d'option bytes (fusibles OTP du BSEC, non pris en charge)"
     fam = DEV_IDS.get(dev)
     if fam is None:
-        return None, dev, f"puce DEV_ID {dev:#05x} : option bytes non pris en charge (F0, G0, L47x à L4Ax, F446, F74x/F75x)"
+        return None, dev, f"puce DEV_ID {dev:#05x} : option bytes non pris en charge ({SUPPORTED})"
     return fam, dev, ""
 
 
@@ -285,7 +328,9 @@ def read_option_bytes(read_u32: Read) -> OptionBytes:
     fam, dev, note = detect(read_u32)
     if fam is None:
         return OptionBytes(None, dev, note=note)
-    regs = {name: read_u32(addr) for name, addr in fam.regs.items()}
+    others = {n for names in L0_ONLY.values() for n in names} - set(L0_ONLY.get(dev, ())) if fam is L0 else set()
+    fields = [f for f in fam.fields if f.name not in others]     # sans ceux d'une autre catégorie
+    regs = {name: read_u32(addr) for name, addr in fam.regs.items() if any(f.reg == name for f in fields)}
     ob = OptionBytes(fam.name, dev, regs=regs)
     if fam is F0:
         rdprt = regs["OBR"] >> 1 & 3                    # niveau chargé ; l'octet RDP lui-même
@@ -296,11 +341,19 @@ def read_option_bytes(read_u32: Read) -> OptionBytes:
             ob.rdp = None
         if regs["OBR"] & 1:
             ob.note = "OPTERR : option bytes incohérents (complément faux) au dernier chargement"
-    elif fam is G0 or fam is L4:
+    elif fam.name == "STM32F1":                         # un seul niveau, et 0xA5 pour aucun
+        ob.level = regs["OBR"] >> 1 & 1
+        try:
+            ob.rdp = read_u32(0x1FFFF800) & 0xFF
+        except Exception:  # noqa: BLE001 - zone illisible : niveau seulement
+            ob.rdp = None
+        if regs["OBR"] & 1:
+            ob.note = "OPTERR : option bytes incohérents (complément faux) au dernier chargement"
+    elif fam in (G0, L0, L4):
         ob.rdp = regs["OPTR"] & 0xFF
     else:
         ob.rdp = regs["OPTCR"] >> 8 & 0xFF
-    ob.values = [OptionValue(f, f.extract(regs)) for f in fam.fields]
+    ob.values = [OptionValue(f, f.extract(regs)) for f in fields]
     return ob
 
 
@@ -356,8 +409,8 @@ def write_option_bytes(read_u32: Read, write_u32: Write, changes: dict[str, int]
     if fam is None:
         raise OptionBytesError(ob.summary())
     new = plan_values(ob, fam, changes)
-    if fam is L4:
-        raise OptionBytesError("STM32L4 : option bytes lus seulement, l'écriture n'est pas prise en charge")
+    if fam.name in ("STM32F1", "STM32L0", "STM32L4"):
+        raise OptionBytesError(f"{fam.name} : option bytes lus seulement, l'écriture n'est pas prise en charge")
     if fam is F0:
         _write_f0(read_u32, write_u32, write_u16 or write_u32, new, sleep)
     elif fam is G0:

@@ -16,7 +16,10 @@
 #define RTT_BARRIER() __asm volatile ("dmb" ::: "memory")
 #endif
 
-#define UP_SIZE   1024u
+#ifndef GDBTRACE_RTT_UP_SIZE
+#define GDBTRACE_RTT_UP_SIZE 1024u
+#endif
+#define UP_SIZE   GDBTRACE_RTT_UP_SIZE
 #define DOWN_SIZE 16u
 
 struct rtt_buffer {

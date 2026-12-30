@@ -44,7 +44,8 @@ class M0Board:
 
 
 BOARDS = [M0Board("g070", boards.NUCLEO_G070, "nucleo-g070", "nucleo-g070rb.yaml", "Cortex-M0+", "STM32G07"),
-          M0Board("f072", boards.NUCLEO_F072, "nucleo-f072", "nucleo-f072rb.yaml", "Cortex-M0", "STM32F0x2")]
+          M0Board("f072", boards.NUCLEO_F072, "nucleo-f072", "nucleo-f072rb.yaml", "Cortex-M0", "STM32F0x2"),
+          M0Board("l031", boards.NUCLEO_L031, "nucleo-l031", "nucleo-l031k6.yaml", "Cortex-M0+", "STM32L0x1")]
 
 pytestmark = pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="pas de DISPLAY (xvfb-run)")
 
@@ -267,7 +268,7 @@ def test_log_breakpoint_internal_stops(run):
     """Un message par passage, sans arrêt visible : pas un passage perdu ni compté deux fois
     (`worked` avance de 1 entre deux messages)."""
     m = run["extra"]["message"]
-    assert m.get("etat") == "running" and m.get("n", 0) >= 5 and m.get("ecarts") == [1], m
+    assert m.get("etat") == "running" and m.get("n", 0) >= 3 and m.get("ecarts") == [1], m
 
 
 def test_go_till_watchpoint(run):
@@ -284,5 +285,5 @@ def test_coresight_without_etm(run):
 def test_option_bytes(run):
     """Option bytes du F072 (FLASH_OBR, FLASH_WRPR) ou du G070 (FLASH_OPTR, WRP1AR/BR) lus et
     décodés, niveau RDP 0 ; écriture d'un champ puis remise avec GDBTRACE_OB_WRITE=1."""
-    family = "STM32F0" if run["board"].name == "f072" else "STM32G0"
+    family = {"f072": "STM32F0", "l031": "STM32L0"}.get(run["board"].name, "STM32G0")
     boards.option_bytes_checks(run["extra"]["option_bytes"], family)

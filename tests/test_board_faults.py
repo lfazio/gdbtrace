@@ -54,6 +54,10 @@ CARDS = {
     "f446": (boards.NUCLEO_F446, "f446", "nucleo-f446", V7M, 0x30000000),
     "l476": (boards.NUCLEO_L476, "l476", "nucleo-l476", V7M, 0x30000000),
     "f072": (boards.NUCLEO_F072, "f072", "nucleo-f072", V6M, 0x30000000),
+    # le Cortex-M3 du F100 n'a pas de MPU
+    "f100": (boards.VLDISCOVERY, "f100", "vldiscovery-f100", {k: v for k, v in V7M.items() if k != 7},
+             0x30000000),
+    "l031": (boards.NUCLEO_L031, "l031", "nucleo-l031", V6M, 0x30000000),
     "n6": (boards.NUCLEO_N6, "n6", "nucleo-n6", N6, 0x34800000),
     "rp2350": (boards.RP2350_ZERO, "rp2350", "rp2350", M33, 0x30000000),
 }
@@ -214,7 +218,7 @@ def test_fault_in_a_task(card, tmp_path):
     assert out["exception"] == "HardFault" and out["pile"].startswith("PSP") and out["thread"], out["texte"]
     assert out["pc"] == card.bad, out["texte"]
     # BusFault non activée : escalade ; Cortex-M0 : cause déduite
-    assert ({"SAUT"} if card.key == "f072" else {"FORCED", "IBUSERR"}) <= set(out["bits"]), out["texte"]
+    assert ({"SAUT"} if card.faults is V6M else {"FORCED", "IBUSERR"}) <= set(out["bits"]), out["texte"]
     assert "worker_task" in out["texte"], out["texte"]          # d'où vient le saut (lr)
 
 
